@@ -3377,6 +3377,23 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("kind", std::string()), table_spec),
                             out_json, 0);
             }
+            if (m == "drawing_remove_table")
+                return emit(chudware::doc::drawing_remove_table(
+                                params.value("doc_id", std::string()),
+                                params.value("table_id", std::string())),
+                            out_json, 0);
+            if (m == "drawing_set_table") {
+                json table_spec =
+                    params.contains("spec") && params["spec"].is_object()
+                        ? params["spec"] : json::object();
+                for (const char* key : {"position", "anchor", "title", "rows",
+                                        "columns", "row_height"})
+                    if (params.contains(key)) table_spec[key] = params[key];
+                return emit(chudware::doc::drawing_set_table(
+                                params.value("doc_id", std::string()),
+                                params.value("table_id", std::string()), table_spec),
+                            out_json, 0);
+            }
             if (m == "drawing_make") {
                 // One-shot copilot drawing authoring. Source is a live part session id
                 // (source_doc_id|doc_id); the compact spec rides as "spec" (or flat keys).
@@ -3413,6 +3430,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("doc_id", std::string()),
                                 params.value("view_id", std::string())),
                             out_json, 0);
+            if (m == "drawing_list") return emit(chudware::doc::drawing_list(), out_json, 0);
             if (m == "drawing_close")
                 return emit(json{{"closed", chudware::doc::drawing_close(
                                                 params.value("doc_id", std::string()))}},

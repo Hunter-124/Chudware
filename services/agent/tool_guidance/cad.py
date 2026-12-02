@@ -298,6 +298,12 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "auto-population where supported and verify row content plus layout."
         ),
     },
+    "edit_drawing_table": {
+        "prompt_note": (
+            "Fix a placed table by table_id: set_rows/delete_rows/append_rows by row "
+            "number from 1, or rows=[...] for all; delete=true removes the table."
+        ),
+    },
     "asm_add_component": {
         "prompt_note": (
             "Places a FILE — save_part each part first; the FIRST component is fixed "

@@ -2454,6 +2454,25 @@ def _known_touched_saved_path(doc_id: str) -> Optional[str]:
     return path
 
 
+def open_drawings(source_doc_id: Optional[str] = None) -> Optional[list]:
+    """The open drawing sessions (engine ``drawing_list``), or those drawn from one part.
+
+    Drawings live in the engine's own registry, so ``doc_list`` never shows them; this
+    is how a caller tells a part's drawings (``dwg-cpp…``) apart, including the ones a
+    reopened ``.step+`` restored under fresh ids. Rows carry doc_id, name, source_doc_id,
+    source_state ("live", or "closed" when frozen after its part closed), dirty.
+    None when the engine predates ``drawing_list``.
+    """
+    try:
+        rows = (cb.call("drawing_list", {}) or {}).get("drawings")
+    except Exception:  # noqa: BLE001 — an older engine has no drawing_list
+        return None
+    rows = [r for r in rows or [] if isinstance(r, dict)]
+    if source_doc_id is not None:
+        rows = [r for r in rows if r.get("source_doc_id") == source_doc_id]
+    return sorted(rows, key=lambda r: str(r.get("doc_id")))
+
+
 def forget_touched_doc(doc_id: str, run_id=None) -> None:
     with _TOUCHED_LOCK:
         records = _TOUCHED_DOCS.get(_touch_scope(run_id), {})

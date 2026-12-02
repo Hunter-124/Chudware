@@ -1714,8 +1714,19 @@ json resolved_table(const DrawingSession& s, const json& stored) {
     if (!table.contains("columns") || !table["columns"].is_array() || table["columns"].empty())
         table["columns"] = default_table_columns(kind);
     if (kind == "bom") {
-        if (!table.contains("rows") || !table["rows"].is_array() || table["rows"].empty())
-            table["rows"] = bom_rows_locked(s);
+        if (!table.contains("rows") || !table["rows"].is_array() || table["rows"].empty()) {
+            // A sheet shows a component's file NAME; the absolute path (drawing_bom keeps
+            // it) is machine-specific and runs far past the SOURCE column.
+            json rows = bom_rows_locked(s);
+            for (json& row : rows) {
+                if (!row.is_object() || !row.contains("source") || !row["source"].is_string())
+                    continue;
+                const std::string src = row["source"].get<std::string>();
+                const std::size_t cut = src.find_last_of("/\\");
+                if (cut != std::string::npos) row["source"] = src.substr(cut + 1);
+            }
+            table["rows"] = rows;
+        }
     } else if (kind == "holes") {
         if (!table.contains("rows") || !table["rows"].is_array() || table["rows"].empty())
             table["rows"] = hole_rows_locked(s);
@@ -1723,6 +1734,21 @@ json resolved_table(const DrawingSession& s, const json& stored) {
         table["rows"] = json::array();
     }
     return table;
+}
+
+// A notes table's single column is headed with the same words as the table title
+// (GENERAL NOTES): draw that heading once, as the title, not again as a column header.
+bool table_shows_column_header(const json& table) {
+    if (!table.contains("columns") || !table["columns"].is_array()) return true;
+    const json& cols = table["columns"];
+    const std::string title = table.value("title", std::string());
+    if (cols.size() != 1 || title.empty() || !cols[0].is_object()) return true;
+    const std::string head = cols[0].value("title", cols[0].value("key", std::string()));
+    auto upper = [](std::string t) {
+        for (char& c : t) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return t;
+    };
+    return upper(head) != upper(title);
 }
 
 json compile_table_draw(const json& table) {
@@ -1734,7 +1760,8 @@ json compile_table_draw(const json& table) {
     for (const json& c : columns) total_w += std::max(8.0, c.value("width", 30.0));
     const std::string title = table.value("title", std::string());
     const int title_rows = title.empty() ? 0 : 1;
-    const int nrows = 1 + title_rows + static_cast<int>(rows.size());
+    const int header_rows = table_shows_column_header(table) ? 1 : 0;
+    const int nrows = header_rows + title_rows + static_cast<int>(rows.size());
     const double bottom = anchor[1] - nrows * row_h;
     json segs = json::array();
     json texts = json::array();
@@ -1755,14 +1782,17 @@ json compile_table_draw(const json& table) {
                          {"text", title}, {"h", 3.0}});
     const double header_y = anchor[1] - (title_rows + 1) * row_h + 1.5;
     x = anchor[0];
-    for (const json& c : columns) {
-        texts.push_back({{"pos", json::array({x + 1.5, header_y})},
-                         {"text", c.value("title", c.value("key", std::string()))}, {"h", 2.7}});
-        x += std::max(8.0, c.value("width", 30.0));
-    }
+    if (header_rows)
+        for (const json& c : columns) {
+            texts.push_back({{"pos", json::array({x + 1.5, header_y})},
+                             {"text", c.value("title", c.value("key", std::string()))},
+                             {"h", 2.7}});
+            x += std::max(8.0, c.value("width", 30.0));
+        }
     for (std::size_t r = 0; r < rows.size(); ++r) {
         const json& row = rows[r];
-        const double y = anchor[1] - (title_rows + 2 + static_cast<int>(r)) * row_h + 1.5;
+        const double y =
+            anchor[1] - (title_rows + header_rows + 1 + static_cast<int>(r)) * row_h + 1.5;
         x = anchor[0];
         for (std::size_t ci = 0; ci < columns.size(); ++ci) {
             const json& c = columns[ci];
@@ -1772,9 +1802,23 @@ json compile_table_draw(const json& table) {
                 if (!key.empty() && row.contains(key)) value = scalar_text(row[key]);
             } else if (row.is_array() && ci < row.size()) value = scalar_text(row[ci]);
             else if (ci == 0) value = scalar_text(row);
-            if (!value.empty())
+            if (!value.empty()) {
+                const double room = std::max(8.0, c.value("width", 30.0)) - 3.0;
+                double h = 2.6;
+                const double tw = annot_text_width(value, h);
+                if (tw > room) h = std::max(1.8, h * room / tw);
+                while (value.size() > 2 && annot_text_width(value, h) > room) {
+                    std::size_t cut = value.size() - 1;
+                    while (cut > 0 && ((unsigned char)value[cut] & 0xC0) == 0x80) --cut;
+                    value = value.substr(0, cut);
+                    if (annot_text_width(value + "..", h) <= room) {
+                        value += "..";
+                        break;
+                    }
+                }
                 texts.push_back({{"pos", json::array({x + 1.5, y})},
-                                 {"text", value}, {"h", 2.6}});
+                                 {"text", value}, {"h", h}});
+            }
             x += std::max(8.0, c.value("width", 30.0));
         }
     }
@@ -4163,7 +4207,8 @@ json arrange_sheet_locked(DrawingSession& s, const std::string& doc_id, const st
         for (const json& c : table.value("columns", json::array()))
             tw += std::max(8.0, c.value("width", 30.0));
         const double th = table.value("row_height", 6.0) *
-                          (1 + (table.value("title", std::string()).empty() ? 0 : 1) +
+                          ((table_shows_column_header(table) ? 1 : 0) +
+                           (table.value("title", std::string()).empty() ? 0 : 1) +
                            (double)table.value("rows", json::array()).size());
         const bool overlaps_y = anc[1] - th < ay1 && anc[1] > ay0;
         if (!overlaps_y) continue;
@@ -4452,6 +4497,90 @@ json drawing_add_table(const std::string& doc_id, const std::string& sheet_id,
 }
 
 
+namespace {
+// The stored table with this id on any sheet, and that sheet's id; nullptr when none.
+json* find_table(json& doc, const std::string& table_id, std::string* sheet_id) {
+    if (!doc.contains("sheets") || !doc["sheets"].is_array()) return nullptr;
+    for (json& sh : doc["sheets"]) {
+        if (!sh.contains("tables") || !sh["tables"].is_array()) continue;
+        for (json& table : sh["tables"])
+            if (table.value("id", std::string()) == table_id) {
+                if (sheet_id) *sheet_id = sh.value("id", std::string());
+                return &table;
+            }
+    }
+    return nullptr;
+}
+
+[[noreturn]] void throw_unknown_table(const std::string& table_id) {
+    throw OpError("invalid_op", "no table '" + table_id + "' in this drawing",
+                  {{"reason", "unknown table"}, {"table_id", table_id}});
+}
+}  // namespace
+
+json drawing_remove_table(const std::string& doc_id, const std::string& table_id) {
+    DrawingLock lk;
+    DrawingSession& s = require_session(doc_id);
+    std::string sheet_id;
+    if (!find_table(s.doc, table_id, &sheet_id)) throw_unknown_table(table_id);
+    json& sheet = find_sheet(s.doc, sheet_id);
+    json kept = json::array();
+    for (const json& table : sheet["tables"])
+        if (table.value("id", std::string()) != table_id) kept.push_back(table);
+    sheet["tables"] = kept;
+    ++s.revision;
+    return json{{"doc_id", doc_id}, {"sheet_id", sheet_id}, {"table_id", table_id},
+                {"removed", true}, {"revision", s.revision}};
+}
+
+json drawing_set_table(const std::string& doc_id, const std::string& table_id,
+                       const json& spec) {
+    DrawingLock lk;
+    DrawingSession& s = require_session(doc_id);
+    std::string sheet_id;
+    json* stored = find_table(s.doc, table_id, &sheet_id);
+    if (!stored) throw_unknown_table(table_id);
+    const json& cfg = spec.is_object() ? spec : json::object();
+    json next = *stored;
+    const json* anchor = cfg.contains("anchor") ? &cfg["anchor"]
+                         : cfg.contains("position") ? &cfg["position"] : nullptr;
+    if (anchor) {
+        if (!is_xy(*anchor))
+            throw OpError("invalid_op", "table position must be [x,y] sheet mm",
+                          {{"reason", "bad position"}});
+        next["anchor"] = json::array({(*anchor)[0].get<double>(), (*anchor)[1].get<double>()});
+    }
+    if (cfg.contains("title")) {
+        if (!cfg["title"].is_string())
+            throw OpError("invalid_op", "table title must be a string",
+                          {{"reason", "bad title"}});
+        next["title"] = cfg["title"];
+    }
+    if (cfg.contains("rows")) {
+        if (!cfg["rows"].is_array())
+            throw OpError("invalid_op", "table rows must be a list", {{"reason", "bad rows"}});
+        next["rows"] = cfg["rows"];
+    }
+    if (cfg.contains("columns")) {
+        if (!cfg["columns"].is_array())
+            throw OpError("invalid_op", "table columns must be a list",
+                          {{"reason", "bad columns"}});
+        next["columns"] = cfg["columns"];
+    }
+    if (cfg.contains("row_height")) {
+        if (!cfg["row_height"].is_number() || !(cfg["row_height"].get<double>() > 0.0))
+            throw OpError("invalid_op", "table row_height must be a positive number",
+                          {{"reason", "bad row_height"}});
+        next["row_height"] = cfg["row_height"];
+    }
+    *stored = next;
+    ++s.revision;
+    json resolved = resolved_table(s, next);
+    resolved["draw"] = compile_table_draw(resolved);
+    return json{{"doc_id", doc_id}, {"sheet_id", sheet_id}, {"table_id", table_id},
+                {"table", resolved}, {"revision", s.revision}};
+}
+
 json drawing_make(const std::string& source_doc_id, const json& spec) {
     // Orchestrates the public single-step RPCs (each takes g_mtx itself) — so we must NOT hold
     // the lock here. This is the copilot's high-level entry: one compact spec -> a full drawing.
@@ -4542,7 +4671,8 @@ json drawing_make(const std::string& source_doc_id, const json& spec) {
                 if (sh.value("id", std::string()) == "s1") size = sh.value("size", std::string("A3"));
             const auto paper = sheet_dims(size);
             const auto tbr = sheet_title_block_rect(paper[0], paper[1]);
-            const double top = tbr[3] + 6.0 * (double)(n + 1) + 0.5;
+            // Title row + column header + one row per item, 6 mm each.
+            const double top = tbr[3] + 6.0 * (double)(n + 2) + 0.5;
             drawing_add_table(doc_id, "s1", "bom",
                               json{{"anchor", json::array({tbr[0], top})}});
         } catch (const OpError&) {}
@@ -4740,6 +4870,25 @@ bool drawing_close(const std::string& doc_id) {
         }
     }
     return true;
+}
+
+json drawing_list() {
+    DrawingLock lk;
+    json out = json::array();
+    for (const auto& [id, s] : g_drawings) {
+        const json& sheets = s.doc.value("sheets", json::array());
+        out.push_back(json{
+            {"doc_id", id},
+            {"name", s.doc.value("name", std::string("Drawing"))},
+            {"source_doc_id", s.source_ref_id},
+            {"source_state", s.source_state},
+            {"standalone_path", s.standalone_path},
+            {"sheet_count", sheets.is_array() ? sheets.size() : 0},
+            {"revision", s.revision},
+            {"dirty", s.revision != s.saved_revision ||
+                          s.source_revision != s.saved_source_revision}});
+    }
+    return json{{"drawings", out}};
 }
 
 // ----------------------------------------------------------------- crash recovery

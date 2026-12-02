@@ -21,6 +21,7 @@ from .tool_registry import result_contract
 
 from .cad_common import (
     _CUR,
+    open_drawings,
     _DOC_ALIASES,
     _PROCESS_DOCS,
     _JOBS,
@@ -9776,7 +9777,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def list_parts(limit: int = 100, cursor: int = 0) -> str:
-        """List open documents in pages; cursor is a zero-based offset and limit is 1..500."""
+        """List open documents in pages; cursor is a zero-based offset and limit is 1..500.
+
+        `drawings` lists every open drawing (dwg-cpp… ids, including those a .step+ restored
+        when it opened) with its source_doc_id and source_state: "closed" means its part
+        was closed and the drawing is a frozen copy, not the drawing of a reopened part."""
         try:
             if type(limit) is not int or not 1 <= limit <= 500 or type(cursor) is not int or cursor < 0:
                 raise ValueError("limit must be an integer from 1 to 500 and cursor a nonnegative integer")
@@ -9786,13 +9791,73 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             cb.lease_documents(page)
             # The caller now sees what each id names: refresh the doc-identity guard.
             cb.note_doc_identities(page)
-            return _dumps({**result, "docs": page, "total": len(docs), "cursor": cursor,
-                           "limit": limit, "next_cursor": (
-                               cursor + len(page) if cursor + len(page) < len(docs) else None)})
+            out = {**result, "docs": page, "total": len(docs), "cursor": cursor,
+                   "limit": limit, "next_cursor": (
+                       cursor + len(page) if cursor + len(page) < len(docs) else None)}
+            drawings = open_drawings()
+            if drawings is not None:
+                names = {e.get("doc_id"): e.get("name") for e in docs if isinstance(e, dict)}
+                out["drawings"] = [
+                    {**row, **({"source_name": names[row["source_doc_id"]]}
+                               if row.get("source_doc_id") in names else {})}
+                    for row in drawings]
+            return _dumps(out)
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
 
+
+    def _release_drawings_of(rows: Optional[list]) -> dict:
+        """Close the drawings of a just-closed part that had nothing unsaved.
+
+        The engine keeps a closed part's drawings as frozen copies (still readable by
+        id), so every reopen of the same .step+ left one more set of dwg ids alive beside
+        the new ones. A clean drawing is already in the part's file; only one with unsaved
+        edits is kept, and named, so it is not lost. *rows* is open_drawings(part) read
+        BEFORE the close: freezing bumps each drawing's revision, so after it every one
+        reads as dirty."""
+        if not rows:
+            return {}
+        closed, kept = [], []
+        for row in rows:
+            wid = row.get("doc_id")
+            if row.get("dirty"):
+                kept.append({"doc_id": wid, "name": row.get("name"),
+                             "reason": "unsaved drawing edits; export_drawing it or "
+                                       "close_part(doc_id=<it>, discard=True)"})
+                continue
+            try:
+                if (cb.call("drawing_close", {"doc_id": wid}) or {}).get("closed"):
+                    closed.append(wid)
+            except Exception as exc:  # noqa: BLE001
+                kept.append({"doc_id": wid, "name": row.get("name"), "reason": str(exc)})
+        out: dict = {}
+        if closed:
+            out["closed_drawings"] = closed
+        if kept:
+            out["kept_drawings"] = kept
+        return out
+
+    def _close_drawing(drawing_id: str, discard: bool) -> str:
+        rows = open_drawings()
+        row = next((r for r in rows or [] if r.get("doc_id") == drawing_id), None)
+        if rows is not None and row is None:
+            return _dumps({"ok": False, "code": "document_not_found", "doc_id": drawing_id,
+                           "drawings": [r.get("doc_id") for r in rows]})
+        if row is not None and row.get("dirty") and not discard:
+            return _dumps({"ok": False, "code": "unsaved_changes", "doc_id": drawing_id,
+                           "dirty": True,
+                           "message": "This drawing has unsaved edits: save its part "
+                                      "(save_part) or export_drawing it first, or pass "
+                                      "discard=True to close it anyway."})
+        r = cb.call("drawing_close", {"doc_id": drawing_id}) or {}
+        if not r.get("closed"):
+            return _dumps({"ok": False, "code": "document_not_found", "doc_id": drawing_id})
+        _unpublish(drawing_id)
+        if _CUR["doc_id"] == drawing_id:
+            _CUR["doc_id"] = None
+        return _dumps({"ok": True, "closed": True, "doc_id": drawing_id, "kind": "drawing",
+                       **({"discarded": True} if discard else {})})
 
     @mcp.tool()
     def close_part(doc_id: Optional[str] = None, discard: bool = False) -> str:
@@ -9801,8 +9866,16 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Agent changes are saved automatically when possible. A document with outstanding
         human edits is not automatically saved or destroyed. discard=True releases this
         exact document; other clients keep it, and dirty work may be retained for recovery.
+
+        Closing a part also closes its drawings (dwg-cpp… ids) that have nothing unsaved,
+        so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
+        stays open, frozen, and is listed under kept_drawings. doc_id may also name one
+        drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
+        unsaved edits.
         """
         try:
+            if isinstance(doc_id, str) and doc_id.strip().lower().startswith("dwg"):
+                return _close_drawing(doc_id.strip(), discard)
             d = _doc(doc_id)
             if not discard:
                 rows = (cb.call("doc_list", {}) or {}).get("docs", [])
@@ -9828,6 +9901,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             (type(rev) is int and type(saved_rev) is int and rev > saved_rev)):
                         return _dumps({"ok": False, "code": "unsaved_changes", "doc_id": d,
                                        "dirty": True, "message": "Document changed during save."})
+            drawings_before = open_drawings(d)
             method = "doc_discard" if discard and cb.active_daemon_mode() else "doc_close"
             r = cb.call(method, {"doc_id": d})
             if r.get("ok") is False:
@@ -9841,8 +9915,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 _unpublish(d)
                 if _CUR["doc_id"] == d:
                     _CUR["doc_id"] = None
+                still = open_drawings(d)
                 return _dumps({"ok": True, "detached": True, "closed": False, "doc_id": d,
                                **({"discarded": r.get("discarded", False)} if discard else {}),
+                               **({"drawings": [w.get("doc_id") for w in still]}
+                                  if still else {}),
                                "note": (r.get("note") or "") + (
                                    " NOT closed: the app or an active run still holds this "
                                    "document, so its name and path stay bound. new_part(<same "
@@ -9857,8 +9934,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # old_id -> d alias could later misroute an agent's call to a REUSED d.
             for k in [k for k in _DOC_ALIASES if k == d or _resolve_alias(k) == d]:
                 _DOC_ALIASES.pop(k, None)
-            return _dumps({"ok": True, "closed": r.get("closed", True), "doc_id": d,
-                           **({"discarded": r.get("discarded", True)} if discard else {})})
+            out = {"ok": True, "closed": r.get("closed", True), "doc_id": d,
+                   **({"discarded": r.get("discarded", True)} if discard else {})}
+            out.update(_release_drawings_of(drawings_before))
+            return _dumps(out)
         except Exception as e:  # noqa: BLE001
             return _err(e)
 

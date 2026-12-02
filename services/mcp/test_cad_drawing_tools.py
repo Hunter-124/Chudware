@@ -2502,3 +2502,115 @@ def test_audit_flags_numeric_override_that_disagrees_with_model():
     assert any(f.get("code") == "dimension_override_mismatch"
                and f.get("annotation_id") == dim["annotation"]
                for f in audit["standards"]["failures"]), audit
+
+
+# --- drawing editing gaps (2026-12-02): tables, notes heading, numeric text, title block,
+# --- drawing ids after close/reopen -------------------------------------------------------
+
+def _sheet_tables(dwg: str) -> list:
+    return [t for sh in cb.call("drawing_get", {"doc_id": dwg})["sheets"]
+            for t in sh.get("tables") or []]
+
+
+def _texts(table: dict) -> list:
+    return [t["text"] for t in table["draw"]["texts"]]
+
+
+def test_a_drawing_table_can_be_edited_by_row_and_deleted():
+    dwg, _mk = _sheet_drawing()
+    made = _call("add_drawing_table", {"doc_id": dwg, "kind": "revision", "rows": [
+        {"rev": "A", "description": "FIRST ISSUE"},
+        {"rev": "B", "description": "WRONG ROW"},
+        {"rev": "C", "description": "THIRD"}]})
+    tid = made["table_id"]
+    edited = _call("edit_drawing_table", {
+        "doc_id": dwg, "table_id": tid, "set_rows": {"1": {"rev": "A", "description": "ISSUE"}},
+        "delete_rows": [2], "append_rows": [{"rev": "D", "description": "ADDED"}],
+        "title": "REVISIONS", "position": [30, 200]})
+    assert edited["ok"], edited
+    (table,) = [t for t in _sheet_tables(dwg) if t["id"] == tid]
+    assert [r["description"] for r in table["rows"]] == ["ISSUE", "THIRD", "ADDED"]
+    assert table["title"] == "REVISIONS" and table["anchor"] == [30.0, 200.0]
+    assert "WRONG ROW" not in _texts(table)
+
+    bad = _call("edit_drawing_table", {"doc_id": dwg, "table_id": tid, "delete_rows": [9]})
+    assert not bad["ok"] and "1..3" in bad["error"], bad
+    unknown = _call("edit_drawing_table", {"doc_id": dwg, "table_id": "t99", "delete": True})
+    assert not unknown["ok"] and tid in unknown["error"], unknown
+
+    gone = _call("edit_drawing_table", {"doc_id": dwg, "table_id": tid, "delete": True})
+    assert gone["ok"] and gone["deleted"] == tid, gone
+    assert tid not in [t["id"] for t in _sheet_tables(dwg)]
+
+
+def test_a_notes_table_draws_its_heading_once():
+    dwg, _mk = _sheet_drawing()
+    made = _call("add_drawing_table", {"doc_id": dwg, "kind": "notes",
+                                       "rows": ["GENERAL NOTES:", "BREAK SHARP EDGES",
+                                                "DEBURR ALL HOLES"]})
+    assert made["ok"] and made.get("interpreted"), made
+    texts = _texts(made["table"])
+    assert texts.count("GENERAL NOTES") == 1 and "GENERAL NOTES:" not in texts, texts
+    assert texts[1:] == ["BREAK SHARP EDGES", "DEBURR ALL HOLES"], texts
+    # Title row + two notes: no column-header row under the title.
+    rows = {round(seg[0][1], 3) for seg in made["table"]["draw"]["segments"]
+            if seg[0][1] == seg[1][1]}
+    assert len(rows) == 4, rows
+
+
+def test_numeric_text_is_accepted_as_override_text():
+    dwg, _mk = _sheet_drawing()
+    bb = _view(dwg, "v2")["bbox"]
+    made = _call("add_dimension", {"doc_id": dwg, "view_id": "v2",
+                                   "a": [bb[0], bb[1]], "b": [bb[2], bb[1]], "text": 25.4})
+    assert made["ok"], made
+    assert _the_annotation(dwg, "v2", made["annotation"])["text"] == "25.4"
+    for value in (12.7, "1.000"):
+        patched = _call("edit_drawing_annotation", {
+            "doc_id": dwg, "view_id": "v2", "annotation_id": made["annotation"],
+            "text": value})
+        assert patched["ok"], patched
+        assert _the_annotation(dwg, "v2", made["annotation"])["text"] == str(value)
+
+
+def test_set_titleblock_wraps_a_long_value_and_warns_when_it_cannot_fit():
+    dwg, _mk = _sheet_drawing()
+    wraps = _call("set_titleblock", {"doc_id": dwg,
+                                     "title": "SHAPER DRIVE CRANK ARM WELDMENT ASSEMBLY"})
+    assert wraps["ok"] and not wraps.get("clipped_fields"), wraps
+    frame = cb.call("drawing_get", {"doc_id": dwg})["sheets"][0]["frame"]
+    shown = [t["text"] for t in frame["texts"]]
+    assert not any(t.endswith("..") for t in shown), shown
+    assert "SHAPER DRIVE CRANK ARM" in shown or any(
+        t.startswith("SHAPER DRIVE") for t in shown), shown
+    long = "X" * 120
+    clipped = _call("set_titleblock", {"doc_id": dwg, "material": long})
+    assert clipped["ok"], clipped
+    assert [c["label"] for c in clipped["clipped_fields"]] == ["MATERIAL"], clipped
+    assert any("MATERIAL" in w for w in clipped["warnings"]), clipped
+
+
+def test_drawings_are_listed_and_released_when_their_part_closes(tmp_path):
+    doc = _plate_with_hole()
+    mk = _call("make_drawing", {"doc_id": doc, "views": ["front"], "model_items": False,
+                                "hole_callouts": False})
+    dwg = mk["drawing_doc_id"]
+    listed = _call("list_parts", {})
+    row = next(w for w in listed["drawings"] if w["doc_id"] == dwg)
+    assert row["source_doc_id"] == doc and row["source_state"] == "live", row
+
+    path = str(tmp_path / "plate_with_drawing.step+")
+    saved = _call("save_part", {"doc_id": doc, "path": path})
+    assert saved["ok"], saved
+    opened = _call("import_part", {"path": path, "copy": True})
+    restored = [w["doc_id"] for w in opened.get("drawings") or []]
+    assert len(restored) == 1 and restored[0] != dwg, opened
+
+    closed = _call("close_part", {"doc_id": doc})
+    assert closed["ok"] and closed.get("closed_drawings") == [dwg], closed
+    ids = [w["doc_id"] for w in _call("list_parts", {})["drawings"]]
+    assert dwg not in ids and restored[0] in ids, ids
+
+    dropped = _call("close_part", {"doc_id": restored[0]})
+    assert dropped["ok"] and dropped["kind"] == "drawing", dropped
+    assert restored[0] not in [w["doc_id"] for w in _call("list_parts", {})["drawings"]]

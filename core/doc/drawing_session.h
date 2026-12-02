@@ -225,6 +225,14 @@ nlohmann::json drawing_arrange(const std::string& doc_id, const std::string& she
 // BOM and hole rows are recomputed from the associative source/callouts on fetch.
 nlohmann::json drawing_add_table(const std::string& doc_id, const std::string& sheet_id,
                                  const std::string& kind, const nlohmann::json& spec);
+// drawing_remove_table: delete an on-sheet table by id (any sheet).
+// Returns {doc_id, sheet_id, table_id, removed, revision}.
+nlohmann::json drawing_remove_table(const std::string& doc_id, const std::string& table_id);
+// drawing_set_table: replace any of title, anchor (or position), rows, columns, row_height
+// of an existing table; other fields keep their values. Explicit rows replace auto-filled
+// BOM/hole rows. Returns {doc_id, sheet_id, table_id, table (resolved + draw), revision}.
+nlohmann::json drawing_set_table(const std::string& doc_id, const std::string& table_id,
+                                 const nlohmann::json& spec);
 
 
 // drawing_make: ONE-SHOT drawing authoring for the copilot. From a live source part
@@ -267,6 +275,11 @@ nlohmann::json drawing_auto_balloon(const std::string& doc_id,
 
 // drawing_close: drop the session. Returns true if it existed.
 bool drawing_close(const std::string& doc_id);
+// drawing_list: every open drawing session, so a caller can tell which id is which.
+// Returns {drawings:[{doc_id, name, source_doc_id, source_state ("live"|"closed"),
+// standalone_path, sheet_count, revision, dirty}]}; dirty = edits since the drawing or its
+// source part was last saved.
+nlohmann::json drawing_list();
 
 // CRASH RECOVERY (P0 deadlock fix — mirrors force_release_doc_lock in session.h).
 // Drop an orphaned drawing-session g_mtx lock left held by THIS thread after a

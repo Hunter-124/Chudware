@@ -525,6 +525,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "list_drawing_sheets",
         "set_active_drawing_sheet",
         "add_drawing_table",
+        "edit_drawing_table",
         "edit_drawing_annotation",
         "set_view",
         "set_titleblock",

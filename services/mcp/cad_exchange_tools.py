@@ -10,6 +10,7 @@ from services.agent.request_context import root_value
 
 from .cad_common import (
     CoreError,
+    open_drawings,
     _CUR,
     _autosave,
     _default_deliverable_path,
@@ -792,12 +793,21 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 if new_id:
                     _CUR["doc_id"] = new_id
                     _publish_current(new_id)
+                # Drawings saved inside the .step+ open as their own dwg-cpp… sessions
+                # drawn from THIS doc; name them so they are never confused with the
+                # drawings of another open copy of the same file.
+                drawings = open_drawings(new_id) if new_id else None
+                if drawings is None:
+                    drawings = [w for w in r.get("drawings") or [] if isinstance(w, dict)]
                 return _dumps({"ok": True, "doc_id": new_id, "imported_from": path,
                                "format": "step+", "native": True,
                                "reused": bool(r.get("reused", False)),
                                "content": f"Opened {'independent ' if copy else ''}native document {new_id}.",
                                **{k: r[k] for k in ("revision", "name", "body_count")
-                                  if k in r}})
+                                  if k in r},
+                               **({"drawings": [{"doc_id": w.get("doc_id"),
+                                                 "name": w.get("name")} for w in drawings]}
+                                  if drawings else {})})
             params: dict = {"path": path_abs, "as_solid": bool(as_solid)}
             if into:
                 params["into"] = into

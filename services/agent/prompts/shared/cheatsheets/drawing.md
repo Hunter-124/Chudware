@@ -43,6 +43,7 @@ DATUMS, GD&T, FINISH AND WELDS
 ASSEMBLIES, BOM AND MULTI-SHEET PACKAGES
 - `drawing_bom` reads stable assembly item/name/quantity/source rows; `add_balloon` links item numbers to components/views.
 - `add_drawing_table` places BOM, revision, holes, notes or cut-list tables. Use `add_drawing_sheet`, `list_drawing_sheets` and `set_active_drawing_sheet` for controlled multi-sheet packages.
+- `edit_drawing_table` changes a placed table by its `table_id` (title, position, whole `rows`, or `set_rows`/`delete_rows`/`append_rows` by row number from 1) or deletes it with `delete=true`. A notes table draws GENERAL NOTES once: do not repeat it as the first row.
 - Assembly/weldment releases normally need an assembly drawing, balloons, BOM/cut list, required sections/weld symbols and controlled work/assembly instructions in addition to part drawings.
 - `export_drawing(..., sheet:"all")` exports the complete controlled package when all sheets are required.
 - `export_drawing` resolves relative paths against the selected project root; absolute paths are accepted, but credential/key destinations are refused for output and companions.

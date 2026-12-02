@@ -982,13 +982,42 @@ std::string tb_field(const json& tb, std::initializer_list<const char*> keys) {
     return {};
 }
 
-// Fit `value` into a cell `w` wide: shrink the text height down to `min_h`, then ellipsize.
-void cell_value(Draw& d, double x, double y, double w, std::string value, double h,
-                double min_h, const char* align = "left") {
-    if (value.empty()) return;
+// Fit `value` into a cell `w` wide: shrink the text height down to `min_h`; when it still
+// does not fit and the cell has room for two lines of at least `min_h` (`two_line_h`, the
+// tallest such line, > 0), break it at a space onto two lines; only then ellipsize.
+// Returns false when the value had to be ellipsized (the cell shows less than was set).
+bool cell_value(Draw& d, double x, double y, double w, std::string value, double h,
+                double min_h, const char* align = "left", double two_line_h = 0.0) {
+    if (value.empty()) return true;
     const double room = w - 3.0;
     double tw = text_width(value, h);
+    const std::string a = align;
+    const double px = a == "center" ? x + w * 0.5 : x + 1.5;
+    if (tw > room && two_line_h >= min_h && tw > 0.0) {
+        // The split whose longer line is shortest.
+        std::size_t best = std::string::npos;
+        double best_w = 0.0;
+        for (std::size_t i = 1; i + 1 < value.size(); ++i) {
+            if (value[i] != ' ') continue;
+            const double wl = std::max(text_width(value.substr(0, i), 1.0),
+                                       text_width(value.substr(i + 1), 1.0));
+            if (best == std::string::npos || wl < best_w) {
+                best = i;
+                best_w = wl;
+            }
+        }
+        const double one_line_h = h * room / tw;
+        if (best != std::string::npos && best_w > 0.0) {
+            const double h2 = std::min({h, two_line_h, room / best_w});
+            if (h2 >= min_h && h2 > one_line_h) {
+                d.text({px, y + 1.5 * h2}, value.substr(0, best), h2, align, "base");
+                d.text({px, y}, value.substr(best + 1), h2, align, "base");
+                return true;
+            }
+        }
+    }
     if (tw > room) h = std::max(min_h, h * room / tw);
+    const bool fits = text_width(value, h) <= room;
     while (text_width(value, h) > room && value.size() > 2) {
         size_t cut = value.size() - 1;
         while (cut > 0 && ((unsigned char)value[cut] & 0xC0) == 0x80) --cut;
@@ -998,9 +1027,8 @@ void cell_value(Draw& d, double x, double y, double w, std::string value, double
         if (text_width(value, h) <= room) break;
         value = value.substr(0, value.size() - 2);
     }
-    const std::string a = align;
-    const double px = a == "center" ? x + w * 0.5 : x + 1.5;
     d.text({px, y}, value, h, align, "base");
+    return fits;
 }
 
 // ISO 5456-2 projection-method symbol in a box whose lower-left is (x, y), size w x h.
@@ -1119,12 +1147,20 @@ json build_sheet_frame(const json& sheet, const std::string& units, int sheet_in
         {40, 62, 36, 50, "UNITS", units_v, 3.0},
         {62, 180, 36, 50, "GENERAL TOLERANCES / STANDARD", "", 0.0},
     };
+    // Cells whose value did not fit even on two lines at the minimum height: reported
+    // with the frame so a caller can say so instead of the sheet silently showing "..".
+    json clipped = json::array();
     for (const Cell& c : cells) {
         const double x0 = bx + c.x0 * k, x1 = bx + c.x1 * k;
         const double y0 = by + c.y0, y1 = by + c.y1;
         d.rect(x0, y0, x1, y1);
         cell_value(d, x0, y1 - 1.0 - LBL, x1 - x0, c.label, LBL, 1.4);
-        if (!c.value.empty()) cell_value(d, x0, y0 + 2.0, x1 - x0, c.value, c.h, 1.8);
+        // Two lines: the upper line's cap stays clear of the label above it.
+        const double two_line_h = (y1 - y0 - 3.0 - LBL - 0.6) / 2.5;
+        if (!c.value.empty() &&
+            !cell_value(d, x0, y0 + 2.0, x1 - x0, c.value, c.h, 1.8, "left", two_line_h))
+            clipped.push_back(json{{"label", c.label}, {"value", c.value},
+                                   {"width_mm", x1 - x0}});
     }
     // Projection symbol beneath its label.
     projection_symbol(d, bx, by + 36.0, 40.0 * k, 14.0 - LBL - 1.5, first_angle);
@@ -1138,7 +1174,9 @@ json build_sheet_frame(const json& sheet, const std::string& units, int sheet_in
         cell_value(d, x0, by + 36.0 + 6.2, w, line1, 2.5, 1.6);
         cell_value(d, x0, by + 36.0 + 2.0, w, line2, 2.5, 1.6);
     }
-    return d.finish();
+    json out = d.finish();
+    if (!clipped.empty()) out["clipped_fields"] = clipped;
+    return out;
 }
 
 // Section cutting planes / detail circles on a parent view + captions under derived views.

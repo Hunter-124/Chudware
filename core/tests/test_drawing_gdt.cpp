@@ -2122,3 +2122,58 @@ TEST_CASE("Section and detail views carry ISO 128-40 identification") {
     doc::drawing_close(did);
     doc::doc_close(src);
 }
+
+TEST_CASE("Drawing tables can be edited, removed, and a notes heading is drawn once") {
+    const std::string src = make_cube(20.0);
+    const std::string did =
+        doc::drawing_new(json::object(), json::object(), "", src)["doc_id"].get<std::string>();
+    json notes = doc::drawing_add_table(
+        did, "s1", "notes", json{{"rows", json::array({"DEBURR", "BREAK EDGES"})}});
+    const std::string tid = notes["table_id"].get<std::string>();
+    // Title "GENERAL NOTES" + two notes: no second "GENERAL NOTES" column header.
+    int headings = 0;
+    for (const json& t : notes["table"]["draw"]["texts"])
+        if (t["text"] == "GENERAL NOTES") ++headings;
+    CHECK(headings == 1);
+
+    json edited = doc::drawing_set_table(
+        did, tid, json{{"rows", json::array({"DEBURR"})}, {"title", "NOTES"},
+                       {"position", json::array({40.0, 120.0})}});
+    CHECK(edited["table"]["rows"].size() == 1);
+    CHECK(edited["table"]["title"] == "NOTES");
+    CHECK(edited["table"]["anchor"] == json::array({40.0, 120.0}));
+    CHECK_THROWS_AS(doc::drawing_set_table(did, tid, json{{"rows", "DEBURR"}}), doc::OpError);
+    CHECK_THROWS_AS(doc::drawing_set_table(did, "t99", json::object()), doc::OpError);
+
+    const json listed = doc::drawing_list();
+    bool found = false;
+    for (const json& row : listed["drawings"])
+        if (row["doc_id"] == did) {
+            found = true;
+            CHECK(row["source_doc_id"] == src);
+            CHECK(row["source_state"] == "live");
+        }
+    CHECK(found);
+
+    CHECK(doc::drawing_remove_table(did, tid)["removed"] == true);
+    CHECK(doc::drawing_get(did)["sheets"][0]["tables"].empty());
+    CHECK_THROWS_AS(doc::drawing_remove_table(did, tid), doc::OpError);
+    doc::drawing_close(did);
+    doc::doc_close(src);
+}
+
+TEST_CASE("A long title wraps onto two lines; one that still cannot fit is reported") {
+    json sheet = {{"size", "A3"}, {"size_mm", json::array({420.0, 297.0})},
+                  {"title_block", {{"title", "SHAPER DRIVE CRANK ARM WELDMENT ASSEMBLY"}}}};
+    json frame = doc::compile_sheet_frame(sheet, "mm", 1, 1);
+    CHECK_FALSE(frame.contains("clipped_fields"));
+    bool wrapped = false;
+    for (const json& t : frame["texts"])
+        if (t["text"] == "SHAPER DRIVE CRANK ARM" || t["text"] == "WELDMENT ASSEMBLY")
+            wrapped = true;
+    CHECK(wrapped);
+    sheet["title_block"]["material"] = std::string(120, 'X');
+    frame = doc::compile_sheet_frame(sheet, "mm", 1, 1);
+    REQUIRE(frame["clipped_fields"].size() == 1);
+    CHECK(frame["clipped_fields"][0]["label"] == "MATERIAL");
+}

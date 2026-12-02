@@ -919,6 +919,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "drawing_list": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "drawing_list_sheets": {
     "cell": "allow",
     "right": "read",
@@ -945,6 +950,11 @@
     "scope": "workspace"
   },
   "drawing_remove_annotation": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "drawing_remove_table": {
     "cell": "allow",
     "right": "write",
     "scope": "workspace"
@@ -980,6 +990,11 @@
     "scope": "workspace"
   },
   "drawing_set_source": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "drawing_set_table": {
     "cell": "allow",
     "right": "write",
     "scope": "workspace"

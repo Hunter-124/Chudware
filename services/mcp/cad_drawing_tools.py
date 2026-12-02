@@ -4,7 +4,7 @@ from __future__ import annotations
 from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from mcp.server.fastmcp import Image
 from pydantic import Field
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, Union
 import math
 import os
 
@@ -900,6 +900,34 @@ def _canon_view_scale(value: Any) -> tuple[Optional[float], Optional[dict]]:
         }
     return num, None
 
+def _titleblock_clipped(full: Any, sheet_id: Any) -> list:
+    """Title-block cells the engine had to cut short ("..") on this sheet.
+
+    The engine shrinks a long value to 1.8 mm, then wraps it onto two lines, and only then
+    ellipsizes; it lists those last cells as the sheet frame's ``clipped_fields``."""
+    if not isinstance(full, dict):
+        return []
+    for sheet in full.get("sheets") or []:
+        if isinstance(sheet, dict) and (sheet_id is None or sheet.get("id") == sheet_id):
+            frame = sheet.get("frame") or {}
+            rows = frame.get("clipped_fields") if isinstance(frame, dict) else None
+            return [r for r in rows or [] if isinstance(r, dict)]
+    return []
+
+
+# Display text a client typed as a number. text="25.4" reaches a tool as the JSON
+# number 25.4 from clients (and FastMCP's argument pre-parse) that read it as one, and a
+# `str` parameter then refused it. The words on the sheet are what was typed.
+DisplayText = Optional[Union[str, int, float]]
+
+
+def _display_text(value: Any) -> Any:
+    """A text override as a string; numbers become their shortest printed form."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    return str(value)
+
+
 def _scale_matches(printed: float, actual: float) -> bool:
     # Native captions are rounded to three significant figures by scale_text.
     rounded, _ = _canon_view_scale(_scale_text(actual))
@@ -1476,6 +1504,43 @@ _WELD_FINISHES = frozenset({
 })
 _DATUM_TARGET_TYPES = frozenset({"point", "line", "area"})
 _TABLE_KINDS = frozenset({"bom", "revision", "holes", "notes", "cutlist"})
+_NOTES_TITLE = "GENERAL NOTES"  # the engine's default notes title and column heading
+
+
+def _row_text(row: Any) -> str:
+    """The first cell of a table row as text (a string, a list, or a dict row)."""
+    if isinstance(row, str):
+        return row
+    if isinstance(row, (list, tuple)) and row:
+        return str(row[0])
+    if isinstance(row, dict) and len(row) >= 1:
+        for key in ("note", "text"):
+            if key in row:
+                return str(row[key])
+        if len(row) == 1:
+            return str(next(iter(row.values())))
+    return ""
+
+
+def _drop_heading_row(rows: list, title: Optional[str]) -> tuple[list, Optional[str]]:
+    """Rows without a leading row that only repeats the notes table's heading."""
+    heading = (title if title is not None else _NOTES_TITLE).strip().rstrip(":").upper()
+    if rows and heading and _row_text(rows[0]).strip().rstrip(":").upper() == heading:
+        return rows[1:], (f"dropped rows[0] {_row_text(rows[0])!r}: the table already "
+                          f"draws {heading!r} as its heading")
+    return rows, None
+
+
+def _find_drawing_table(full: dict, table_id: str) -> tuple[Optional[dict], list]:
+    """(the resolved table with this id, every table id in the drawing)."""
+    found, ids = None, []
+    for sheet in (full or {}).get("sheets") or []:
+        for table in (sheet or {}).get("tables") or []:
+            if isinstance(table, dict) and table.get("id"):
+                ids.append(str(table["id"]))
+                if str(table["id"]) == table_id:
+                    found = dict(table, sheet_id=sheet.get("id"))
+    return found, ids
 
 
 def _engine_unsupported(tool: str, method: str, exc: Exception) -> Optional[dict]:
@@ -3423,9 +3488,10 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def add_balloon(view_id: str, a: Any, item: int, doc_id: Optional[str] = None,
-                    pos: Optional[Any] = None, text: Optional[str] = None) -> str:
+                    pos: Optional[Any] = None, text: DisplayText = None) -> str:
         """Add a BOM item balloon with a leader anchored at sheet point ``a``."""
         try:
+            text = _display_text(text)
             if isinstance(item, bool) or int(item) != item or int(item) <= 0:
                 return _dumps({"ok": False, "error": "add_balloon: item must be a positive "
                                "BOM item number. Nothing was added."})
@@ -3471,7 +3537,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def add_dimension(view_id: str, a: Any, b: Optional[Any] = None,
                       dtype: str = "linear_dim", pos: Optional[list] = None,
-                      doc_id: Optional[str] = None, text: Optional[str] = None,
+                      doc_id: Optional[str] = None, text: DisplayText = None,
                       tol_type: str = "none", tol_upper: Optional[float] = None,
                       tol_lower: Optional[float] = None,
                       precision: Optional[int] = None, c: Optional[Any] = None,
@@ -3507,6 +3573,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
         matching the view labels returned by review_drawing / make_drawing.
         """
         try:
+            text = _display_text(text)
             drawing_id = _doc(doc_id)
             notes: list = []
             # LIVE-DIALECT guard: the suffix-less drafting word ("diameter") used to reach the
@@ -3751,13 +3818,14 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def add_chamfer_dimension(view_id: str, a: Any, pos: Any, feature_ref: Optional[str] = None,
                               length: Optional[float] = None, angle: Optional[float] = None,
-                              doc_id: Optional[str] = None, text: Optional[str] = None) -> str:
+                              doc_id: Optional[str] = None, text: DisplayText = None) -> str:
         """Dimension a chamfer feature at its visible edge; size and angle come from the model.
 
         Pass a visible chamfer-edge SID or a [x,y] sheet point on its edge; feature_ref may
         explicitly name the chamfer feature. Supplied length/angle must agree with the model.
         """
         try:
+            text = _display_text(text)
             for field, value in (("length", length), ("angle", angle)):
                 if value is not None and (bad := _positive(value, field, "add_chamfer_dimension")):
                     return _dumps(bad)
@@ -4329,6 +4397,9 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
 
         BOM and other supported kinds auto-populate from the source where possible.  Explicit
         rows are useful for revision/notes tables and are never fabricated by this wrapper.
+        A notes table draws its title (default "GENERAL NOTES") once as its heading: a first
+        row that only repeats it is dropped, and title="" draws no title row at all.
+        Returns table_id; change or remove the table later with edit_drawing_table.
         """
         try:
             kind, bad = _word(kind, _TABLE_KINDS, "kind", "add_drawing_table")
@@ -4346,20 +4417,150 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 params["position"] = position
             if title is not None:
                 params["title"] = str(title)
+            notes: list = []
             if rows is not None:
                 params["rows"] = require_list(rows, "rows", "a list of table row objects")
+                if kind == "notes":
+                    params["rows"], dropped = _drop_heading_row(params["rows"], title)
+                    if dropped:
+                        notes.append(dropped)
             result, unsupported = _drawing_rpc(
                 "add_drawing_table", "drawing_add_table", params)
             if unsupported:
                 return _dumps(unsupported)
             result = result or {}
-            return _dumps({"ok": True, "table_id": result.get("table_id")
-                           or (result.get("table") or {}).get("id"),
-                           "table": result.get("table"), "kind": kind})
+            out = {"ok": True, "table_id": result.get("table_id")
+                   or (result.get("table") or {}).get("id"),
+                   "table": result.get("table"), "kind": kind}
+            if notes:
+                out["interpreted"] = notes
+            return _dumps(out)
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
 
 
+
+    @mcp.tool()
+    def edit_drawing_table(table_id: str, doc_id: Optional[str] = None,
+                           delete: bool = False, title: Optional[str] = None,
+                           position: Optional[Any] = None, rows: Optional[Any] = None,
+                           set_rows: Optional[Any] = None,
+                           delete_rows: Optional[Any] = None,
+                           append_rows: Optional[Any] = None,
+                           columns: Optional[Any] = None,
+                           row_height: Optional[float] = None) -> str:
+        """Edit or delete an on-sheet table made by add_drawing_table (or make_drawing).
+
+        table_id is what add_drawing_table returned (list them with list_drawing_sheets or
+        review_drawing). delete=true removes the whole table. Otherwise change any of:
+        title (""=no title row), position [x,y] sheet mm, columns, row_height, and the rows:
+        rows=[...] replaces them all; set_rows={"2": row} replaces row 2; delete_rows=[3]
+        removes row 3; append_rows=[...] adds rows at the end. Rows are numbered from 1 in
+        the order drawn under the header; the edits apply in that order (set, delete,
+        append). Editing the rows of a BOM or hole table fixes its rows as shown: it stops
+        following the model until rows=[] puts it back on the automatic rows.
+        """
+        try:
+            table_id = str(table_id or "").strip()
+            if not table_id:
+                return _dumps({"ok": False, "error": "edit_drawing_table: table_id is "
+                               "required. Nothing changed."})
+            d = _doc(doc_id)
+            full = cb.call("drawing_get", {"doc_id": d}) or {}
+            table, ids = _find_drawing_table(full, table_id)
+            if table is None:
+                return _dumps({"ok": False, "error": f"edit_drawing_table: no table "
+                               f"{table_id!r} in {d}; its tables are {ids}. Nothing changed."})
+            if delete:
+                edits = [k for k, v in (("title", title), ("position", position),
+                                        ("rows", rows), ("set_rows", set_rows),
+                                        ("delete_rows", delete_rows),
+                                        ("append_rows", append_rows), ("columns", columns),
+                                        ("row_height", row_height)) if v is not None]
+                if edits:
+                    return _dumps({"ok": False, "error": "edit_drawing_table: delete=true "
+                                   f"conflicts with {edits}; choose delete or edits. "
+                                   "Nothing changed."})
+                result, unsupported = _drawing_rpc(
+                    "edit_drawing_table", "drawing_remove_table",
+                    {"doc_id": d, "table_id": table_id})
+                if unsupported:
+                    return _dumps(unsupported)
+                return _dumps({"ok": True, "deleted": table_id,
+                               "sheet_id": (result or {}).get("sheet_id")})
+            params: dict = {"doc_id": d, "table_id": table_id}
+            notes: list = []
+            if title is not None:
+                params["title"] = str(title)
+            if position is not None:
+                position = require_list(position, "position", "a [x,y] sheet-mm anchor")
+                if len(position) != 2:
+                    return _dumps({"ok": False, "error": "edit_drawing_table: position must "
+                                   "be [x,y]. Nothing changed."})
+                params["position"] = position
+            if columns is not None:
+                params["columns"] = require_list(columns, "columns",
+                                                 "a list of {key,title,width} columns")
+            if row_height is not None:
+                params["row_height"] = row_height
+            row_edits = (set_rows, delete_rows, append_rows)
+            if rows is not None or any(v is not None for v in row_edits):
+                new_rows = (require_list(rows, "rows", "a list of table rows")
+                            if rows is not None else list(table.get("rows") or []))
+                count = len(new_rows)
+                if set_rows is not None:
+                    set_rows = require_mapping(set_rows, "set_rows",
+                                               'a {"row number": row} dict')
+                    for key, row in set_rows.items():
+                        try:
+                            n = int(key)
+                        except (TypeError, ValueError):
+                            n = 0
+                        if not 1 <= n <= count:
+                            return _dumps({"ok": False, "error": f"edit_drawing_table: "
+                                           f"set_rows row {key!r} is not a row number 1.."
+                                           f"{count}. Nothing changed."})
+                        new_rows[n - 1] = row
+                if delete_rows is not None:
+                    drop = require_list(delete_rows, "delete_rows", "a list of row numbers")
+                    bad = [n for n in drop if isinstance(n, bool) or not isinstance(n, int)
+                           or not 1 <= n <= count]
+                    if bad:
+                        return _dumps({"ok": False, "error": f"edit_drawing_table: "
+                                       f"delete_rows {bad} are not row numbers 1..{count}. "
+                                       "Nothing changed."})
+                    gone = set(drop)
+                    new_rows = [r for i, r in enumerate(new_rows, 1) if i not in gone]
+                if append_rows is not None:
+                    new_rows.extend(require_list(append_rows, "append_rows",
+                                                 "a list of table rows"))
+                if table.get("kind") == "notes":
+                    head = params.get("title", table.get("title"))
+                    new_rows, dropped = _drop_heading_row(new_rows, head)
+                    if dropped:
+                        notes.append(dropped)
+                if table.get("kind") in ("bom", "holes") and new_rows:
+                    notes.append(f"{table.get('kind')} rows are now fixed as given; "
+                                 "rows=[] returns the table to its automatic rows")
+                params["rows"] = new_rows
+            if len(params) == 2:
+                return _dumps({"ok": False, "error": "edit_drawing_table needs delete=true "
+                               "or something to change (title, position, rows, set_rows, "
+                               "delete_rows, append_rows, columns, row_height). "
+                               "Nothing changed."})
+            result, unsupported = _drawing_rpc(
+                "edit_drawing_table", "drawing_set_table", params)
+            if unsupported:
+                return _dumps(unsupported)
+            result = result or {}
+            out = {"ok": True, "table_id": table_id, "sheet_id": result.get("sheet_id"),
+                   "fields_set": sorted(k for k in params if k not in ("doc_id", "table_id")),
+                   "table": result.get("table")}
+            if notes:
+                out["interpreted"] = notes
+            return _dumps(out)
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
 
     @mcp.tool()
     def set_titleblock(fields: Optional[dict] = None, doc_id: Optional[str] = None,
@@ -4382,6 +4583,10 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
         Returns {ok, sheet_id, fields_set, title_block} where title_block is the sheet's FULL
         resulting field set (not just what you just passed) — confirms the write landed and
         shows any prior fields it's layered on top of.
+
+        A value too long for its cell is drawn smaller (down to 1.8 mm), then on two lines;
+        one that still does not fit is cut short on the sheet and listed in clipped_fields
+        with a warning, so shorten it.
         """
         try:
             d = _doc(doc_id)
@@ -4425,6 +4630,13 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                         out["warnings"] = warnings
                 else:
                     out["warnings"] = ["could not read back the drawing to verify view scales"]
+            clipped = _titleblock_clipped(r.get("drawing"), r.get("sheet_id"))
+            if clipped:
+                out["clipped_fields"] = clipped
+                out.setdefault("warnings", []).extend(
+                    f"title block {c['label']} cell is {c['width_mm']:.0f} mm wide and shows "
+                    f"{c['value']!r} cut short even on two lines at the 1.8 mm minimum text "
+                    f"height; shorten it" for c in clipped)
             if notes:
                 out["interpreted"] = notes
             return _dumps(out)
@@ -4441,7 +4653,9 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
         view_id accepts a view id or orientation. annotation_id is listed by review_drawing.
         delete=true removes it. Otherwise pass fields (or flattened kwargs) containing any of:
         text, prefix, suffix, precision, critical, count, pos, value, tol_type, tol_upper,
-        tol_lower. Empty text clears a prior verbatim override and recomposes a numeric dim.
+        tol_lower. text may be any display string, a plain number included (text="25.4"
+        overrides the dimension's shown value). Empty text clears a prior verbatim override
+        and recomposes a numeric dim.
         Null patch values are not supported and are refused atomically; use tol_type="none"
         to remove a displayed tolerance.
         """
@@ -4455,6 +4669,9 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             fields = require_mapping(fields, "fields",
                                      "an annotation patch dict") if fields else {}
             patch = {**fields, **kwargs}
+            for key in ("text", "prefix", "suffix"):
+                if key in patch:
+                    patch[key] = _display_text(patch[key])
             allowed = {
                 "tol_type", "tol_upper", "tol_lower", "prefix", "suffix",
                 "precision", "critical", "count", "pos", "value", "text",

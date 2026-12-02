@@ -22,7 +22,12 @@ in-process instead. There is no C++ MCP server.
   tool surface.
 
 ## Entry points
-- `python -m services.mcp.server` — the stdio server.
+- `python -m services.mcp.server` — the stdio server. It starts `supervisor.py`, a small
+  relay that runs the real server as a worker child (`CHUDWARE_MCP_WORKER=1`). The
+  `reload_server` tool, answered by the relay, swaps that worker for one on the current
+  code while the client stays connected (docs survive in hostd). A change to
+  `supervisor.py` itself still needs a client reconnect. `CHUDWARE_MCP_SUPERVISOR=0`
+  runs unsupervised; the compiled `--module mcp` build is never supervised.
 - `services/mcp/test_roundtrip.py` exercises an in-process roundtrip; in daemon mode it
   attaches to the running hostd, so use a private daemon or `CHUDWARE_ENGINE_DAEMON=0`.
 - `scripts/testbox.py --suite agent` — isolated agent suite, including its MCP tests;

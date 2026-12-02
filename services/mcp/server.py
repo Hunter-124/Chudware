@@ -26,6 +26,14 @@ import tempfile
 import threading
 import time
 
+if __name__ == "__main__":
+    # `python -m services.mcp.server` starts the stdio supervisor, which runs this module
+    # again as its worker child (CHUDWARE_MCP_WORKER=1) and swaps that child for current
+    # code on reload_server. Decided before the tool imports so the relay stays small.
+    from services.mcp import supervisor as _supervisor
+    if _supervisor.should_supervise():
+        raise SystemExit(_supervisor.run())
+
 from mcp.server.fastmcp import FastMCP
 
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
@@ -1102,6 +1110,23 @@ register_bugreport_tools(_reg.view(mcp, "workspace"))
 # matters MOST during the long unattended external sessions `lite` exists to serve.
 from services.mcp.task_list_tools import register_task_list_tools
 register_task_list_tools(_reg.view(mcp, "workspace"))
+
+
+# reload_server: listed here so clients see it; under `python -m services.mcp.server` the
+# stdio supervisor (services/mcp/supervisor.py) answers the call itself by swapping this
+# worker process for one on the current code, so this body runs only when nothing
+# supervises the server (compiled build, CHUDWARE_MCP_SUPERVISOR=0, in-app agent).
+@_reg.view(mcp, "workspace").tool()
+def reload_server() -> dict:
+    """Restart the Chudware MCP worker on the CURRENT services/mcp code, keeping this
+    connection. Use after the Chudware Python tools were changed (a fix landed) while
+    this session was open. Open documents stay in chudware-hostd: call list_parts()
+    afterwards for their ids. Calls in flight during the reload fail and need a retry."""
+    return {"ok": False, "error": "not_supervised",
+            "hint": ("This server runs without the stdio supervisor (compiled build, "
+                     "CHUDWARE_MCP_SUPERVISOR=0, or the in-app agent), so it cannot swap "
+                     "its own code. Reconnect the 'chudware' MCP server in the client "
+                     "(/mcp -> Reconnect) to load new code.")}
 
 # Interface alignment checker: interface_check inspects mating component pairs for
 # hole-pattern registration, bore coaxiality, contact-plane flushness, and fastener pass-through

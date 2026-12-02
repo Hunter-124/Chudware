@@ -2507,7 +2507,10 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 # Some engine versions put body_count at the top level of doc_tree,
                 # others bury it inside the tree node.  If we can't read it, check features.
                 body_count = len(features)
-            if not features and not body_count:
+            # An assembly's tree has no features of its own and doc_tree reports no
+            # body_count for it; its geometry is its components, so those count too.
+            components = tree_node.get("components") if isinstance(tree_node, dict) else None
+            if not features and not body_count and not components:
                 return _dumps({"ok": False,
                                "error": f"make_drawing: document {d!r} has no geometry to draw"})
 

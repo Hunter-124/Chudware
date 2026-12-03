@@ -124,7 +124,7 @@ class DaemonDraining(DaemonError):
             text = (
                 f"{who} is draining after an engine rebuild ({changed} changed on disk). "
                 f"It refuses new clients until {sessions} end. "
-                "Restart Chudware to load the new engine. "
+                "Call restart_engine() to load the new engine now. "
                 "Do not set CHUDWARE_ENGINE_DAEMON=0: an in-process engine does not share documents."
             )
         elif reason:
@@ -138,7 +138,7 @@ class DaemonDraining(DaemonError):
             # connection before it answered hello).
             text = (
                 f"{who} is draining after an engine rebuild or a stop request, and refuses "
-                "new clients. Wait until it exits, or restart Chudware to load the new engine."
+                "new clients. Wait until it exits, or call restart_engine() to replace it now."
             )
         super().__init__(text)
         self.detail = detail
@@ -448,6 +448,7 @@ class DaemonClient:
         self._sock_path: Optional[str] = None
         self._spawn_block_until = 0.0  # monotonic deadline; 0 = spawning allowed
         self._spawn_fail_streak = 0
+        self._spawn_armed_at = 0.0
         self._session_established = False
 
     # ---------------------------------------------------------------- connect
@@ -523,6 +524,10 @@ class DaemonClient:
                         # until the cooldown expires instead of forking again.
                         # Attaching to a healthy daemon is never gated: this branch
                         # is only reached when the plain connect already failed.
+                        if self._spawn_armed_at < _spawn_gate_reset_at:
+                            # restart_engine() replaced the daemon since this gate armed.
+                            self._spawn_block_until = 0.0
+                            self._spawn_fail_streak = 0
                         left = self._spawn_block_until - time.monotonic()
                         if left > 0:
                             raise DaemonSpawnBlocked(
@@ -557,10 +562,10 @@ class DaemonClient:
                                 not exited and now - child_spawned_at > self.SPAWN_BIND_GRACE_S):
                             raise DaemonError(
                                 "hostd rendezvous broken: a daemon holds the singleton "
-                                f"lock but its socket is unreachable ({e}). The daemon is "
-                                "shared with the GUI and other sessions, so do not kill it "
-                                "from an agent: report this to the user, who can run "
-                                "`chudware-hostd --stop` (or quit it from the tray)."
+                                f"lock but its socket is unreachable ({e}). It is wedged "
+                                "or stuck shutting down; call restart_engine() to stop it "
+                                "and start a fresh one (open documents recover from "
+                                "autosave), then list_parts() for their ids."
                             ) from e
                     if time.monotonic() > deadline:
                         raise DaemonError(f"hostd spawn timed out ({e})") from e
@@ -649,7 +654,8 @@ class DaemonClient:
         self._spawn_fail_streak += 1
         wait = min(self.SPAWN_COOLDOWN_S * 2 ** (self._spawn_fail_streak - 1),
                    self.SPAWN_COOLDOWN_MAX_S)
-        self._spawn_block_until = time.monotonic() + wait
+        self._spawn_armed_at = time.monotonic()
+        self._spawn_block_until = self._spawn_armed_at + wait
         print(
             f"[daemon_bridge] chudware-hostd spawn failed ({self._spawn_fail_streak}x) "
             f"— refusing further spawn attempts for {wait:.0f}s",
@@ -1071,3 +1077,154 @@ def client() -> DaemonClient:
             holder.value.close()
         holder = _clients.holder = _ThreadClient()
     return holder.value
+
+
+# --------------------------------------------------------------- restart
+#
+# restart_engine (the agent tool) lands here. The daemon is shared with the GUI and every
+# other agent, so a restart ends all their sessions; open documents come back from
+# hostd's autosave and doc ids may be reissued. A daemon that does not answer is stopped
+# at once: nobody can use it. One that answers is restarted only on an explicit force.
+
+_spawn_gate_reset_at = 0.0  # monotonic; spawn cooldowns armed before this are void
+_RESTART_LOCK = threading.Lock()
+# hostd's hard stop gives clients 20 s (CHUDWARE_HOSTD_DRAIN_GRACE_S) and bounds the
+# rest of its shutdown by 60 s (CHUDWARE_HOSTD_SHUTDOWN_BUDGET_S); past both, kill it.
+RESTART_EXIT_WAIT_S = 90.0
+
+
+def _process_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform != "win32":
+        return _pid_alive(pid)
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = k32.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED
+    if not handle:
+        return False
+    try:
+        return k32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: still running
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _kill_process(pid: int) -> None:
+    """Hard-kill a hostd pid that hostd itself reported (daemon_status.pid)."""
+    if sys.platform != "win32":
+        import signal
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        return
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = k32.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
+    if handle:
+        try:
+            k32.TerminateProcess(handle, 1)
+        finally:
+            k32.CloseHandle(handle)
+
+
+def _hostd_cli(hostd: Path, *args: str, timeout: float) -> tuple[int, str, str]:
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        p = subprocess.run([str(hostd), *args], capture_output=True, text=True,
+                           timeout=timeout, creationflags=flags)
+    except subprocess.TimeoutExpired:
+        return -1, "", f"`chudware-hostd {' '.join(args)}` timed out after {timeout:.0f}s"
+    except OSError as e:
+        return -1, "", str(e)
+    return p.returncode, p.stdout, p.stderr
+
+
+def _json_tail(text: str) -> dict:
+    """The JSON document a hostd control verb printed on stdout ({} if none)."""
+    start = text.find("{")
+    if start < 0:
+        return {}
+    try:
+        value = json.loads(text[start:])
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def restart_daemon(*, force: bool = False) -> dict:
+    """Stop the shared chudware-hostd and start a fresh one. See the section comment."""
+    global _spawn_gate_reset_at
+    hostd = resolve_hostd_bin()
+    if not hostd:
+        return {"ok": False, "code": "no_hostd",
+                "message": "chudware-hostd binary not found (set CHUDWARE_HOSTD_BIN or build core)"}
+    if not _RESTART_LOCK.acquire(blocking=False):
+        return {"ok": False, "code": "restart_in_progress",
+                "message": "Another call in this server is already restarting the engine; "
+                           "wait for it, then retry your call."}
+    try:
+        rc, out, err = _hostd_cli(hostd, "--status", timeout=20)
+        status = _json_tail(out) if rc == 0 else {}
+        old_pid = int(status.get("pid") or 0)
+        # A draining daemon refuses new agent sessions until its old clients leave
+        # (the app can keep one open for hours), so it is not a working engine either.
+        if status and not force and not status.get("draining"):
+            return {
+                "ok": False, "code": "engine_responsive",
+                "message": (
+                    "The engine answers, so it was not restarted. A restart ends every "
+                    "session on it (the Chudware app's and other agents') and their "
+                    "in-flight edits. Retry your call; if an edit is stuck (wait_job "
+                    "overdue:true) or the engine keeps failing, call "
+                    "restart_engine(force=True)."),
+                "status": {k: status.get(k) for k in ("pid", "state", "clients", "inflight",
+                                                      "draining", "drain_reason")
+                           if k in status},
+            }
+        steps = [f"status: {'responsive pid %d' % old_pid if status else 'no answer'}"]
+        stop_args = ["--stop", "--force"] if force else ["--stop"]
+        rc, out, err = _hostd_cli(hostd, *stop_args, timeout=30)
+        stopped = _json_tail(out)
+        old_pid = old_pid or int(stopped.get("pid") or 0)
+        steps.append(f"stop: rc={rc} {(out.strip() or err.strip())[:300]}")
+        if rc != 0 and not stopped and "no running instance" not in err:
+            return {"ok": False, "code": "stop_failed", "steps": steps,
+                    "message": f"chudware-hostd --stop failed: {(err or out).strip()[:400]}"}
+        if old_pid:
+            deadline = time.monotonic() + RESTART_EXIT_WAIT_S
+            while _process_running(old_pid) and time.monotonic() < deadline:
+                time.sleep(0.25)
+            if _process_running(old_pid):
+                _kill_process(old_pid)
+                steps.append(f"pid {old_pid} still running after "
+                             f"{RESTART_EXIT_WAIT_S:.0f}s: killed")
+                time.sleep(1.0)
+        _spawn_gate_reset_at = time.monotonic()
+        connection = client()
+        connection.close()
+        try:
+            info = connection.call("daemon_status", {})
+        except DaemonError as e:
+            return {"ok": False, "code": "start_failed", "steps": steps,
+                    "message": f"The old engine stopped but a new one did not start: {e}"}
+        new_pid = info.get("pid") if isinstance(info, dict) else None
+        return {
+            "ok": True, "old_pid": old_pid or None, "new_pid": new_pid,
+            "state": info.get("state") if isinstance(info, dict) else None, "steps": steps,
+            "note": ("Engine restarted. Doc ids may have changed: call list_parts() and use "
+                     "the ids it returns. Unsaved AI work is restored from autosave; "
+                     "re-check the latest edits of your part before continuing."),
+        }
+    finally:
+        _RESTART_LOCK.release()

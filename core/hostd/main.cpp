@@ -597,6 +597,36 @@ static int controlCommand(const char* method,
     return 0;
 }
 
+// Bound the whole shutdown. Once the accept loop stops, no client can connect, yet the
+// singleton lock stays held until the process exits: every client meanwhile reports
+// "hostd rendezvous broken" and no replacement daemon can start. The work left after
+// that point (in-flight engine calls, the final autosave, engine teardown) has no bound
+// of its own, and on 2026-12-02 an idle-exit's final autosave sat 45+ min in OCCT's STEP
+// writer, blocking every agent until the user killed the daemon. Past the deadline, exit
+// hard: the earlier periodic snapshots in this session's autosave dir are migrated for
+// recovery by the next daemon's start (Autosave::recoverPriorSession).
+static void armShutdownDeadline(const std::string& pidFile) {
+    int budgetSecs = 60;
+    if (const char* b = std::getenv("CHUDWARE_HOSTD_SHUTDOWN_BUDGET_S"); b && *b)
+        budgetSecs = std::max(1, std::atoi(b));
+    std::thread([budgetSecs, pidFile] {
+        std::this_thread::sleep_for(std::chrono::seconds(budgetSecs));
+        hostd::log().line("shutdown still running after %ds (an engine call, the final "
+                          "autosave or engine teardown is stuck) — exiting hard; unsaved "
+                          "work recovers from the last autosave snapshots on next start",
+                          budgetSecs);
+#ifdef _WIN32
+        removePidFile(pidFile);
+        // Not ExitProcess: DLL detach would run OCCT teardown under the loader lock while
+        // the stuck thread is still inside it.
+        TerminateProcess(GetCurrentProcess(), 3);
+#else
+        (void)pidFile;
+        _exit(3);
+#endif
+    }).detach();
+}
+
 int main(int argc, char** argv) {
     // Argv dispatch comes BEFORE payload verification, deliberately. The control
     // verbs below either print a compile-time constant or talk to an already-running
@@ -891,6 +921,11 @@ int main(int argc, char** argv) {
     server.setGuiExitGrace(guiExitGrace);
     if (const char* a = std::getenv("CHUDWARE_HOSTD_AGENT_PAUSE_GRACE_S"); a && *a)
         server.setAgentPauseGrace(std::atoi(a));
+#ifdef _WIN32
+    server.setOnStopAccepting([pidFile] { armShutdownDeadline(pidFile); });
+#else
+    server.setOnStopAccepting([] { armShutdownDeadline(std::string()); });
+#endif
     server.run(linger);
 
     trayTickerStop.store(true);

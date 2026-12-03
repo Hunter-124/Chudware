@@ -183,8 +183,11 @@ result with ok:false also sets the polling reply's ok:false; error/code/reason/d
 are exposed at the top level and the complete result remains under result.
 Both report elapsed_s. A running add_features/simplify_part job past 5 min sets
 overdue:true: the kernel is stuck on that edit and cannot be interrupted, and later edits
-to that document queue behind it. Stop waiting, tell the user which edit stuck
-(restarting Chudware ends it), and continue on another document.
+to that document queue behind it. Stop waiting and continue on another document; if
+the stuck edit blocks your work, restart_engine(force=True) ends it (and every other
+session on the engine; unsaved work returns from autosave, then call list_parts()).
+CAD calls failing with hostd_unavailable or daemon_draining mean the shared engine is
+wedged or draining: call restart_engine() yourself rather than asking the user.
 add_features can also hand off automatically with status="running", auto_backgrounded:true
 and job_id. That reply is acceptance, not completed geometry. The edit-part checked
 helper joins it and checks the completed result; without the helper, wait for the job

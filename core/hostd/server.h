@@ -119,6 +119,9 @@ public:
     // long it must stay unpinned (see pinningClients) before self-exit.
     void run(int lingerSecs);
     void stop() { stopping_ = true; }
+    // Called once, on run()'s thread, the moment the accept loop stops for good: from then
+    // on no client can connect, yet the singleton lock is held until the process exits.
+    void setOnStopAccepting(std::function<void()> fn) { onStopAccepting_ = std::move(fn); }
 
     // Begin a wind-down. `deadlineSecs > 0` makes it a HARD stop: new connects are refused
     // and, once the deadline passes, whatever is still connected is disconnected and the
@@ -249,6 +252,7 @@ private:
     std::string daemonStartId_;
     Status status_;
     std::atomic<bool> stopping_{false};
+    std::function<void()> onStopAccepting_;
     // True once the last "gui" client has detached (reset when a gui hello
     // lands). idleExpired() uses guiExitGraceSecs_ instead of the full linger
     // while set, so the daemon does not outlive the GUI without a reason.

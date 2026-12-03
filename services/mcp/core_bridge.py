@@ -495,8 +495,8 @@ def _hostd_unavailable(cause: str) -> CoreError:
     return CoreError(
         f"The shared engine daemon (chudware-hostd) is unavailable: {cause}. An agent tool "
         "call never falls back to a private in-process engine, because its documents would "
-        "be invisible to the Chudware app and to other agents. Start or restart Chudware "
-        "and retry.",
+        "be invisible to the Chudware app and to other agents. Call restart_engine() to "
+        "stop a wedged daemon and start a fresh one, then retry.",
         code="hostd_unavailable", detail={"cause": cause},
     )
 

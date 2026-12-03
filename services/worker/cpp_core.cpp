@@ -334,9 +334,17 @@ bool CppCore::call(const std::string& method, const nlohmann::json& params,
         }
     }
     if (rc != 0) {
-        err = result.contains("error") && result["error"].is_string()
-                  ? result["error"].get<std::string>()
-                  : ("chudware_call returned " + std::to_string(rc));
+        // Plain errors carry "error"; doc/cam OpError envelopes (rc 3) carry
+        // {"code","message"}. Dropping the message left autosave logging only
+        // "chudware_call returned 3" for every failed snapshot.
+        if (result.contains("error") && result["error"].is_string())
+            err = result["error"].get<std::string>();
+        else if (result.contains("message") && result["message"].is_string())
+            err = (result.contains("code") && result["code"].is_string()
+                       ? result["code"].get<std::string>() + ": " : std::string()) +
+                  result["message"].get<std::string>();
+        else
+            err = "chudware_call returned " + std::to_string(rc);
         return false;
     }
     return true;

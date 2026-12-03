@@ -217,9 +217,10 @@ _LITE_INSTRUCTIONS = (
     "listed as contacts. Inside add_features the set_material op takes key; check "
     "set_material's density_known before trusting mass. wait_job returns still_running "
     "before the client timeout: call it again, unless it reports overdue:true (an edit stuck "
-    "in the kernel; tell the user and work elsewhere). A call that timed out may still have applied: "
+    "in the kernel; work elsewhere, or restart_engine(force=True) if it blocks you). A call that timed out may still have applied: "
     "resend add_features with expect_revision=<revision read before the first try> (a landed "
     "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
+    "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
     "After an engine restart a doc_id can name a different part; writes to it are refused "
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -342,9 +343,10 @@ _FULL_INSTRUCTIONS = (
         "listed as contacts. Inside add_features the set_material op takes key; check "
         "set_material's density_known before trusting mass. wait_job returns still_running "
         "before the client timeout: call it again, unless it reports overdue:true (an edit stuck "
-        "in the kernel; tell the user and work elsewhere). A call that timed out may still have applied: "
+        "in the kernel; work elsewhere, or restart_engine(force=True) if it blocks you). A call that timed out may still have applied: "
         "resend add_features with expect_revision=<revision read before the first try> (a landed "
         "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
+        "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
         "After an engine restart a doc_id can name a different part; writes to it are refused "
         "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
         "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -1127,6 +1129,31 @@ def reload_server() -> dict:
                      "CHUDWARE_MCP_SUPERVISOR=0, or the in-app agent), so it cannot swap "
                      "its own code. Reconnect the 'chudware' MCP server in the client "
                      "(/mcp -> Reconnect) to load new code.")}
+
+@_reg.view(mcp, "workspace").tool()
+def restart_engine(force: bool = False) -> dict:
+    """Restart the shared CAD engine daemon (chudware-hostd) without the user.
+
+    Call it when CAD tools fail with hostd_unavailable ("rendezvous broken", spawn
+    failures) or daemon_draining: the daemon is wedged and nobody can use it, so it is
+    stopped and a fresh one started. A daemon that still answers is restarted only with
+    force=True: do that when an edit is stuck (wait_job overdue:true and later edits
+    queue behind it) or the engine keeps failing. A restart ends every session on the
+    daemon (the Chudware app's and other agents') and their in-flight edits; unsaved
+    work comes back from autosave. Afterwards call list_parts() for current doc ids."""
+    from services.mcp import core_bridge, daemon_bridge
+
+    if not core_bridge._daemon_mode():
+        return {"ok": False, "code": "no_daemon",
+                "message": "This server runs a private in-process engine "
+                           "(CHUDWARE_ENGINE_DAEMON=0); there is no shared daemon to restart."}
+    if daemon_bridge.agent_turn_active():
+        # The in-app agent and hostd cells run under hostd: stopping it ends this turn.
+        return {"ok": False, "code": "restart_unavailable_in_app",
+                "message": "This agent runs inside the engine daemon, so it cannot restart "
+                           "it. Tell the user the engine needs a restart (tray: Quit, or "
+                           "restart Chudware)."}
+    return daemon_bridge.restart_daemon(force=force)
 
 # Interface alignment checker: interface_check inspects mating component pairs for
 # hole-pattern registration, bore coaxiality, contact-plane flushness, and fastener pass-through

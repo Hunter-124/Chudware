@@ -1187,6 +1187,7 @@ void Server::run(int lingerSecs) {
     // threads: a turn can otherwise hold a thread indefinitely. Keep sockets
     // open until their in-flight replies have been delivered.
     stopping_ = true;
+    if (onStopAccepting_) onStopAccepting_();
     WorkerBridge::shutdownIfCreated();
     while (status_.inflight.load() > 0 || controlRepliesPending_.load() > 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));

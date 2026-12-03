@@ -48,6 +48,9 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "save_part",
         "show_in_app",
         "close_part",
+        # Named by hostd_unavailable / daemon_draining / overdue-edit guidance. An
+        # in-app turn gets a refusal (hostd hosts it); external MCP sessions recover.
+        "restart_engine",
         "import_part",
         "export_part",
         "export_solidworks",

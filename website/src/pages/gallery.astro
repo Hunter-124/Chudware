@@ -31,32 +31,8 @@ const g = (p: string) => `/gallery/${p}`;
 
 const projects: Project[] = [
   {
-    id: 'roboarm6',
-    index: '01',
-    name: 'RoboArm6',
-    kicker: 'Six-axis desktop robot arm · Designed, printed, wired, and running',
-    summary: 'A six-axis arm with a gear-driven parallel gripper, modeled end to end in Chudware: printed parts, servo layout, an interference-checked motion study, FDM manufacturability reviews, and the firmware simulator that drives it. Then it was printed, wired, and built.',
-    stats: [
-      { value: '36', label: 'assembled bodies' },
-      { value: '630/630', label: 'body pairs checked, zero interference' },
-      { value: '17', label: 'unique printed parts' },
-    ],
-    tiles: [
-      { kind: 'video', src: g('robo/motion.mp4'), poster: g('robo/motion.webp'), w: 760, h: 602, size: 'lead', tag: 'Motion study', title: 'Every joint through its range', caption: 'Assembly motion study, rendered from the native document.', alt: 'Animated motion study of the six-axis arm moving through its joint range' },
-      { kind: 'video', src: g('robo/real-arm.mp4'), poster: g('robo/real-arm.webp'), w: 540, h: 960, size: 'tall', tag: 'Built', title: 'The physical arm', caption: 'Phone video of the printed and wired arm running its demo program.', alt: 'Phone video of the physical printed robot arm moving on a table', fit: 'cover' },
-      { kind: 'image', src: g('robo/dfm-thin-floor.webp'), w: 1028, h: 772, tag: 'DFM', title: 'Thin-wall check', caption: 'Thin floors on the forearm flagged in red, with face IDs and part bounds.', alt: 'Four section views of the forearm with thin floor regions highlighted in red' },
-      { kind: 'image', src: g('robo/dfm-roof-rails.webp'), w: 1028, h: 772, tag: 'DFM', title: 'Unsupported roofs', caption: 'Bridging roofs on the upper arm marked for reinforcement before printing.', alt: 'Four views of the upper arm with unsupported roof faces highlighted in red and yellow' },
-      { kind: 'image', src: g('robo/gripper-review.webp'), w: 1028, h: 772, tag: 'Assembly', title: 'Gripper section review', caption: 'Section views through the gear-driven parallel gripper and its servo.', alt: 'Four section views of the gripper assembly with colored components' },
-      { kind: 'image', src: g('robo/servo-map.webp'), w: 545, h: 1600, size: 'tall', tag: 'Assembly', title: 'Servo layout', caption: 'MG996R and MG90S placement highlighted across the stack.', alt: 'Robot arm render with servos highlighted in orange and blue', fit: 'contain' },
-      { kind: 'image', src: g('robo/firmware-sil.webp'), w: 2000, h: 764, size: 'wide', tag: 'Firmware', title: 'Software-in-the-loop run', caption: 'Every servo output from the firmware simulator during the test program, including the soft power-up ramp.', alt: 'Charts of servo pulse widths over time from the firmware simulator', fit: 'cover' },
-      { kind: 'image', src: g('robo/final-iso.webp'), w: 1077, h: 1400, tag: 'Assembly', title: 'Final assembly', caption: 'The finished arm assembly at its home pose.', alt: 'Render of the finished six-axis arm assembly in tan and white', fit: 'contain' },
-      { kind: 'image', src: g('robo/dfm-support-access.webp'), w: 1028, h: 772, tag: 'DFM', title: 'Support access', caption: 'Wrist faces that need print support, checked for tool access to remove it.', alt: 'Four views of the wrist part with faces needing support highlighted' },
-      { kind: 'image', src: g('robo/build.webp'), w: 1050, h: 1400, tag: 'Built', title: 'Finished build', caption: 'The assembled arm on the bench.', alt: 'Photo of the finished robot arm on a desk', fit: 'cover' },
-    ],
-  },
-  {
     id: 'rover',
-    index: '02',
+    index: '01',
     name: 'Aries Mk IV rover',
     kicker: 'ME 489/490 senior design · Two-rider, pedal-powered NASA HERC rover',
     summary: 'A two-person, pedal-driven rover for a university senior design team, carried through to the final report in Chudware: welded frame, fold-and-stow hinge, steering, hydraulic brakes, and a two-rider drivetrain, with exploded drawings, motion studies, and stress checks on the load-bearing parts. A topology study reshaped the suspension bulkheads.',
@@ -81,7 +57,7 @@ const projects: Project[] = [
   },
   {
     id: 'trueshot',
-    index: '03',
+    index: '02',
     name: 'TrueShot',
     kicker: 'Vision-assisted clay shooting · Designed, built, and range-tested in 23 days',
     summary: 'A camera under the barrel finds the clay, a tracker predicts where it will be when the shot arrives, and a servo presses the trigger at the instant the two line up, only while the shooter holds an arming button. The gun was scanned with a phone and registered into the model, then the front module, trigger set, and wiring harness were designed around it in Chudware, printed, wired, and taken to the range.',
@@ -105,6 +81,29 @@ const projects: Project[] = [
       { kind: 'image', src: g('trueshot/battery-bay.webp'), w: 788, h: 1400, tag: 'Built', title: 'Battery bay', caption: 'The pack seated in the module under its printed retainer.', alt: 'Photo of a blue battery pack in the front module behind a white printed retainer', fit: 'cover' },
       { kind: 'image', src: g('trueshot/harness-routing.webp'), w: 2000, h: 1414, size: 'wide', tag: 'Harness', title: 'Routed harness, projected', caption: 'Front-module harness routed in 3D and projected to plan and side views.', alt: 'Drawing sheet of routed wire paths in plan and side views' },
       { kind: 'image', src: g('trueshot/scan-vs-body.webp'), w: 1500, h: 432, size: 'wide', tag: 'Reverse engineering', title: 'Phone scan against the model', caption: 'Side and plan silhouettes of the scaled scan mesh against the modeled gun body.', alt: 'Side and plan silhouettes comparing a scanned mesh with the modeled gun body' },
+    ],
+  },
+  {
+    id: 'roboarm6',
+    index: '03',
+    name: 'RoboArm6',
+    kicker: 'Six-axis desktop robot arm · Designed, printed, wired, and running',
+    summary: 'A six-axis arm with a gear-driven parallel gripper, modeled end to end in Chudware: printed parts, servo layout, an interference-checked motion study, and FDM manufacturability reviews. Then it was printed, wired, and built.',
+    stats: [
+      { value: '36', label: 'assembled bodies' },
+      { value: '630/630', label: 'body pairs checked, zero interference' },
+      { value: '17', label: 'unique printed parts' },
+    ],
+    tiles: [
+      { kind: 'video', src: g('robo/motion.mp4'), poster: g('robo/motion.webp'), w: 760, h: 602, size: 'lead', tag: 'Motion study', title: 'Every joint through its range', caption: 'Assembly motion study, rendered from the native document.', alt: 'Animated motion study of the six-axis arm moving through its joint range' },
+      { kind: 'video', src: g('robo/real-arm.mp4'), poster: g('robo/real-arm.webp'), w: 540, h: 960, size: 'tall', tag: 'Built', title: 'The physical arm', caption: 'Phone video of the printed and wired arm running its demo program.', alt: 'Phone video of the physical printed robot arm moving on a table', fit: 'cover' },
+      { kind: 'image', src: g('robo/dfm-thin-floor.webp'), w: 1028, h: 772, tag: 'DFM', title: 'Thin-wall check', caption: 'Thin floors on the forearm flagged in red, with face IDs and part bounds.', alt: 'Four section views of the forearm with thin floor regions highlighted in red' },
+      { kind: 'image', src: g('robo/dfm-roof-rails.webp'), w: 1028, h: 772, tag: 'DFM', title: 'Unsupported roofs', caption: 'Bridging roofs on the upper arm marked for reinforcement before printing.', alt: 'Four views of the upper arm with unsupported roof faces highlighted in red and yellow' },
+      { kind: 'image', src: g('robo/servo-map.webp'), w: 545, h: 1600, size: 'tall', tag: 'Assembly', title: 'Servo layout', caption: 'MG996R and MG90S placement highlighted across the stack.', alt: 'Robot arm render with servos highlighted in orange and blue', fit: 'contain' },
+      { kind: 'image', src: g('robo/final-iso.webp'), w: 1077, h: 1400, size: 'tall', tag: 'Assembly', title: 'Final assembly', caption: 'The finished arm assembly at its home pose.', alt: 'Render of the finished six-axis arm assembly in tan and white', fit: 'contain' },
+      { kind: 'image', src: g('robo/build.webp'), w: 1050, h: 1400, size: 'tall', tag: 'Built', title: 'Finished build', caption: 'The assembled arm on the bench.', alt: 'Photo of the finished robot arm on a desk', fit: 'cover' },
+      { kind: 'image', src: g('robo/gripper-review.webp'), w: 1028, h: 772, tag: 'Assembly', title: 'Gripper section review', caption: 'Section views through the gear-driven parallel gripper and its servo.', alt: 'Four section views of the gripper assembly with colored components' },
+      { kind: 'image', src: g('robo/dfm-support-access.webp'), w: 1028, h: 772, tag: 'DFM', title: 'Support access', caption: 'Wrist faces that need print support, checked for tool access to remove it.', alt: 'Four views of the wrist part with faces needing support highlighted' },
     ],
   },
 ];

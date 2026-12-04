@@ -277,7 +277,8 @@ const projects: Project[] = [
           const v = document.createElement('video');
           v.src = d.full ?? '';
           if (d.poster) v.poster = d.poster;
-          v.muted = true; v.loop = true; v.playsInline = true; v.controls = true; v.autoplay = !still;
+          // Opened by a click, so sound is allowed here; the tiles themselves always stay muted.
+          v.muted = false; v.loop = true; v.playsInline = true; v.controls = true; v.autoplay = !still;
           v.setAttribute('aria-label', d.alt ?? '');
           media.append(v);
         } else {

@@ -38,7 +38,7 @@ const projects: Project[] = [
     summary: 'A two-person, pedal-driven rover for a university senior design team, carried through to the final report in Chudware: welded frame, fold-and-stow hinge, steering, hydraulic brakes, and a two-rider drivetrain, with exploded drawings, motion studies, and stress checks on the load-bearing parts. A topology study reshaped the suspension bulkheads.',
     stats: [
       { value: '158°', label: 'fold that stows the rover inside a 5 ft cube' },
-      { value: '12/12', label: 'structural checks passing, FEA and hand calc' },
+      { value: '12', label: 'structural checks on the load path, FEA backed by hand calcs' },
       { value: '−17%', label: 'weld-toe stress after the topology-led bulkhead redesign' },
     ],
     tiles: [
@@ -63,8 +63,8 @@ const projects: Project[] = [
     summary: 'A camera under the barrel finds the clay, a tracker predicts where it will be when the shot arrives, and a servo presses the trigger at the instant the two line up, only while the shooter holds an arming button. The gun was scanned with a phone and registered into the model, then the front module, trigger set, and wiring harness were designed around it in Chudware, printed, wired, and taken to the range.',
     stats: [
       { value: '23 days', label: 'from first measurement to first live range day' },
-      { value: '2 of 2', label: 'clays broken by the first two machine-fired shots' },
-      { value: '160 ms', label: 'trigger delay measured from recoil on the IMU' },
+      { value: 'First two', label: 'machine-fired shots both broke their clays' },
+      { value: 'Phone scan', label: 'of the gun, registered into the model as the reference everything fits to' },
     ],
     note: 'Range-tested on clay targets only, under range rules, with a person holding the arming button for every shot.',
     tiles: [
@@ -90,8 +90,8 @@ const projects: Project[] = [
     kicker: 'Six-axis desktop robot arm · Designed, printed, wired, and running',
     summary: 'A six-axis arm with a gear-driven parallel gripper, modeled end to end in Chudware: printed parts, servo layout, an interference-checked motion study, and FDM manufacturability reviews. Then it was printed, wired, and built.',
     stats: [
-      { value: '36', label: 'assembled bodies' },
-      { value: '630/630', label: 'body pairs checked, zero interference' },
+      { value: '6 axes', label: 'plus a gear-driven parallel gripper' },
+      { value: '36', label: 'bodies in the assembly, checked pair by pair for interference' },
       { value: '17', label: 'unique printed parts' },
     ],
     tiles: [

@@ -13,8 +13,8 @@
  * Why analytic glow ribbons instead of a bloom pass: 32 edges and 16 vertices
  * are the whole figure. A ribbon whose fragment alpha is a bright core plus a
  * gaussian shoulder IS a one-pass bloom for line art — no FBO, no blur
- * kernel, no dependency, and it stays sharp at any DPR. The dust is a
- * second, sprite program, so the whole stage is two programs and three draws.
+ * kernel, no dependency, and it stays sharp at any DPR. The vertex
+ * caps are a second, sprite program, so the stage is two programs.
  *
  * Verified invariants (Python port, 60k-sample trajectory sweep with full
  * camera wobble + pointer range): d4 - max|w| = 0.891 (projection can never
@@ -230,54 +230,9 @@ void main() {
   outColor = vec4(col * e, clamp(e, 0.0, 1.0));
 }`;
 
-const DUST_VERT = `#version 300 es
-layout(location = 0) in vec3 aP;    // unit-ish shell position
-layout(location = 1) in vec2 aSeed; // phase, size
-
-uniform vec2 uCam;
-uniform vec2 uRes;
-uniform float uRadius;
-uniform float uTime;
-
-out float vTwinkle;
-
-void main() {
-  // Slow orbital drift, one shared turn so the field reads as a volume.
-  float c = cos(uTime * 0.016), s = sin(uTime * 0.016);
-  vec3 p = vec3(aP.x * c + aP.z * s, aP.y, -aP.x * s + aP.z * c);
-  float cy = cos(uCam.x * 0.35), sy = sin(uCam.x * 0.35);
-  float cp = cos(uCam.y * 0.35), sp = sin(uCam.y * 0.35);
-  vec3 c3 = vec3(p.x * cy + p.z * sy, 0.0, -p.x * sy + p.z * cy);
-  c3 = vec3(c3.x, p.y * cp - c3.z * sp, p.y * sp + c3.z * cp);
-  float q = ${D3.toFixed(5)} / (${D3.toFixed(5)} + c3.z * 2.2);
-  vec2 s2 = c3.xy * q * uRadius * 1.9;
-  vec2 clip = vec2(s2.x / uRes.x, -s2.y / uRes.y) * 2.0;
-  gl_Position = vec4(clip, 0.0, 1.0);
-  gl_PointSize = aSeed.y;
-  vTwinkle = 0.30 + 0.28 * sin(uTime * (0.5 + aSeed.x * 0.7) + aSeed.x * 41.0);
-}`;
-
-const DUST_FRAG = `#version 300 es
-precision highp float;
-
-in float vTwinkle;
-uniform vec3 uDust;
-out vec4 outColor;
-
-void main() {
-  vec2 d = gl_PointCoord * 2.0 - 1.0;
-  float r2 = dot(d, d);
-  if (r2 > 1.0) discard;
-  float e = vTwinkle * (1.0 - r2);
-  outColor = vec4(uDust * e, e);
-}`;
-
 // ---- palette (make_logo.py) -------------------------------------------------
 const TEAL_HI: readonly [number, number, number] = [66 / 255, 236 / 255, 206 / 255];
 const TEAL_DK: readonly [number, number, number] = [16 / 255, 128 / 255, 115 / 255];
-// The site's warm accent, kept faint: the cage should read as instrumentation,
-// not as a second brand colour.
-const DUST_COL: readonly [number, number, number] = [0.55, 0.95, 0.85];
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
   const shader = gl.createShader(type);
@@ -326,8 +281,7 @@ export function createTesseract(
 
   const ribbonProg = link(gl, RIBBON_VERT, RIBBON_FRAG);
   const spriteProg = link(gl, SPRITE_VERT, SPRITE_FRAG);
-  const dustProg = link(gl, DUST_VERT, DUST_FRAG);
-  if (!ribbonProg || !spriteProg || !dustProg) return null;
+  if (!ribbonProg || !spriteProg) return null;
 
   const uniforms = (prog: WebGLProgram, names: readonly string[]) => {
     const out: Record<string, WebGLUniformLocation | null> = {};
@@ -336,7 +290,6 @@ export function createTesseract(
   };
   const uRib = uniforms(ribbonProg, ['uPhase', 'uCam', 'uRes', 'uShift', 'uRadius', 'uWidth', 'uNear', 'uFar'] as const);
   const uSpr = uniforms(spriteProg, ['uPhase', 'uCam', 'uRes', 'uShift', 'uRadius', 'uWidth', 'uNear', 'uFar'] as const);
-  const uDst = uniforms(dustProg, ['uCam', 'uRes', 'uRadius', 'uTime', 'uDust'] as const);
 
   // ---- geometry -------------------------------------------------------------
   const ribbonVao = gl.createVertexArray();
@@ -383,34 +336,6 @@ export function createTesseract(
   gl.enableVertexAttribArray(1);
   gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 16, 0);
   gl.vertexAttribDivisor(1, 1);
-
-  const dustVao = gl.createVertexArray();
-  gl.bindVertexArray(dustVao);
-  const DUST_COUNT = 240;
-  const dust = new Float32Array(DUST_COUNT * 5);
-  let seed = 1337;
-  const rand = () => {
-    // Deterministic: the field is part of the composition, not noise per load.
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
-  for (let i = 0; i < DUST_COUNT; i++) {
-    const theta = rand() * Math.PI * 2;
-    const z = rand() * 2 - 1;
-    const rr = Math.sqrt(1 - z * z) * (0.55 + rand() * 0.75);
-    dust[i * 5] = Math.cos(theta) * rr;
-    dust[i * 5 + 1] = Math.sin(theta) * rr;
-    dust[i * 5 + 2] = z * (0.55 + rand() * 0.75);
-    dust[i * 5 + 3] = rand();
-    dust[i * 5 + 4] = 1 + rand() * 2.4;
-  }
-  const dustBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, dustBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, dust, gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
 
   gl.bindVertexArray(null);
 
@@ -528,15 +453,6 @@ export function createTesseract(
     gl2.enable(gl2.BLEND);
     gl2.blendFunc(gl2.ONE, gl2.ONE);
 
-    gl2.useProgram(dustProg);
-    gl2.uniform2f(uDst.uCam, yaw, pitch);
-    gl2.uniform2f(uDst.uRes, width, height);
-    gl2.uniform1f(uDst.uRadius, radius);
-    gl2.uniform1f(uDst.uTime, elapsed);
-    gl2.uniform3f(uDst.uDust, DUST_COL[0], DUST_COL[1], DUST_COL[2]);
-    gl2.bindVertexArray(dustVao);
-    gl2.drawArrays(gl2.POINTS, 0, DUST_COUNT);
-
     gl2.useProgram(ribbonProg);
     gl2.uniform2f(uRib.uPhase, phXy, phZw);
     gl2.uniform2f(uRib.uCam, yaw, pitch);
@@ -608,15 +524,12 @@ export function createTesseract(
       canvas.removeEventListener('webglcontextlost', onLost);
       gl.deleteProgram(ribbonProg);
       gl.deleteProgram(spriteProg);
-      gl.deleteProgram(dustProg);
       gl.deleteVertexArray(ribbonVao);
       gl.deleteVertexArray(spriteVao);
-      gl.deleteVertexArray(dustVao);
       gl.deleteBuffer(cornerBuf);
       gl.deleteBuffer(instBuf);
       gl.deleteBuffer(spriteCorner);
       gl.deleteBuffer(sprBuf);
-      gl.deleteBuffer(dustBuf);
       // Deleting the objects does not release the drawing buffer, which is the
       // bulk of what a suspended stage still costs the GPU — so shrink it to
       // nothing. Deliberately NOT `WEBGL_lose_context.loseContext()`: a loss

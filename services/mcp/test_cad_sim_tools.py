@@ -1711,7 +1711,7 @@ def test_get_job_keeps_short_thread_jobs_on_the_in_process_fast_path(
 
     out = json.loads(get_job_tool(job_id=jid))
     assert out == {"ok": True, "job_id": jid, "status": "done",
-                   "kind": "short_op", "result": {"value": 7}}
+                   "kind": "short_op", "elapsed_s": 1.0, "result": {"value": 7}}
     assert durable_calls == []
 
 

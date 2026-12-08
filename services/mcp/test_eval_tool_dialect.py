@@ -1042,7 +1042,7 @@ def test_mcp_path_refuses_what_the_agent_path_refuses(part, tool):
     said = _mcp_text(tool, args)
     assert "return_sparkles" in said, (
         f"{tool}: the MCP path DROPPED return_sparkles instead of refusing it — {said[:400]}")
-    assert '"ok": true' not in said.lower(), f"{tool} reported success anyway: {said[:400]}"
+    assert '"ok":true' not in said.lower().replace(" ", ""), f"{tool} reported success anyway: {said[:400]}"
 
 
 @pytest.mark.parametrize("tool,args", [
@@ -1065,7 +1065,7 @@ def test_mcp_path_refuses_what_the_agent_path_refuses(part, tool):
 ])
 def test_valid_synonyms_still_reach_the_tool_through_the_mcp_path(part, tool, args):
     said = _mcp_text(tool, dict(args, doc_id=part))
-    assert '"ok": true' in said.lower(), f"{tool}({', '.join(args)}) was refused: {said[:400]}"
+    assert '"ok":true' in said.lower().replace(" ", ""), f"{tool}({', '.join(args)}) was refused: {said[:400]}"
 
 
 def test_measure_still_renders_through_the_mcp_path(part):

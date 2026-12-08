@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import services.mcp.tool_registry as reg
+from services.mcp._envelopes import full_replies
 from services.mcp.fs_tools import register_fs_tools, register_shell_tools
 
 
@@ -868,7 +869,8 @@ def test_run_shell_output_budget_stops_real_producer_and_descendant(tmp_path):
         " os.write(2, b'y' * 16384)\n")
     try:
         started = time.monotonic()
-        result = _tools()["run_shell"](f'"{sys.executable}" "{producer}"', timeout_s=20)
+        with full_replies():  # the shell's own byte budget is under test, not the reply net
+            result = _tools()["run_shell"](f'"{sys.executable}" "{producer}"', timeout_s=20)
         assert time.monotonic() - started < 8
         assert not result["ok"] and result["reason"] == "output_budget_exceeded"
         assert result["truncated"] and not result["timed_out"]
@@ -893,7 +895,8 @@ def test_run_shell_closes_stdin_and_keeps_bounded_success_output(tmp_path):
         "import os, sys\n"
         "assert sys.stdin.buffer.read() == b''\n"
         f"os.write(1, b'x' * {SHELL_MAX_OUTPUT_BYTES})\n")
-    result = _tools()["run_shell"](f'"{sys.executable}" "{producer}"', timeout_s=5)
+    with full_replies():
+        result = _tools()["run_shell"](f'"{sys.executable}" "{producer}"', timeout_s=5)
     assert result["ok"] and not result["truncated"] and not result["timed_out"]
     assert len(result["output"]) == SHELL_MAX_OUTPUT_BYTES
 

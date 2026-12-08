@@ -7,7 +7,8 @@
 #   publish   signed update manifests, SHA256SUMS and the GitHub Release
 #
 # Every payload carries a manifest signed with the Ed25519 release key
-# (secret CHUDWARE_RELEASE_SIGNING_KEY, key id release-ci-v1). The publish job
+# (secret CHUDWARE_RELEASE_SIGNING_KEY, or the same seed under its earlier name
+# CHUDWARE_RELEASE_CI_KEY; key id release-ci-v1). The publish job
 # signs one update-<platform>-<arch>.json per updater artifact with the same
 # key; the in-app updater fetches it from the latest release and verifies it
 # against core/security/release_keys.h before installing anything.
@@ -178,7 +179,7 @@ jobs:
 
       - name: Stage the payload and sign its manifest
         env:
-          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY }}
+          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/prepared"
@@ -438,7 +439,7 @@ jobs:
 
       - name: Build the signed payload, installer and MSI
         env:
-          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY }}
+          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $python = $env:CHUDWARE_RELEASE_PYTHON
@@ -607,7 +608,7 @@ jobs:
 
       - name: Stage Chudware.app and sign its payload manifest
         env:
-          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY }}
+          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/prepared"
@@ -727,7 +728,7 @@ jobs:
 
       - name: Write signed update manifests
         env:
-          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY }}
+          CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
         run: |
           set -euo pipefail
           sign() {

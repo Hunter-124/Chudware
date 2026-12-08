@@ -2638,6 +2638,17 @@ if(TARGET test_nsolve)
     endif()
   endif()
 
+  # A production POSIX build runs fillets only in a shape-build worker verified against the
+  # signed install manifest, which a build tree does not have. These fillet-building tests
+  # run in developer builds (the gates); a release build reports them as disabled.
+  if(UNIX AND NOT CHUDWARE_DEVELOPER_BUILD)
+    foreach(_needs_worker ops document appearance picks platform_parity)
+      if(TEST ${_needs_worker})
+        set_tests_properties(${_needs_worker} PROPERTIES DISABLED TRUE)
+      endif()
+    endforeach()
+  endif()
+
   # Motion inverse dynamics: OCCT-free analytic V&V — pendulum + slider-crank
   # joint-reaction cross-checks against closed-form mechanics on synthetic trajectories.
   add_executable(test_motion_dynamics

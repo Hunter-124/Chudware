@@ -3,8 +3,8 @@
 
     run_bounded.py [--not-after EPOCH] SECONDS COMMAND [ARG...]
 
-macOS ships no GNU timeout(1), so the ARM SDK build and the ARM rows of
-native-build.yml bound every long command with this instead. The command
+macOS ships no GNU timeout(1), so the ARM SDK build bounds every long
+command with this instead. The command
 starts in a new session, so it and everything it spawns share one process
 group that nothing else is in. Exit status:
 

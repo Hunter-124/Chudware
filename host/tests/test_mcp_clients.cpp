@@ -204,12 +204,35 @@ static void test_unavailable_server_refuses() {
                .unavailable.empty());
 }
 
+// An installed build registers the compiled server with the daemon and the engine library
+// pinned: without the library, modelling calls answer "the engine is not loaded".
+static void test_packaged_server_pins_daemon_and_engine() {
+#ifdef _WIN32
+    const char* names[] = {"chudware-mcp.exe", "chudware-hostd.exe", "libchudware.dll"};
+#elif defined(__APPLE__)
+    const char* names[] = {"chudware-mcp", "chudware-hostd", "libchudware.dylib"};
+#else
+    const char* names[] = {"chudware-mcp", "chudware-hostd", "libchudware.so"};
+#endif
+    const fs::path bin = freshHome("packaged") / "bin";
+    fs::create_directories(bin);
+    for (const char* name : names) std::ofstream(bin / name) << "x";
+    const ServerSpec s = resolveServer(utf8(bin), "", "");
+    CHECK(s.unavailable.empty());
+    CHECK(s.command == utf8(bin / names[0]));
+    CHECK(s.env.count("CHUDWARE_HOSTD_BIN") == 1);
+    CHECK(s.env.count("CHUDWARE_LIBCHUDWARE") == 1);
+    if (s.env.count("CHUDWARE_LIBCHUDWARE"))
+        CHECK(s.env.at("CHUDWARE_LIBCHUDWARE") == utf8(bin / names[2]));
+}
+
 int main() {
     test_claude_code_keeps_other_keys();
     test_unparseable_file_is_left_alone();
     test_codex_toml_replaces_its_section();
     test_opencode_and_antigravity_shapes();
     test_unavailable_server_refuses();
+    test_packaged_server_pins_daemon_and_engine();
     fs::remove_all(fs::temp_directory_path() / "chudware_test_mcp_clients");
     if (g_failures) {
         std::printf("test_mcp_clients: %d failure(s)\n", g_failures);

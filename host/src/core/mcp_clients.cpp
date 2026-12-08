@@ -311,6 +311,14 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
     spec.env["CHUDWARE_MCP_PROFILE"] = "lite";
     // Pinning the daemon makes the client and the GUI share one engine instance.
     if (isFile(bin / hostdName)) spec.env["CHUDWARE_HOSTD_BIN"] = toUtf8(bin / hostdName);
+    // The server also loads the engine in-process (the op vocabulary); it does not search
+    // beside its own executable. Linux packages keep the engine in ../lib.
+    for (const fs::path& engine : {bin / engineName, bin.parent_path() / "lib" / engineName}) {
+        if (isFile(engine)) {
+            spec.env["CHUDWARE_LIBCHUDWARE"] = toUtf8(engine);
+            break;
+        }
+    }
 
     if (isFile(bin / mcpName)) {
         spec.command = toUtf8(bin / mcpName);
@@ -326,7 +334,6 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
     spec.command = python;
     spec.args = {"-m", "services.mcp.server"};
     spec.env["PYTHONPATH"] = appDir;  // clients start the server outside the checkout
-    if (isFile(bin / engineName)) spec.env["CHUDWARE_LIBCHUDWARE"] = toUtf8(bin / engineName);
     return spec;
 }
 

@@ -187,6 +187,14 @@ public:
         // reads the host (GLFW/Wayland) clipboard, and injects the text via CDP
         // Input.insertText, bypassing Chromium's clipboard entirely.
         cmd->AppendSwitch("disable-blink-features=AutomationControlled");
+        // Chromium's Cast/DIAL device discovery (Media Router) starts with the browser and
+        // reads the Wi-Fi network list. Windows 11 treats that as a location request and
+        // prompts the user to turn location services on. Chudware never casts.
+        {
+            std::string disabled = cmd->GetSwitchValue("disable-features").ToString();
+            disabled += disabled.empty() ? "MediaRouter" : ",MediaRouter";
+            cmd->AppendSwitchWithValue("disable-features", disabled);
+        }
         cmd->AppendSwitch("no-first-run");
         cmd->AppendSwitch("no-default-browser-check");
         cmd->AppendSwitch("disable-infobars");

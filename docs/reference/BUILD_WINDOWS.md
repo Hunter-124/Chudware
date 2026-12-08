@@ -82,8 +82,8 @@ cmake --build --preset windows-occt
 ```
 
 The presets build without LTO: an MSVC LTCG relink of `libchudware.dll` takes ~9 minutes
-and each doc-level test exe ~6, versus 5-35 seconds without it. Release builds add
-`-DCHUDWARE_LTO=ON`. An existing tree keeps its cached value until reconfigured with
+and each doc-level test exe ~6, versus 5-35 seconds without it. `release.yml` ships the
+same non-LTO build; `-DCHUDWARE_LTO=ON` remains available for local builds. An existing tree keeps its cached value until reconfigured with
 `cmake --preset windows-occt`.
 
 The first configure downloads OCCT 7.9.3 (`core/cmake/ProvisionOCCT.cmake`) and the pinned

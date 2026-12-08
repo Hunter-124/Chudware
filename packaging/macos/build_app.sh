@@ -236,6 +236,8 @@ build_python_sidecar() {
             --include-module=services.plm.worker_rpc
             --include-module=services.sim.em.worker_rpc
             --include-module=services.sim.multiphysics_rpc
+            --include-module=services.sim.topology_worker_rpc
+            --include-module=services.piping.worker_rpc
             --include-module=services.manufacturing.printers.worker_rpc
         )
     fi
@@ -245,11 +247,19 @@ build_python_sidecar() {
     # an otherwise empty directory instead.
     mkdir -p "$work/entry"
     cp "$REPO/services/compiled_entry.py" "$work/entry/compiled_entry.py"
+    # Third-party packages stay bytecode: compiling the whole dependency closure to C
+    # takes hours and protects nothing (packaging/nuitka_bytecode_flags.py).
+    local -a bytecode=()
+    local flag
+    while IFS= read -r flag; do
+        bytecode+=("$flag")
+    done < <("$RELEASE_PYTHON" -I "$REPO/packaging/nuitka_bytecode_flags.py" "$work/metadata")
+    [ "${#bytecode[@]}" -gt 0 ] || { echo "error: no third-party packages found for bytecode mode" >&2; exit 1; }
     (cd "$REPO" && release_python -m nuitka \
         --mode=onefile --remove-output \
         --output-dir="$work" --output-filename="$name" \
         --nofollow-import-to='*.tests' --nofollow-import-to='*.test_*' \
-        "${includes[@]}" "$work/entry/compiled_entry.py")
+        "${includes[@]}" "${bytecode[@]}" "$work/entry/compiled_entry.py")
     [ -x "$work/$name" ] || { echo "error: Nuitka did not produce $work/$name" >&2; exit 1; }
     cp "$work/$name" "$destination"
     chmod 0755 "$destination"

@@ -2,6 +2,7 @@
 #
 #   plan      derive the version from the tag; stop if the release already exists
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
+#   windows-sidecars  the two compiled Python sidecars, one job each
 #   windows   Inno Setup installer and MSI
 #   macos     Apple-silicon app zip
 #   publish   signed update manifests, SHA256SUMS and the GitHub Release
@@ -332,13 +333,74 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  windows:
-    name: Windows x86_64
+  # The two Python sidecars are compiled by Nuitka, which takes hours each on a
+  # hosted runner. They need only the source tree, so each gets its own job
+  # instead of sharing the 360-minute limit with the engine build.
+  windows-sidecars:
+    name: Windows sidecar (${{ matrix.sidecar }})
     needs: plan
     runs-on: windows-2025
-    # The Release/LTO link alone can take more than four hours on a hosted runner;
-    # 360 minutes is the longest a hosted job may run.
-    timeout-minutes: 360
+    timeout-minutes: 350
+    strategy:
+      fail-fast: true
+      matrix:
+        sidecar: [chudware-worker, chudware-mcp]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Enter the MSVC x64 developer environment
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'No Visual Studio installation with the x64 C++ toolset' }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+          Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } |
+            ForEach-Object { "$($_.Name)=$($_.Value)" } | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Provision the release Python
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP 'release-python'
+          python -m venv $venv
+          $python = Join-Path $venv 'Scripts\python.exe'
+          & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
+          "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Compile ${{ matrix.sidecar }}.exe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
+            -OutputDir (Join-Path $env:RUNNER_TEMP 'sidecar') -CompileOnly '${{ matrix.sidecar }}'
+
+      - name: Upload the sidecar
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sidecar-windows-${{ matrix.sidecar }}
+          path: ${{ runner.temp }}/sidecar/${{ matrix.sidecar }}.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    name: Windows x86_64
+    needs: [plan, windows-sidecars]
+    runs-on: windows-2025
+    timeout-minutes: 240
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
     env:
@@ -439,9 +501,11 @@ jobs:
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\setup_windows_links.ps1
           $protected = "$env:HOST_BUILD_DIR/generated/protected-assets"
           & $env:CHUDWARE_RELEASE_PYTHON packaging\embed_protected_assets.py --source-root . --output-dir $protected
+          # No LTO on Windows: the MSVC link-time-optimized build of the engine and its
+          # tests takes more than five hours on a hosted runner, which leaves no room
+          # inside the 360-minute job limit to test and package it.
           $releaseFlags = @(
             '-DCHUDWARE_DEVELOPER_BUILD=OFF',
-            '-DCHUDWARE_LTO=ON',
             "-DCHUDWARE_VERSION_OVERRIDE=$env:RELEASE_VERSION"
           )
           cmake --preset $env:CORE_PRESET @releaseFlags
@@ -468,6 +532,13 @@ jobs:
             --core-dir "build/$env:CORE_PRESET/core" --host-dir $env:HOST_BUILD_DIR `
             --out (Join-Path $env:RUNNER_TEMP 'test-results')
 
+      - name: Download the compiled sidecars
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sidecar-windows-*
+          path: ${{ runner.temp }}/prebuilt-sidecars
+          merge-multiple: true
+
       - name: Build the signed payload, installer and MSI
         env:
           CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
@@ -480,7 +551,8 @@ jobs:
           $hostdBin = "build/$env:CORE_PRESET/bin/chudware-hostd.exe"
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
             -OutputDir $sidecars -HostBinary $hostBin -HostdBinary $hostdBin `
-            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll"
+            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" `
+            -PrebuiltDir (Join-Path $env:RUNNER_TEMP 'prebuilt-sidecars')
 
           & $python -m services.installer.build_release --prepare-signing --payload-only `
             --key-id $env:CHUDWARE_RELEASE_KEY_ID --version $env:RELEASE_VERSION --out $out `

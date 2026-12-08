@@ -15,7 +15,15 @@ param(
     # Engine library whose advisor closure is carried into the GUI runtime root. Defaults to
     # the first libchudware.dll found beside the host/hostd binaries or in the core build trees.
     [string]$EngineBinary = "",
-    [string]$OmpBinary = $env:CHUDWARE_OMP_BIN
+    [string]$OmpBinary = $env:CHUDWARE_OMP_BIN,
+    # Compile just this sidecar (chudware-worker or chudware-mcp) into -OutputDir and stop.
+    # Needs only the source tree and the release Python, so CI compiles the two in parallel
+    # jobs while the engine builds; each takes hours on a hosted runner.
+    [ValidateSet("", "chudware-worker", "chudware-mcp")]
+    [string]$CompileOnly = "",
+    # Directory holding chudware-worker.exe and chudware-mcp.exe from -CompileOnly runs of
+    # this same source tree; they are staged instead of being compiled again.
+    [string]$PrebuiltDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -157,6 +165,8 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
             "--include-module=services.plm.worker_rpc",
             "--include-module=services.sim.em.worker_rpc",
             "--include-module=services.sim.multiphysics_rpc",
+            "--include-module=services.sim.topology_worker_rpc",
+            "--include-module=services.piping.worker_rpc",
             "--include-module=services.manufacturing.printers.worker_rpc"
         )
     }
@@ -174,12 +184,16 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
     # mode without Dependency Walker and asks interactively for permission to
     # fetch it. A CI shell answers "no (default non-interactive)" and the
     # compile dies. The tool is cached under LOCALAPPDATA after the first run.
+    # Only Chudware's own modules are compiled to C; installed third-party packages stay
+    # bytecode (packaging/nuitka_bytecode_flags.py), which is most of the closure.
+    $bytecode = @(& $Python -I (Join-Path $Root "packaging/nuitka_bytecode_flags.py") (Join-Path $work "metadata"))
+    if ($LASTEXITCODE -ne 0 -or $bytecode.Count -eq 0) { throw "could not list third-party packages for bytecode mode" }
     $arguments = @(
         "-m", "nuitka", "--mode=onefile", "--remove-output",
         "--assume-yes-for-downloads",
         "--output-dir=$work", "--output-filename=$Name.exe",
         "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*"
-    ) + $includes + @($isolatedEntry)
+    ) + $includes + $bytecode + @($isolatedEntry)
     Push-Location $Root
     try {
         Write-Host "==> compiling $Name.exe"
@@ -301,6 +315,14 @@ function Stage-AdvisorRuntime([string]$Engine, [string]$RuntimeRoot) {
     Write-Host "==> staged advisor package ($($AdvisorRequiredFiles.Count) artifacts) + onnxruntime.dll into $runtimeRootFull"
 }
 
+$SidecarModules = [ordered]@{ "chudware-worker" = "worker_main"; "chudware-mcp" = "mcp.server" }
+if ($CompileOnly) {
+    Generate-ProtectedAssets
+    Build-PythonSidecar $SidecarModules[$CompileOnly] $CompileOnly
+    Write-Host "==> compiled $CompileOnly.exe in $OutputDir"
+    exit 0
+}
+
 $HostBuildDir = Get-VerifiedBinaryBuildDir $HostBinary "host GUI"
 $HostdBuildDir = Get-VerifiedBinaryBuildDir $HostdBinary "chudware-hostd"
 
@@ -311,8 +333,16 @@ $Engine = Resolve-EngineBinary
 Stage-AdvisorRuntime $Engine (Split-Path -Parent ([IO.Path]::GetFullPath($HostBinary)))
 
 Generate-ProtectedAssets
-Build-PythonSidecar "worker_main" "chudware-worker"
-Build-PythonSidecar "mcp.server" "chudware-mcp"
+foreach ($name in $SidecarModules.Keys) {
+    if ($PrebuiltDir) {
+        $prebuilt = Join-Path $PrebuiltDir "$name.exe"
+        if (-not (Test-Path -LiteralPath $prebuilt -PathType Leaf)) { throw "prebuilt sidecar missing: $prebuilt" }
+        Copy-Item -LiteralPath $prebuilt -Destination (Join-Path $OutputDir "$name.exe") -Force
+        Write-Host "==> staged prebuilt $name.exe"
+    } else {
+        Build-PythonSidecar $SidecarModules[$name] $name
+    }
+}
 Stage-OMP (Join-Path $OutputDir "omp.exe")
 Copy-Item -LiteralPath (Join-Path $Root "services\agent\omp_extension.ts") -Destination (Join-Path $OutputDir "omp_extension.ts") -Force
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).

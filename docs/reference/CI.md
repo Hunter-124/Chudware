@@ -20,7 +20,7 @@ the complete application image through its own Fedora-based Dockerfile.
 | `self-host.yml` | Pull request or push to `master` that changes anything outside `website/`, push of a `v*` tag, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
 Each platform is built once per push. The gates build without LTO, version
-override, signing or packaging; `release.yml` adds those. `release.yml` packages
+override, signing or packaging; `release.yml` adds those (LTO on Linux and macOS only). `release.yml` packages
 only after every core and host CTest passes on that platform, which is the same
 set of tests the platform's gate runs, so a tag should be pushed only from a
 commit whose `linux-gate` and `windows-gate` runs are green.
@@ -148,9 +148,10 @@ On Windows, use `windows-occt` from a Visual Studio x64 developer prompt after
 and use `macos-arm64`. CI runs native-platform tests on its GitHub Actions runners;
 local isolated suite runs use testbox.
 
-Only `release.yml` builds Windows with LTO. Its Windows job allows six hours,
-the longest a hosted job may run: the Release/LTO link alone can take more than
-four hours.
+No workflow builds Windows with LTO: the MSVC link-time-optimized build of the
+engine and its tests takes more than five hours on a hosted runner, and a hosted
+job may run six. `release.yml` compiles the two Windows Python sidecars in
+their own parallel jobs for the same reason, and the Windows job stages them.
 
 Eigen is consumed as pinned headers through `Eigen3::Eigen`, without configuring
 its unused BLAS/LAPACK implementations. This avoids probing an unrelated MinGW

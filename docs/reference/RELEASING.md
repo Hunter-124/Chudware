@@ -122,10 +122,10 @@ configured maintainer procedure, not a claim that public installers are availabl
 
 1. Make sure the commit is green: `fast-gate`, `linux-gate` and `windows-gate`,
    and `macos-build` if the release should include macOS. The release jobs
-   rebuild with LTO and package only after every core and host CTest passes,
-   the same tests those workflows run. No workflow builds Windows with LTO
-   before a release; to rehearse the whole pipeline, push a prerelease tag
-   (step 2), which the updater never offers to users.
+   rebuild at the release version (with LTO on Linux and macOS) and package
+   only after every core and host CTest passes, the same tests those workflows
+   run. To rehearse the whole pipeline, push a prerelease tag (step 2), which
+   the updater never offers to users.
 2. Pick the version. Tags are `v<major>.<minor>.<patch>` with an optional
    prerelease suffix (`v0.3.0-beta.1`). A suffix publishes a GitHub
    prerelease, which the updater never offers to users.

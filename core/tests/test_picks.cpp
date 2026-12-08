@@ -308,13 +308,13 @@ TEST_CASE("one dangling or empty selection rejects the entire fillet") {
     const double W = 40.0, H = 30.0, D = 20.0;
     const json selectors = vertical_edge_selectors(W, H, D);
     REQUIRE(selectors.size() == 4);
-    const json far{{"kind", "edge"}, {"centroid", {1000.0, 1000.0, 1000.0}}};
+    const json far_edge{{"kind", "edge"}, {"centroid", {1000.0, 1000.0, 1000.0}}};
     json edges;
     SUBCASE("resolved selector and dangling selector") {
-        edges = json::array({selectors[0], far});
+        edges = json::array({selectors[0], far_edge});
     }
     SUBCASE("resolved query and dangling selector") {
-        edges = json::array({json{{"of", "edge"}, {"parallel", "z"}}, far});
+        edges = json::array({json{{"of", "edge"}, {"parallel", "z"}}, far_edge});
     }
     SUBCASE("resolved query and unmatched query") {
         edges = json::array({json{{"of", "edge"}, {"parallel", "z"}},
@@ -369,7 +369,7 @@ TEST_CASE("an explicitly selected cylindrical seam rejects the entire fillet") {
 }
 
 // (b) DANGLING SELECTOR (happy path). The same sketch+extrude, but the fillet carries a
-//     SINGLE edge selector whose centroid sits far outside the body ([1000,1000,1000]).
+//     SINGLE edge selector whose centroid sits far_edge outside the body ([1000,1000,1000]).
 //     No unique body edge lies within tolerance of it, so the selector dangles: the
 //     fillet throws (per-feature error status), result.ok==false, but the rebuild NEVER
 //     crashes. The fillet threw BEFORE consuming the extrude, so the extrude body
@@ -377,7 +377,7 @@ TEST_CASE("an explicitly selected cylindrical seam rejects the entire fillet") {
 TEST_CASE("dangling edge selector: fillet errors, extrude body survives as a box") {
     const double W = 40.0, H = 30.0, D = 20.0, R = 5.0;
 
-    // A selector pointing at a non-existent edge far outside the body.
+    // A selector pointing at a non-existent edge far_edge outside the body.
     json far_sel = json{
         {"kind", "edge"},
         {"surf", "line"},

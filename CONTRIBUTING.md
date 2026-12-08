@@ -106,8 +106,9 @@ host. Containers are capped at `nproc - 2` CPUs and run niced so the live app st
 responsive; `--jobs N` lowers parallelism further. Run logs are copied to
 `.cache/testbox/<host>-<timestamp>/`. The runner
 requires POSIX facilities and does not run directly under native Windows Python.
-Windows has its own release row: the `windows-gate` workflow runs
-`scripts/test_lite.py --suite` natively against the `windows-occt` engine (see the
+Windows has its own release row: the `windows-gate` workflow builds the
+`windows-occt` engine and the host GUI, runs `scripts/test_lite.py --suite` natively
+against that engine and runs both CTest trees (see the
 [Windows guide](docs/reference/BUILD_WINDOWS.md)).
 
 `scripts/testbox.py --gate` runs the authoritative full Linux gate, including source

@@ -1,6 +1,6 @@
 # Build, sign and publish a release when a `v*` tag is pushed.
 #
-#   plan      derive the version from the tag
+#   plan      derive the version from the tag; stop if the release already exists
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
 #   windows   Inno Setup installer and MSI
 #   macos     Apple-silicon app zip
@@ -86,6 +86,19 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Releasing ${version} (${channel}) from $(git rev-parse HEAD)"
 
+      # publish refuses to replace a release; say so before the builds, not after them.
+      - name: Stop if the release already exists
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+            echo "::error::release ${TAG} already exists; delete it (or its draft) before re-running"
+            exit 1
+          fi
+
   linux:
     name: Linux x86_64
     needs: plan
@@ -132,6 +145,11 @@ jobs:
 
       - name: Install system dependencies
         run: bash .github/scripts/install-fedora-deps.sh release
+
+      - name: Seed the pinned ONNX Runtime archive
+        uses: ./.github/actions/seed-onnxruntime
+        with:
+          build-dir: build/${{ env.CORE_PRESET }}
 
       - name: Provision the release Python
         run: |
@@ -283,10 +301,14 @@ jobs:
           PY
 
       - name: Package the verified tree as .deb and .rpm
+        id: package
         run: |
           set -euo pipefail
           dist="${RUNNER_TEMP}/dist"
           mkdir -p "${dist}"
+          # The upload step reads this output: it is the path as seen inside the
+          # job container, which the runner.temp expression is not guaranteed to be.
+          echo "dist=${dist}" >> "$GITHUB_OUTPUT"
           cp "${APPIMAGE}" "${dist}/"
           for format in deb rpm; do
             name="$(python3 packaging/artifact_names.py --version "${RELEASE_VERSION}" \
@@ -302,9 +324,9 @@ jobs:
         with:
           name: release-linux
           path: |
-            ${{ runner.temp }}/dist/*.AppImage
-            ${{ runner.temp }}/dist/*.deb
-            ${{ runner.temp }}/dist/*.rpm
+            ${{ steps.package.outputs.dist }}/*.AppImage
+            ${{ steps.package.outputs.dist }}/*.deb
+            ${{ steps.package.outputs.dist }}/*.rpm
           if-no-files-found: error
           retention-days: 3
 
@@ -312,7 +334,9 @@ jobs:
     name: Windows x86_64
     needs: plan
     runs-on: windows-2025
-    timeout-minutes: 330
+    # The Release/LTO link alone can take more than four hours on a hosted runner;
+    # 360 minutes is the longest a hosted job may run.
+    timeout-minutes: 360
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
     env:
@@ -376,6 +400,11 @@ jobs:
             --cache-dir (Join-Path $env:RUNNER_TEMP 'omp')
           $omp = ($evidence | ConvertFrom-Json).path
           "CHUDWARE_OMP_BIN=$omp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Seed the pinned ONNX Runtime archive
+        uses: ./.github/actions/seed-onnxruntime
+        with:
+          build-dir: build/${{ env.CORE_PRESET }}
 
       - name: Import the code-signing certificate
         id: signing
@@ -592,9 +621,9 @@ jobs:
           cmake --preset "${CORE_PRESET}" "${release_flags[@]}"
           cmake --build --preset "${CORE_PRESET}"
 
-          cef_root="$(bash scripts/fetch_cef_posix.sh --destination-root "${RUNNER_TEMP}/cef")"
+          # No CEF SDK: host/CMakeLists.txt forces CHUDWARE_ENABLE_CEF off on macOS.
           cmake -S host -B "${HOST_BUILD_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            "${release_flags[@]}" -DCEF_ROOT="${cef_root}"
+            "${release_flags[@]}"
           cmake --build "${HOST_BUILD_DIR}"
 
           grep -Fq "\"${RELEASE_VERSION}\"" "${HOST_BUILD_DIR}/generated/api/chudware_version.h" || {
@@ -694,6 +723,10 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [plan, linux, windows, macos]
+    # Linux and Windows are required. A failed macOS job does not hold the release
+    # back: it is published without the macOS files, the notes say so, and the run
+    # still ends red. docs/reference/RELEASING.md explains how to add them later.
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -701,6 +734,7 @@ jobs:
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      MACOS_BUILT: ${{ needs.macos.result == 'success' }}
     defaults:
       run:
         shell: bash
@@ -738,7 +772,11 @@ jobs:
           }
           sign "Chudware-${RELEASE_VERSION}-linux-x86_64.AppImage" linux x86_64
           sign "Chudware-Setup-${RELEASE_VERSION}-x86_64.exe" windows x86_64
-          sign "Chudware-${RELEASE_VERSION}-macos-arm64.zip" macos arm64
+          if [ "${MACOS_BUILT}" = true ]; then
+            sign "Chudware-${RELEASE_VERSION}-macos-arm64.zip" macos arm64
+          else
+            echo '::warning::the macOS job did not succeed; this release has no macOS files'
+          fi
 
       - name: Add the Linux install script
         run: install -m 0755 packaging/linux/install.sh dist/install.sh
@@ -764,7 +802,11 @@ jobs:
           else
             windows_note='**Not code-signed.** Windows SmartScreen may warn on first launch; choose "More info", then "Run anyway".'
           fi
-          if [ "${MACOS_SIGNED}" = true ] && [ "${MACOS_NOTARIZED}" = true ]; then
+          macos_files="\`Chudware-${v}-macos-arm64.zip\`"
+          if [ "${MACOS_BUILT}" != true ]; then
+            macos_files='Not part of this release.'
+            macos_note='No macOS build is part of this release.'
+          elif [ "${MACOS_SIGNED}" = true ] && [ "${MACOS_NOTARIZED}" = true ]; then
             macos_note='Signed with a Developer ID certificate and notarized by Apple.'
           elif [ "${MACOS_SIGNED}" = true ]; then
             macos_note='Signed with a Developer ID certificate but **not notarized**. Gatekeeper blocks the first launch; allow it under System Settings > Privacy & Security > "Open Anyway".'
@@ -777,7 +819,7 @@ jobs:
           | Platform | Files |
           |---|---|
           | Windows 10/11 (x86_64) | \`Chudware-Setup-${v}-x86_64.exe\` (installer), \`Chudware-${v}-x86_64.msi\` |
-          | macOS (Apple silicon) | \`Chudware-${v}-macos-arm64.zip\` |
+          | macOS (Apple silicon) | ${macos_files} |
           | Linux (x86_64) | \`Chudware-${v}-linux-x86_64.AppImage\`, \`.deb\`, \`.rpm\` |
 
           On Linux, \`install.sh\` downloads and verifies the right package for your distribution:

@@ -49,7 +49,8 @@ online Copilot remains unsupported; the image is not a desktop installer.
 [The deployment guide](../../web/README.md) covers storage, authentication/TLS,
 container isolation requirements and upgrade/rollback.
 
-`self-host.yml` builds on pull requests, `master`, `v*` tags and manual runs.
+`self-host.yml` builds on pull requests, `master`, `v*` tags and manual runs
+(pull requests and pushes that change only `website/` are skipped).
 Before any publication it starts an isolated Compose project, exercises the
 complete image, recreates the container with its volumes retained, and reopens
 the saved model. A separate `packages: write` job loads that exact tested image;
@@ -114,12 +115,17 @@ qualification suite.
 ## Cutting a native release
 
 The official OMP SDK source archive, executable artifacts and notices are pinned
-by immutable hashes; see the runtime prerequisites below. All platform jobs must
-succeed and platform signing credentials must be available, so browser-image
+by immutable hashes; see the runtime prerequisites below. The Linux and Windows
+jobs must succeed and the release signing key must be available, so browser-image
 publication must not be routed through this pipeline. The following is the
 configured maintainer procedure, not a claim that public installers are available.
 
-1. Make sure `master` is green: `fast-gate`, `linux-gate` and `native-build`.
+1. Make sure the commit is green: `fast-gate`, `linux-gate` and `windows-gate`,
+   and `macos-build` if the release should include macOS. The release jobs
+   rebuild with LTO and package only after every core and host CTest passes,
+   the same tests those workflows run. No workflow builds Windows with LTO
+   before a release; to rehearse the whole pipeline, push a prerelease tag
+   (step 2), which the updater never offers to users.
 2. Pick the version. Tags are `v<major>.<minor>.<patch>` with an optional
    prerelease suffix (`v0.3.0-beta.1`). A suffix publishes a GitHub
    prerelease, which the updater never offers to users.
@@ -130,15 +136,23 @@ configured maintainer procedure, not a claim that public installers are availabl
    git push origin v0.3.0
    ```
 
-4. Follow the `release` run under Actions. Nothing is published unless all
-   three platform builds succeed; the publish job then creates the release in
+4. Follow the `release` run under Actions. Nothing is published unless the
+   Linux and Windows builds succeed; the publish job then creates the release in
    one step, with download and code-signing notes followed by the generated
-   changelog.
+   changelog. If the macOS job fails, the release is published without
+   `Chudware-<v>-macos-arm64.zip` and `update-macos-arm64.json`, its notes say
+   so, and the run ends red.
 
 To rebuild a tag that already exists (for example after adding a signing
-secret), run the `release` workflow manually and enter the tag. The publish
-job refuses to overwrite an existing release, so delete it first with
-`gh release delete v0.3.0`; the tag itself stays.
+secret), run the `release` workflow manually and enter the tag. The workflow
+refuses to overwrite an existing release and stops in its first job, so delete
+the release first with `gh release delete v0.3.0`; the tag itself stays.
+
+To add macOS files to a release published without them, fix the cause on a new
+commit and release a new version. If the failure was transient, delete the
+release and use "Re-run failed jobs" within three days, while the Linux and
+Windows build artifacts are retained: only the macOS job and the publish job
+run again.
 
 ## What gets published
 
@@ -147,13 +161,14 @@ job refuses to overwrite an existing release, so delete it first with
 | `linux` | `ubuntu-24.04`, `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `chudware_<v>_amd64.deb`, `chudware-<v>-1.x86_64.rpm` |
 | `windows` | `windows-2025` | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
 | `macos` | `macos-15` (Apple silicon) | `Chudware-<v>-macos-arm64.zip` |
-| `publish` | `ubuntu-24.04` | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json`, `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
+| `publish` | `ubuntu-24.04` | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
 
 Package names for prereleases follow each format's rules; `packaging/artifact_names.py`
 is the single source of those names. Each platform job:
 
 1. builds the core and host with `CHUDWARE_DEVELOPER_BUILD=OFF`, link-time
-   optimization and `CHUDWARE_VERSION_OVERRIDE=<v>`, against the pinned CEF SDK;
+   optimization and `CHUDWARE_VERSION_OVERRIDE=<v>`, against the pinned CEF SDK
+   on Linux and Windows (the macOS host has no CEF backend);
 2. runs the core and host test suites through `scripts/run_release_ctest.py`;
 3. stages the payload (host, engine, `chudware-hostd`, the Nuitka-compiled
    `chudware-worker` and `chudware-mcp` sidecars and the pinned `omp` runtime),

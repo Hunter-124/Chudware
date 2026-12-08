@@ -1,32 +1,47 @@
-# Native Windows suites: the windows-occt engine plus the Python services that drive
-# it, run through scripts/test_lite.py --suite exactly as on Linux. Windows-only
-# breakage (process liveness, signals, file replacement under a reader, path and
-# encoding assumptions) never shows up in the Linux gate, so a release needs this row
-# green as well.
+# The Windows gate: build the windows-occt engine and the host GUI on a clean
+# runner, run every core and host CTest, and run the Python suites that drive the
+# engine natively. Windows-only breakage (process liveness, signals, file
+# replacement under a reader, path and encoding assumptions) never shows up in
+# the Linux gate.
 #
-# The engine is configured without LTO: suites need a correct engine, not the release
-# link, and a Release/LTO link alone can take hours on a hosted runner.
-# WINDOWS_SUITES is the set that must pass on Windows; add suites as they go green.
+# release.yml builds the same two trees and refuses to package unless both CTest
+# trees pass, so this row has to be green before a tag is pushed. Two things
+# differ from the release build, both on purpose:
+#   - no LTO: tests need a correct engine, not the release link, and the
+#     Release/LTO link alone takes hours on a hosted runner;
+#   - no version override, signing or packaging.
+# The host is built against the pinned CEF SDK, as in a release.
+#
+# WINDOWS_SUITES is the set of scripts/test_lite.py suites (CTest label plus
+# pytest files) that must pass on Windows; add suites as they go green. Core
+# tests outside those labels run in the step after it, so every core test runs
+# exactly once.
 name: windows-gate
 
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - 'website/**'
   pull_request:
+    paths-ignore:
+      - 'website/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# On master a run in progress is left to finish and only the newest waiting
+# run is kept, so frequent pushes neither cancel a build nor queue one each.
 concurrency:
   group: windows-gate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  suites:
-    name: Windows suites
+  windows:
+    name: Windows x86_64
     runs-on: windows-2025
-    timeout-minutes: 300
+    timeout-minutes: 330
     defaults:
       run:
         shell: pwsh
@@ -48,6 +63,14 @@ jobs:
           python-version: '3.13'
           cache: pip
           cache-dependency-path: requirements.txt
+
+      - name: Install the service runtime
+        run: |
+          python -m venv .venv-mcp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .venv-mcp\Scripts\python -m pip install --disable-pip-version-check -r requirements.txt pytest pytest-timeout
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CHUDWARE_PYTHON=$PWD\.venv-mcp\Scripts\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Enter the MSVC x64 developer environment
         run: |
@@ -71,20 +94,48 @@ jobs:
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\setup_windows_links.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Configure core (windows-occt, no LTO)
+      - name: Seed the pinned ONNX Runtime archive
+        uses: ./.github/actions/seed-onnxruntime
+        with:
+          build-dir: build/windows-occt
+
+      # Ninja finishes independent targets after a compiler failure (-k 0), so one
+      # log reports them all; the build still fails.
+      - name: Configure and build core (windows-occt, no LTO)
+        id: core
         run: |
           cmake --preset windows-occt -DCHUDWARE_LTO=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset windows-occt -- -k 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install the service runtime
+      - name: Configure and build host GUI (pinned CEF SDK)
+        id: host
         run: |
-          python -m venv .venv-mcp
+          $cefDestination = Join-Path $env:RUNNER_TEMP 'cef'
+          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\fetch_cef_windows.ps1 -DestinationRoot $cefDestination
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .venv-mcp\Scripts\python -m pip install --disable-pip-version-check -r requirements.txt pytest pytest-timeout
+          $cefRoot = (Get-ChildItem -LiteralPath $cefDestination -Directory -Filter 'cef_binary_*_windows64_minimal' | Select-Object -First 1).FullName
+          if (-not $cefRoot) { throw "No CEF SDK under $cefDestination" }
+          cmake -S host -B host/build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCEF_ROOT=$cefRoot"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "CHUDWARE_PYTHON=$PWD\.venv-mcp\Scripts\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          cmake --build host/build-windows -- -k 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # The test steps below each run when the trees they need were built, even
+      # after an earlier test step failed, so one run reports every failure.
       - name: Run Windows suites
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: |
           .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: ctest core (labels outside WINDOWS_SUITES)
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        run: |
+          $suites = '^(' + ($env:WINDOWS_SUITES -replace ',', '|') + ')$'
+          ctest --test-dir build/windows-occt/core --output-on-failure --no-tests=error -LE $suites
+
+      - name: ctest host GUI
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: ctest --test-dir host/build-windows --output-on-failure --no-tests=error

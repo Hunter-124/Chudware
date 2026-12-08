@@ -1,0 +1,67 @@
+# macOS has no gate of its own; it ships only as a leg of release.yml. This
+# workflow builds what that leg builds (the macos-arm64 core preset and the host
+# GUI, Homebrew OCCT, no CEF) and runs both CTest trees, so a compile or test
+# break on macOS is seen on master and not first in a release run. No version
+# override, signing or packaging.
+#
+# Linux is covered by linux-gate.yml and Windows by windows-gate.yml.
+name: macos-build
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'core/**'
+      - 'host/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - '.github/workflows/macos-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A run in progress is left to finish and only the newest waiting run is kept.
+concurrency:
+  group: macos-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS arm64
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # chudware_version.h is generated from `git describe --tags`.
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: brew install ninja opencascade
+
+      # Ninja finishes independent targets after a compiler failure (-k 0), so one
+      # log reports them all; the build still fails.
+      - name: Configure and build core (macos-arm64)
+        id: core
+        run: |
+          cmake --preset macos-arm64
+          cmake --build --preset macos-arm64 -- -k 0
+
+      - name: ctest core
+        run: ctest --test-dir build/macos-arm64/core --output-on-failure --no-tests=error
+
+      # The host steps run after a core test failure too, so one run reports both.
+      - name: Configure and build host GUI
+        id: host
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        run: |
+          cmake -S host -B host/build-macos-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build host/build-macos-arm64 -- -k 0
+
+      - name: ctest host GUI
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: ctest --test-dir host/build-macos-arm64 --output-on-failure --no-tests=error

@@ -7,6 +7,10 @@
 # to provision everything. CHUDWARE_GATE_STRICT=1 turns every such SKIP into a
 # failure here, so a broken CI environment can never pass by testing nothing.
 #
+# This is the only Linux build of master: it compiles the core and the host GUI
+# against the pinned CEF SDK and runs both CTest trees, which is what the Linux
+# leg of release.yml requires before it packages anything.
+#
 # The job runs in a fedora:44 container because the core needs OCCT 7.9.x
 # (Fedora's opencascade-devel); .github/scripts/install-fedora-deps.sh lists
 # every system package.
@@ -15,12 +19,18 @@ name: linux-gate
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - 'website/**'
   pull_request:
+    paths-ignore:
+      - 'website/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# On master a run in progress is left to finish and only the newest waiting
+# run is kept, so frequent pushes neither cancel a build nor queue one each.
 concurrency:
   group: linux-gate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -62,6 +72,12 @@ jobs:
 
       - name: Install system dependencies
         run: bash .github/scripts/install-fedora-deps.sh gate
+
+      # gate.sh configures the core in core/build-linux.
+      - name: Seed the pinned ONNX Runtime archive
+        uses: ./.github/actions/seed-onnxruntime
+        with:
+          build-dir: core/build-linux
 
       - name: Fetch the pinned CEF SDK
         shell: bash

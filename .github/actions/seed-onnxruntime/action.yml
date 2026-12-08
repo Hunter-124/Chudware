@@ -1,0 +1,105 @@
+# The core configure downloads a prebuilt ONNX Runtime archive from GitHub
+# Releases (FetchContent in the pinned Polyhedral-FEA source, see
+# core/cmake/ProvisionPolymesh.cmake). When that download fails, every native
+# job fails at configure. This action keeps the archive in the Actions cache
+# and places it where FetchContent's download step looks first.
+#
+# CMake stays the authority: it checks the file against the URL_HASH pinned in
+# the Polyhedral-FEA source and skips the download only on a match. A file with
+# another name or another hash is ignored or replaced by CMake's own download,
+# so a stale pin below can cost the cache, never the build's inputs.
+#
+# The archive is kept beside the checkout, not in it and not under HOME: the
+# Linux jobs replace HOME with a per-run directory, and a cache entry restores
+# to the path it was saved from.
+name: Seed the pinned ONNX Runtime archive
+description: Restore or download the ONNX Runtime archive and place it in a core build tree's FetchContent download directory.
+
+inputs:
+  build-dir:
+    description: Top-level binary directory of the core configure (FetchContent uses <build-dir>/_deps).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Select the archive for this runner
+      id: ort
+      shell: bash
+      env:
+        # Keep in step with POLYMESH_ONNXRUNTIME_VERSION and _ort_hash in the
+        # pinned Polyhedral-FEA src/advisor/CMakeLists.txt.
+        ORT_VERSION: 1.28.0
+      run: |
+        set -euo pipefail
+        case "${RUNNER_OS}" in
+          Windows)
+            archive="onnxruntime-win-x64-${ORT_VERSION}.zip"
+            sha256=abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc ;;
+          Linux)
+            archive="onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+            sha256=a3e1b79d7bb1bf09696ce675f49e4064e6c81f6202b8225624fff0e93f8d6407 ;;
+          *)
+            echo "::error::no ONNX Runtime archive is pinned for ${RUNNER_OS}"
+            exit 1 ;;
+        esac
+        {
+          echo "archive=${archive}"
+          echo "sha256=${sha256}"
+          echo "url=https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${archive}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the archive from the cache
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ../.chudware-ci/onnxruntime
+        key: ${{ steps.ort.outputs.archive }}-${{ steps.ort.outputs.sha256 }}
+
+    - name: Download the archive on a cache miss
+      id: download
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ARCHIVE: ${{ steps.ort.outputs.archive }}
+        SHA256: ${{ steps.ort.outputs.sha256 }}
+        URL: ${{ steps.ort.outputs.url }}
+      run: |
+        set -uo pipefail
+        store="${GITHUB_WORKSPACE}/../.chudware-ci/onnxruntime"
+        mkdir -p "${store}"
+        partial="${store}/${ARCHIVE}.partial"
+        if curl --fail --location --silent --show-error --retry 5 --retry-delay 20 --retry-all-errors \
+             --output "${partial}" "${URL}" \
+           && echo "${SHA256}  ${partial}" | sha256sum --check --status; then
+          mv "${partial}" "${store}/${ARCHIVE}"
+          echo 'fetched=true' >> "$GITHUB_OUTPUT"
+        else
+          rm -f "${partial}"
+          echo "::warning::could not pre-fetch ${ARCHIVE}; the CMake configure will try the download itself"
+        fi
+
+    - name: Save the archive to the cache
+      if: steps.download.outputs.fetched == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ../.chudware-ci/onnxruntime
+        key: ${{ steps.ort.outputs.archive }}-${{ steps.ort.outputs.sha256 }}
+
+    - name: Place the archive in the FetchContent download directory
+      shell: bash
+      env:
+        ARCHIVE: ${{ steps.ort.outputs.archive }}
+        BUILD_DIR: ${{ inputs.build-dir }}
+      run: |
+        set -euo pipefail
+        source="${GITHUB_WORKSPACE}/../.chudware-ci/onnxruntime/${ARCHIVE}"
+        if [ ! -s "${source}" ]; then
+          echo 'No archive to seed.'
+          exit 0
+        fi
+        # Default FetchContent layout: <base>/<name>-subbuild/<name>-populate-prefix/src.
+        target="${BUILD_DIR}/_deps/onnxruntime-subbuild/onnxruntime-populate-prefix/src"
+        mkdir -p "${target}"
+        cp "${source}" "${target}/${ARCHIVE}"
+        echo "Seeded ${target}/${ARCHIVE}"

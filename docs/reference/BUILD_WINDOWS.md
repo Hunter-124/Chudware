@@ -2,7 +2,7 @@
 
 The `windows-core` (OCCT off) and `windows-occt` (OCCT + Polyhedral-FEA) presets configure
 MSVC + Ninja builds in `CMakePresets.json`. The Windows CI row
-(`.github/workflows/native-build.yml`, GitHub-hosted) builds `windows-occt` plus the
+(`.github/workflows/windows-gate.yml`, GitHub-hosted) builds `windows-occt` plus the
 `host/` GUI and runs both CTest trees.
 The GUI on every desktop platform is the **`host/` tree** (CMake target `Chudware`,
 output binary `chudware.exe`).
@@ -41,7 +41,7 @@ Every preset configures the repository root (which adds `core/` as a subdirector
 |------|------------------|
 | `build/<preset>/bin/` | engine artifacts: `libchudware.dll`, `chudware-hostd.exe`, `polymesh.exe`, test executables |
 | `build/<preset>/core/` | the core's registered CTest suite |
-| `host\build-windows` | host GUI tree used by `native-build.yml` |
+| `host\build-windows` | host GUI tree used by `windows-gate.yml` |
 | `host\build-win` | host GUI tree used by `scripts/build_windows.ps1`, `release.yml` and `services/installer/build_release.py` (packaging reads `host\build-win\bin\chudware.exe`) |
 
 `libchudware.dll` and `chudware-hostd.exe` are only built when OCCT is on
@@ -198,12 +198,13 @@ simulation tools keep their explicit provisioning commands; dependency setup nev
 silently downloads or builds them.
 
 Native Windows Python cannot run `scripts/testbox.py` because it imports POSIX
-`fcntl`. Windows suites run in the `windows-gate` workflow instead: it configures
+`fcntl`. Windows suites run in the `windows-gate` workflow instead: it builds
 `windows-occt` without LTO and runs `scripts/test_lite.py --suite <names>` natively, which
 builds the suites' targets in `build/windows-occt`, runs their CTest labels from
 `build/windows-occt/core`, and runs their pytest files against `libchudware.dll` and
 `chudware-hostd.exe` from that tree. `WINDOWS_SUITES` in the workflow lists the suites a
-release requires on Windows. The same command runs on a Windows developer host
+release requires on Windows; the workflow then runs the remaining core CTest labels and
+the host GUI CTest. The same command runs on a Windows developer host
 (`--dry-run` shows the plan first).
 
 ### Launch a developer build with the service runtime

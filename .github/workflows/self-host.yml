@@ -3,9 +3,14 @@ name: self-host
 
 on:
   pull_request:
+    paths-ignore:
+      - 'website/**'
   push:
     branches: [master]
     tags: ['v*']
+    # website/ is not in the image's build context. Tag pushes ignore path filters.
+    paths-ignore:
+      - 'website/**'
   workflow_dispatch:
     inputs:
       move_edge:

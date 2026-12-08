@@ -11,13 +11,24 @@ the complete application image through its own Fedora-based Dockerfile.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `fast-gate.yml` | Every pull request, push to `master` | Runs `scripts/check.py` (source-level audits) on Linux, Windows and macOS with the audit packages pinned in `requirements.txt`. |
-| `linux-gate.yml` | Every pull request, push to `master` | Runs the strict Linux gate in a Fedora 44 container, with core CTest results by suite and an unlabeled-test check; then runs host GUI CTest and web gateway/deploy pytest coverage. |
-| `windows-gate.yml` | Every pull request, push to `master`, manual | Configures `windows-occt` without LTO and runs `scripts/test_lite.py --suite` for the `WINDOWS_SUITES` list natively on Windows: the suites' CTest labels plus their pytest files against `libchudware.dll` and `chudware-hostd.exe`. |
-| `native-build.yml` | Push to `master` touching native code, manual | Configures, builds and tests through the CMake presets: `linux-core` plus the host GUI on Linux, `windows-occt` plus the host GUI on Windows, `macos-arm64` (core only) on macOS. Uploads nothing. |
+| `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux, Windows and macOS with the audit packages pinned in `requirements.txt`. |
+| `linux-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Runs the strict Linux gate in a Fedora 44 container: the core and host GUI builds (host against the pinned CEF SDK), core CTest by suite with an unlabeled-test check, the service suites and smokes; then host GUI CTest and web gateway/deploy pytest. The only Linux build of `master`. |
+| `windows-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Builds `windows-occt` without LTO and the host GUI against the pinned CEF SDK, runs `scripts/test_lite.py --suite` for the `WINDOWS_SUITES` list (their CTest labels plus their pytest files against `libchudware.dll` and `chudware-hostd.exe`), then the remaining core CTest labels and the host GUI CTest. The only Windows build of `master`. |
+| `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release. See [RELEASING.md](RELEASING.md). |
-| `self-host.yml` | Every pull request, push to `master` or a `v*` tag, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
+| `self-host.yml` | Pull request or push to `master` that changes anything outside `website/`, push of a `v*` tag, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
+
+Each platform is built once per push. The gates build without LTO, version
+override, signing or packaging; `release.yml` adds those. `release.yml` packages
+only after every core and host CTest passes on that platform, which is the same
+set of tests the platform's gate runs, so a tag should be pushed only from a
+commit whose `linux-gate` and `windows-gate` runs are green.
+
+On `master` the gates do not cancel a run in progress. GitHub keeps one waiting
+run per workflow and replaces it when a newer push arrives, so a burst of pushes
+costs two runs, the one in progress and the newest. Pull-request runs are
+cancelled by a newer push to the same pull request.
 
 Strict mode makes `gate.sh` fail instead of skipping when a toolchain is missing.
 GitHub Actions satisfies the test isolation guard; local test runs use testbox.
@@ -25,9 +36,11 @@ GitHub Actions satisfies the test isolation guard; local test runs use testbox.
 Native builds ask Ninja to finish independent targets after a compiler failure
 (`-k 0`), so one clean-runner log reports the independent failures instead of
 revealing them one at a time. The build still exits unsuccessfully and tests
-are not run against incomplete output.
+are not run against incomplete output. In `windows-gate.yml` and
+`macos-build.yml` a failed test step does not stop the later test steps whose
+build succeeded, so one run reports every failing tree.
 
-Linux gate, native-build and release containers use an init process to reap
+The Linux gate and release containers use an init process to reap
 orphaned subprocesses after timeout/cancellation checks. The shared
 `.github/scripts/prepare-linux-ci.sh` gives them private `HOME`, `XDG_DATA_HOME`
 and `TMPDIR` directories beneath root-owned `/tmp`, not the runner's shared
@@ -40,23 +53,21 @@ tool required by the updater HTTPS regression fixture; its libraries alone
 are insufficient. The `gate` profile also installs the RPM and Debian inspection
 tools exercised by the packaging suite.
 
-Native builds ask Ninja to finish independent targets after a compiler failure
-(`-k 0`), so one clean-runner log reports the independent failures instead of
-revealing them one at a time. The build still exits unsuccessfully and tests
-are not run against incomplete output.
+### ONNX Runtime archive
 
-Linux gate, native-build and release containers use an init process to reap
-orphaned subprocesses after timeout/cancellation checks. The shared
-`.github/scripts/prepare-linux-ci.sh` gives them private `HOME`, `XDG_DATA_HOME`
-and `TMPDIR` directories beneath root-owned `/tmp`, not the runner's shared
-mounts: firmware storage validates ownership and permissions of every ancestor.
-Git trusts only the exact checkout through the disposable container's system
-configuration, established before version metadata is generated. That trust
-survives pytest's deliberate `HOME` isolation; checkout's temporary global
-configuration does not. All Fedora profiles install the OpenSSL command-line
-tool required by the updater HTTPS regression fixture; its libraries alone
-are insufficient. The `gate` profile also installs the RPM and Debian inspection
-tools exercised by the packaging suite.
+The core configure downloads a prebuilt ONNX Runtime archive from GitHub
+Releases through FetchContent in the pinned Polyhedral-FEA source. A failed
+download fails every Linux and Windows native job at configure. The
+`.github/actions/seed-onnxruntime` action, used by `linux-gate.yml`,
+`windows-gate.yml` and the Linux and Windows jobs of `release.yml`, keeps the
+archive in the Actions cache (downloading it with retries on a miss) and copies
+it into the build tree's FetchContent download directory before configure.
+CMake still checks the file against the pinned `URL_HASH` and downloads it
+itself when the file is absent or does not match, so the action cannot change
+what is built. Its version and hashes must follow the Polyhedral-FEA pin; a
+stale value only loses the cache. The cache entry is dropped after seven days
+without a run. The self-host image build downloads the archive inside
+`docker build` and is not covered.
 
 ## Secrets and variables
 
@@ -124,7 +135,9 @@ material identity, and load transfer. A `wait_job` timeout ends only that wait, 
 solve, so these checks continue waiting instead of treating a still-running job as a
 failed physical result. Interrupting a check cancels only its own unfinished job.
 
-Native builds use the same presets as `native-build.yml`:
+Native builds use the CMake presets. `release.yml` builds `linux-core`,
+`windows-gate.yml` and `release.yml` build `windows-occt`, and `macos-build.yml`
+and `release.yml` build `macos-arm64`:
 
 ```bash
 cmake --preset linux-core && cmake --build --preset linux-core -- -k 0
@@ -135,9 +148,9 @@ On Windows, use `windows-occt` from a Visual Studio x64 developer prompt after
 and use `macos-arm64`. CI runs native-platform tests on its GitHub Actions runners;
 local isolated suite runs use testbox.
 
-The Windows job allows six hours for the full Release/LTO build, core tests and
-host GUI tests. The former four-hour limit canceled a progressing linker before
-tests began; production optimization and test coverage remain enabled.
+Only `release.yml` builds Windows with LTO. Its Windows job allows six hours,
+the longest a hosted job may run: the Release/LTO link alone can take more than
+four hours.
 
 Eigen is consumed as pinned headers through `Eigen3::Eigen`, without configuring
 its unused BLAS/LAPACK implementations. This avoids probing an unrelated MinGW

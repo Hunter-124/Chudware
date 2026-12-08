@@ -105,7 +105,9 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: fedora:44
-      options: --init
+      # Docker gives /dev/shm 64 MB; the engine and its tests hand geometry over
+      # POSIX shared memory and die with SIGBUS once that fills.
+      options: --init --shm-size=4g
       # Large preinstalled host SDKs this job never uses; mounted only so the
       # first step can delete them and free disk space for the build.
       volumes:

@@ -42,7 +42,9 @@ jobs:
     container:
       image: fedora:44
       # Reap orphaned subprocesses when timeout/process-group tests terminate parents.
-      options: --init
+      # Docker gives /dev/shm 64 MB; the engine and its tests hand geometry over
+      # POSIX shared memory and die with SIGBUS once that fills.
+      options: --init --shm-size=4g
       # Large preinstalled SDKs on the host that this job never uses. They are
       # mounted only so the first step can delete them and free disk space.
       volumes:

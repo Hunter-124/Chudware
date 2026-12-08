@@ -27,6 +27,18 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "an unknown method) — never for ordinary retry-and-fix errors."
         ),
     },
+    "reload_server": {
+        "prompt_note": (
+            "Only after the Chudware Python tools changed on disk mid-session; "
+            "open documents survive, so call list_parts() afterwards for their ids."
+        ),
+    },
+    "restart_engine": {
+        "prompt_note": (
+            "For hostd_unavailable or daemon_draining failures; force=True only "
+            "when an edit is stuck. It ends every session on the daemon."
+        ),
+    },
     "enable_tools": {
         "prompt_note": (
             "Enable only the packs the current step needs — every enabled "

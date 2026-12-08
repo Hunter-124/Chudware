@@ -90,6 +90,17 @@ def _sidecars(tmp_path: Path) -> dict[str, Path]:
     return result
 
 
+def _sldprt_reader_files() -> set[str]:
+    """The vendored native SolidWorks reader as build_release stages it."""
+    root = build_release.REPO / "vendor" / "sldprt"
+    files: set[str] = set()
+    for name in build_release.SLDPRT_PAYLOAD:
+        source = root / name
+        members = [p for p in source.rglob("*") if p.is_file()] if source.is_dir() else [source]
+        files.update("sldprt/" + p.relative_to(root).as_posix() for p in members)
+    return files
+
+
 def test_windows_stage_and_manifest_own_complete_runtime_closure(
     tmp_path: Path,
 ) -> None:
@@ -115,6 +126,7 @@ def test_windows_stage_and_manifest_own_complete_runtime_closure(
         "chudware-uninstall-helper.exe",
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",
+        *_sldprt_reader_files(),
     }
     actual = {p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file()}
     assert actual == expected

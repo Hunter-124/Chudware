@@ -51,4 +51,7 @@ for profile in "$@"; do
 done
 
 dnf -y install --setopt=install_weak_deps=False "${packages[@]}"
+# The base image ships zstd already, and installing the list above can pull in a
+# newer libzstd without touching it; the old binary then refuses the new library.
+dnf -y upgrade --setopt=install_weak_deps=False zstd libzstd
 dnf clean all

@@ -4,7 +4,7 @@
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
 #   windows-sidecars  the two compiled Python sidecars, one job each
 #   windows   Inno Setup installer and MSI
-#   macos     Apple-silicon app zip
+#   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
 #   publish   signed update manifests, SHA256SUMS and the GitHub Release
 #
 # Every payload carries a manifest signed with the Ed25519 release key
@@ -592,9 +592,12 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Off unless the repository variable CHUDWARE_RELEASE_MACOS is 'true': the macOS build
+  # has never been tested on a Mac. A skipped job publishes a release without macOS files.
   macos:
     name: macOS arm64
     needs: plan
+    if: ${{ vars.CHUDWARE_RELEASE_MACOS == 'true' }}
     runs-on: macos-15
     timeout-minutes: 330
     outputs:

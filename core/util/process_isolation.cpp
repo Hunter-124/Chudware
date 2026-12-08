@@ -729,10 +729,10 @@ IsolatedShapeResult ShapeBuildExecSession::run(const FilletWorkerParameters& par
         spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
         sigset_t defaults, mask;
-        ::sigemptyset(&defaults);
-        ::sigemptyset(&mask);
+        sigemptyset(&defaults);
+        sigemptyset(&mask);
         for (const int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGPIPE})
-            ::sigaddset(&defaults, sig);
+            sigaddset(&defaults, sig);
         if (!error) error = ::posix_spawnattr_setflags(&attributes, spawn_flags);
         if (!error) error = ::posix_spawnattr_setpgroup(&attributes, 0);
         if (!error) error = ::posix_spawnattr_setsigdefault(&attributes, &defaults);

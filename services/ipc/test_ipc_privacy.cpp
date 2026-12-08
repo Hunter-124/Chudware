@@ -396,11 +396,11 @@ int main(int argc, char** argv) {
     if (writer == 0) {
         struct sigaction action{};
         action.sa_handler = SIG_DFL;
-        ::sigemptyset(&action.sa_mask);
+        sigemptyset(&action.sa_mask);
         if (::sigaction(SIGPIPE, &action, nullptr) != 0) ::_exit(2);
         sigset_t signals;
-        ::sigemptyset(&signals);
-        ::sigaddset(&signals, SIGPIPE);
+        sigemptyset(&signals);
+        sigaddset(&signals, SIGPIPE);
         if (::sigprocmask(SIG_UNBLOCK, &signals, nullptr) != 0) ::_exit(3);
         IpcConn conn(pair[0]);
         if (conn.writeLine("disconnected") || !conn.eof()) ::_exit(4);

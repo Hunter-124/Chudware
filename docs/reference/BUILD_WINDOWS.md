@@ -202,9 +202,10 @@ Native Windows Python cannot run `scripts/testbox.py` because it imports POSIX
 `windows-occt` without LTO and runs `scripts/test_lite.py --suite <names>` natively, which
 builds the suites' targets in `build/windows-occt`, runs their CTest labels from
 `build/windows-occt/core`, and runs their pytest files against `libchudware.dll` and
-`chudware-hostd.exe` from that tree. `WINDOWS_SUITES` in the workflow lists the suites a
-release requires on Windows; the workflow then runs the remaining core CTest labels and
-the host GUI CTest. The same command runs on a Windows developer host
+`chudware-hostd.exe` from that tree. `WINDOWS_SUITES` in the workflow lists the suites it
+runs that way; that step is reported without failing the job until its pytest files pass
+on a hosted runner. The job fails on the steps after it, which run every core CTest and
+the host GUI CTest, the same tests `release.yml` requires. The same command runs on a Windows developer host
 (`--dry-run` shows the plan first).
 
 ### Launch a developer build with the service runtime

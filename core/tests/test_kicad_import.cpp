@@ -587,7 +587,7 @@ TEST_CASE("schematic saves ignore companion edits while Save As copies their lat
     const std::string rules = "(version 1)\n(rule \"external\" (constraint clearance (min 0.3mm)))\n";
     add_note(sch, "edited schematic");
     { std::ofstream out(project_path); out << changed.dump(2); }
-    { std::ofstream out(rules_path); out << rules; }
+    { std::ofstream out(rules_path, std::ios::binary); out << rules; }
     ecad_save(sch, "");
     CHECK_FALSE(ecad_tree(sch)["dirty"].get<bool>());
     check_code("external_change", [&] { ecad_save(pcb, ""); });
@@ -627,7 +627,7 @@ TEST_CASE("Save As preserves the full KiCad project and custom rules without clo
     { std::ofstream out(project_path); out << project.dump(2); }
     const auto rules_path = tmp.path / "source.kicad_dru";
     const std::string rules = "(version 1)\n(rule \"custom\" (constraint clearance (min 0.4mm)))\n";
-    { std::ofstream out(rules_path); out << rules; }
+    { std::ofstream out(rules_path, std::ios::binary); out << rules; }
     CHECK(ecad_tree(id)["file_changed"] == true);
     const auto copy = tmp.path / "copy.kicad_pcb";
     ecad_save(id, copy.string());

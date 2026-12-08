@@ -570,8 +570,11 @@ TEST_CASE("saving an imported KiCad schematic writes KiCad to its bound source")
     const json saved = ecad_save(id, "");
     CHECK(saved.value("path", std::string()) == src.string());
     CHECK(saved.value("format", std::string()) == "kicad");
-    std::ifstream fh(src, std::ios::binary);
-    const std::string bytes{std::istreambuf_iterator<char>(fh), std::istreambuf_iterator<char>()};
+    std::string bytes;
+    {
+        std::ifstream fh(src, std::ios::binary);  // closed before the directory is removed
+        bytes.assign(std::istreambuf_iterator<char>(fh), std::istreambuf_iterator<char>());
+    }
     CHECK(bytes.find("(kicad_sch") != std::string::npos);
     const json reopened = ecad_open(src.string());
     CHECK(reopened["tree"]["symbols"].size() == 1);
@@ -718,7 +721,12 @@ TEST_CASE("describe reports honestly and covers every entity kind") {
                    json::array({json{{"op", "sch_add_symbol"},
                                      {"libid", "Device:R"},
                                      {"pos", json::array({0.0, 0.0})},
-                                     {"ref", "R1"}}}));
+                                     {"ref", "R1"}},
+                                // Unannotated: its violation has no net on every platform.
+                                json{{"op", "sch_add_symbol"},
+                                     {"libid", "Device:R"},
+                                     {"pos", json::array({20.0, 0.0})},
+                                     {"ref", "R?"}}}));
 
     const json d = ecad_describe(id, 0);
     CHECK(d.value("kind", std::string()) == "sch");

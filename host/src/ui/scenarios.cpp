@@ -23010,6 +23010,7 @@ void ScenarioRunner::runAppearance(AppState& st) {
         {SettingsAiContext,  "context_basic",   false, 0, 0},
         {SettingsAiMemory,   "memory_basic",    false, 0, 0},
         {SettingsProviders,  "providers_basic", false, 0, 0},
+        {SettingsAiConnect,  "connect_basic",   false, 0, 0},
         {SettingsAiModels,   "models",    true, 0, 0},
         {SettingsAiBehavior, "behavior",  true, 0, 0},
         {SettingsAiContext,  "context",   true, 0, 0},

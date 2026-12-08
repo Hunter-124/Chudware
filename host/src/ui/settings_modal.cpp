@@ -32,6 +32,9 @@
 #include "../core/engine_events.h"
 #ifdef __EMSCRIPTEN__
 #include "../core/jobs.h"
+#else
+#include "../core/mcp_clients.h"  // Settings > AI > Connect
+#include "../bootstrap.h"  // exeDir/appDir/runtimePython for the MCP server path
 #endif
 #include "file_dialog.h"
 #include "../core/fs_backend.h"
@@ -6843,6 +6846,14 @@ const SettingsEntry kSettingsEntries[] = {
     { "Max subagent nesting",     "AI \xc2\xb7 Agents", SettingsAiAgents },
     { "Skills",                   "AI \xc2\xb7 Agents", SettingsAiSkills },
     { "Skill editor",             "AI \xc2\xb7 Agents", SettingsAiSkills },
+#ifndef __EMSCRIPTEN__
+    // AI > Connect — register the MCP server with external AI coding apps
+    { "MCP server",               "AI \xc2\xb7 Connect", SettingsAiConnect },
+    { "Claude Code",              "AI \xc2\xb7 Connect", SettingsAiConnect },
+    { "Codex",                    "AI \xc2\xb7 Connect", SettingsAiConnect },
+    { "Antigravity",              "AI \xc2\xb7 Connect", SettingsAiConnect },
+    { "opencode",                 "AI \xc2\xb7 Connect", SettingsAiConnect },
+#endif
     // AI > Providers (page 3 is the Providers tab) — provider/model, keys, Moonshot, accounts
     { "Hidden models",            "AI \xc2\xb7 Providers", SettingsProviders },
     { "AI provider",              "AI \xc2\xb7 Providers", SettingsProviders },
@@ -9108,6 +9119,116 @@ static void drawAiDeveloperTab(AppState& st, float sc) {
     drawRuntimeMaintenanceSection(st, sc);
 }
 
+#ifndef __EMSCRIPTEN__
+// ---- Connect: register the Chudware MCP server with external AI coding clients ----
+// One click writes the server into the client's own per-user config (core/mcp_clients.h). The
+// rows are re-read whenever the tab is shown again and after every action, so an entry the
+// client itself added or removed is reflected.
+static void drawAiConnectTab(AppState&, float sc) {
+    namespace mcp = core::mcp;
+    static mcp::ServerSpec s_spec;
+    static std::vector<mcp::ClientStatus> s_rows;
+    static std::string s_note;
+    static bool s_noteIsError = false;
+    static int s_lastFrame = -2;
+    const int frame = ImGui::GetFrameCount();
+    const std::string home = mcp::homeDir();
+    auto refresh = [&]() {
+        s_spec = mcp::resolveServer(exeDir(), runtimePython(), appDir());
+        s_rows.clear();
+        for (mcp::Client c : mcp::kClients) s_rows.push_back(mcp::status(c, s_spec, home));
+    };
+    if (frame != s_lastFrame + 1) {
+        refresh();
+        s_note.clear();
+    }
+    s_lastFrame = frame;
+
+    auto apply = [&](mcp::Client c, bool on) {
+        std::string err;
+        const bool ok = on ? mcp::connect(c, s_spec, home, err) : mcp::disconnect(c, home, err);
+        s_noteIsError = !ok;
+        s_note = !ok ? err
+                     : std::string(mcp::clientName(c)) +
+                           (on ? " connected. Restart it to load the Chudware tools."
+                               : " disconnected.");
+        return ok;
+    };
+
+    settingsGlassSectionBegin("##ai_connect", "Use Chudware from other AI apps", 0.0f,
+                              /*first=*/true);
+    dimText("Adds Chudware's CAD and simulation tools (MCP server) to an AI coding app on this "
+            "computer. The app then works in the same documents you have open here.");
+    ImGui::Dummy(ImVec2(0, 4.0f * sc));
+    const bool available = s_spec.unavailable.empty() && !home.empty();
+    if (!s_spec.unavailable.empty())
+        ImGui::TextColored(settingsErrInk(), "%s", s_spec.unavailable.c_str());
+
+    bool anyPending = false;
+    const float nameW = 130.0f * sc;
+    const float stateW = 150.0f * sc;
+    const ImVec2 btn(140.0f * sc, 0);
+    for (size_t i = 0; i < s_rows.size(); ++i) {
+        const mcp::ClientStatus row = s_rows[i];
+        ImGui::PushID((int)i);
+        const float x0 = ImGui::GetCursorPosX();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(mcp::clientName(row.client));
+        ImGui::SameLine(x0 + nameW);
+        const char* state = row.connected ? (row.current ? "Connected" : "Needs update")
+                                          : (row.detected ? "Not connected" : "Not found");
+        if (row.connected && row.current) ImGui::TextUnformatted(state);
+        else dimText(state);
+        if (ImGui::IsItemHovered() && !row.paths.empty()) {
+            std::string tip;
+            for (const std::string& path : row.paths) tip += (tip.empty() ? "" : "\n") + path;
+            ImGui::SetTooltip("%s", tip.c_str());
+        }
+        ImGui::SameLine(x0 + nameW + stateW);
+        if (row.connected && row.current) {
+            if (ui::kit::secondaryButton("Disconnect", true, nullptr, btn) &&
+                apply(row.client, false))
+                refresh();
+        } else {
+            anyPending = anyPending || row.detected;
+            const char* label = row.connected ? "Update" : "Connect";
+            const bool hit = row.detected
+                ? ui::kit::primaryButton(label, available, nullptr, btn)
+                : ui::kit::secondaryButton(label, available, nullptr, btn);
+            if (hit && apply(row.client, true)) refresh();
+            if (!row.detected && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s was not found on this computer. Connecting now writes its "
+                                  "configuration so it is ready once installed.",
+                                  mcp::clientName(row.client));
+        }
+        ImGui::PopID();
+    }
+
+    ImGui::Dummy(ImVec2(0, 4.0f * sc));
+    if (ui::kit::secondaryButton("Connect all found", available && anyPending, nullptr,
+                                 ImVec2(180.0f * sc, 0))) {
+        int done = 0;
+        bool ok = true;
+        for (const mcp::ClientStatus& row : std::vector<mcp::ClientStatus>(s_rows)) {
+            if (!row.detected || (row.connected && row.current)) continue;
+            if (!apply(row.client, true)) { ok = false; break; }
+            ++done;
+        }
+        if (ok) {
+            s_noteIsError = false;
+            s_note = std::to_string(done) + (done == 1 ? " app" : " apps") +
+                     " connected. Restart them to load the Chudware tools.";
+        }
+        refresh();
+    }
+    if (!s_note.empty()) {
+        if (s_noteIsError) ImGui::TextColored(settingsErrInk(), "%s", s_note.c_str());
+        else dimText(s_note.c_str());
+    }
+    settingsGlassSectionEnd();
+}
+#endif
+
 struct AiTab {
     const char* id;     // stable: the backend's omp_config_get `tab`, and the body window ##tab_<id>
     const char* label;
@@ -9146,6 +9267,11 @@ static const AiTab kAiTabs[] = {
     {"providers", "Providers",
      "Provider sign-in, model availability and connection behavior.",
      true,  drawAiProvidersTab, nullptr,              true},
+#ifndef __EMSCRIPTEN__
+    {"connect",   "Connect",
+     "Use Chudware's tools from Claude Code, Codex, Antigravity or opencode.",
+     true,  drawAiConnectTab,   nullptr,              false},
+#endif
     {"developer", "Developer",
      "Benchmarks, the assembled prompt preview and runtime maintenance.",
      false, drawAiDeveloperTab, nullptr,              false},
@@ -9299,6 +9425,9 @@ static const AiRoute kAiRoutes[] = {
     {SettingsAiBenchmarks,     "developer", "benchmarks",      false},
     {SettingsAiDevPreview,     "developer", "dev_preview",     false},
     {SettingsAiMaintenance,    "developer", "maintenance",     false},
+#ifndef __EMSCRIPTEN__
+    {SettingsAiConnect,        "connect",   nullptr,           false},
+#endif
 };
 
 // Opens `route` (a SettingsRoute value): selects the page, and for the AI page its tab and the

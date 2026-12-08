@@ -146,8 +146,12 @@ See the [daemon reference](docs/reference/HOSTD.md) for its lifecycle.
 
 ## MCP server
 
-The local MCP server lets compatible external agents use Chudware's available tools. To
-register it with supported clients using the provisioned environment:
+The local MCP server lets compatible external agents use Chudware's available tools. In the
+desktop app, **Settings > AI > Connect** registers it with Claude Code, Codex, Antigravity
+or opencode in one click, by adding a `chudware` entry to that client's user configuration.
+
+From a source checkout, the same registration (plus project-scoped client files) is
+available on the command line using the provisioned environment:
 
 ```bash
 .venv-mcp/bin/python services/installer/setup_mcp_clients.py --python "$PWD/.venv-mcp/bin/python" --dry-run

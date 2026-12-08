@@ -25,7 +25,8 @@ enum SettingsRoute {
     SettingsAiRolePrompts, SettingsAiVisionRouting, SettingsAiRunPreferences,
     SettingsAiHarnessOrg, SettingsAiRules, SettingsAiAutoLearn, SettingsAiSkills,
     SettingsAiBenchmarks, SettingsAiDevPreview,
-    SettingsAiMaintenance  // Developer tab; Behavior tab in Basic mode
+    SettingsAiMaintenance,  // Developer tab; Behavior tab in Basic mode
+    SettingsAiConnect       // Connect tab: MCP registration with external AI apps
 };
 struct SettingsEntry {
     const char* label;     // search-visible text (what the user types to find this)

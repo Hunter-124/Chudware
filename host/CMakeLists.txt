@@ -150,6 +150,7 @@ set(CHUDWARE_CORE_SOURCES
   src/core/frame_stats.cpp  # GUI frame wall/work/wait/swap timing + phase reports
   src/core/jobs.cpp
   src/core/context_ref.cpp  # context-picker chip record + wire/prompt forms (GL-free; unit-tested)
+  src/core/mcp_clients.cpp  # Settings -> AI -> Connect: MCP registration with external clients
   # --- AI Copilot (one chat impl, two hosts) ---
   src/ui/copilot/ui_common.cpp          # glass/bubble toolkit + shared small-UI helpers
   src/ui/copilot/chat_log.cpp           # message list rendering + stick-to-bottom
@@ -898,6 +899,19 @@ set_target_properties(test_context_ref PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_context_ref
   COMMAND test_context_ref
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# --- Settings -> AI -> Connect: links the REAL mcp_clients.cpp against a temporary home.
+add_executable(test_mcp_clients
+  src/core/mcp_clients.cpp
+  tests/test_mcp_clients.cpp)
+target_include_directories(test_mcp_clients PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_mcp_clients PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_mcp_clients PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_mcp_clients
+  COMMAND test_mcp_clients
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # --- ask_user question card: links the REAL ask_answers.cpp (GL-free). Covers suggested-default

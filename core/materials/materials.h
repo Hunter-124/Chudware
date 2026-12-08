@@ -3,7 +3,8 @@
 // first-party fact table (registry.json) read by the FEA seam, the DfM density
 // defaults, the CAM CuttingDB fold-in and the material_lookup research helper.
 // PURE: no OCCT, no doc/agent linkage; reads the SAME registry.json the Python
-// oracle reads (env CHUDWARE_MATERIALS_REGISTRY override, then the appdata data root —
+// oracle reads (env CHUDWARE_MATERIALS_REGISTRY override, then the appdata data root,
+// then the installed seed hostd exports as CHUDWARE_BUNDLED_MATERIALS_REGISTRY —
 // the exact resolution core/cam/feeds.cpp uses).
 #pragma once
 

@@ -717,6 +717,21 @@ int main(int argc, char** argv) {
                      integrity.detail.c_str());
         return chudware::security::kIntegrityFailureExitCode;
     }
+    // Every package installs hostd beside the GUI, whose assets/ carries the materials
+    // registry. Without this the engine only knows the build machine's source path, and on
+    // an installed copy every material falls back to the steel default.
+    if (const char* seed = std::getenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY"); !seed || !seed[0]) {
+        const std::filesystem::path registry =
+            executable.parent_path() / "assets" / "materials" / "registry.json";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(registry, ec)) {
+#ifdef _WIN32
+            ::_wputenv_s(L"CHUDWARE_BUNDLED_MATERIALS_REGISTRY", registry.wstring().c_str());
+#else
+            ::setenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY", registry.c_str(), 1);
+#endif
+        }
+    }
 
     const std::string self = selfPath();
     const std::string state = cell ? cellState : chudware_ipc::stateDir();

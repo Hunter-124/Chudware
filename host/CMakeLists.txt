@@ -1386,6 +1386,12 @@ add_custom_command(TARGET Chudware POST_BUILD
           "${CMAKE_CURRENT_SOURCE_DIR}/../assets"
           "$<TARGET_FILE_DIR:Chudware>/assets"
   COMMENT "Copying assets next to chudware.exe")
+# The engine's materials registry; chudware-hostd points the engine at this copy.
+add_custom_command(TARGET Chudware POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/../core/data/materials/registry.json"
+          "$<TARGET_FILE_DIR:Chudware>/assets/materials/registry.json"
+  COMMENT "Copying the materials registry next to chudware.exe")
 # The native SolidWorks/Parasolid reader (core/doc/sldprt_native.cpp looks for <exe dir>/sldprt).
 add_custom_command(TARGET Chudware POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory

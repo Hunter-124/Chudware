@@ -40,6 +40,9 @@ std::filesystem::path resolve_registry_path() {
         const fs::path p = root / "materials" / "registry.json";
         if (fs::exists(p)) return p;
     }
+    // The installed seed, which chudware-hostd exports from its own install directory.
+    if (const char* seed = std::getenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY"); seed && seed[0])
+        return fs::path(seed);
 #ifdef CHUDWARE_BUNDLED_MATERIALS_REGISTRY
     return fs::path(CHUDWARE_BUNDLED_MATERIALS_REGISTRY);  // bundled repo seed (last resort)
 #else

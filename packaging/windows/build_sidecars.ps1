@@ -32,6 +32,10 @@ $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 $Entry = Join-Path $Root "services\compiled_entry.py"
 $ReleaseRequirements = Join-Path $Root "packaging\requirements-release.txt"
 $ProtectedAssetsOut = Join-Path $Root "host\build-win\generated\protected-assets"
+# Each sidecar unpacks once into a per-build cache directory and reuses it. Nuitka's default
+# fresh temp directory per launch is only removed on a clean exit, and MCP clients kill their
+# server, so every session leaked ~1 GB. compiled_entry.py prunes older builds' directories.
+$BuildStamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
 if (-not $HostBinary) { $HostBinary = Join-Path $Root "host\build-win\bin\chudware.exe" }
 if (-not $HostdBinary) { $HostdBinary = Join-Path $Root "build\windows-occt\bin\chudware-hostd.exe" }
 
@@ -191,6 +195,7 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
     $arguments = @(
         "-m", "nuitka", "--mode=onefile", "--remove-output",
         "--assume-yes-for-downloads",
+        "--onefile-tempdir-spec={CACHE_DIR}/Chudware/sidecars/$Name/$BuildStamp",
         "--output-dir=$work", "--output-filename=$Name.exe",
         "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*"
     ) + $includes + $bytecode + @($isolatedEntry)

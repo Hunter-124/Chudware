@@ -22,6 +22,9 @@ KEY_ID="${CHUDWARE_RELEASE_KEY_ID:-}"
 FINALIZE_SIGNATURE=""
 RELEASE_PUBLIC_KEY="${CHUDWARE_RELEASE_PUBLIC_KEY:-}"
 RELEASE_PYTHON="${CHUDWARE_RELEASE_PYTHON:-}"
+# Sidecars unpack once into a per-build cache directory and reuse it; see
+# packaging/windows/build_sidecars.ps1 for why (killed MCP servers leaked ~1 GB each).
+SIDECAR_BUILD_STAMP="$(date -u +%Y%m%d%H%M%S)"
 TRUSTED_BASE="${CHUDWARE_BASE_PYTHON:-${CHUDWARE_CI_BASE_PYTHON:-}}"
 OMP_BIN="${CHUDWARE_OMP_BIN:-}"
 
@@ -257,6 +260,7 @@ build_python_sidecar() {
     [ "${#bytecode[@]}" -gt 0 ] || { echo "error: no third-party packages found for bytecode mode" >&2; exit 1; }
     (cd "$REPO" && release_python -m nuitka \
         --mode=onefile --remove-output \
+        --onefile-tempdir-spec="{CACHE_DIR}/Chudware/sidecars/$name/$SIDECAR_BUILD_STAMP" \
         --output-dir="$work" --output-filename="$name" \
         --nofollow-import-to='*.tests' --nofollow-import-to='*.test_*' \
         "${includes[@]}" "${bytecode[@]}" "$work/entry/compiled_entry.py")

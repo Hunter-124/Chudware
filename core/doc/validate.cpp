@@ -1744,6 +1744,11 @@ vector<string> validate_feature(const json& f, const string& where,
                 if (ftype == "boolean" && (name == "targets" || name == "tools") &&
                     params.contains("a"))
                     continue;
+                // mirror takes its plane as params.plane_point + plane_normal instead (the
+                // compiler reads either form).
+                if (ftype == "mirror" && name == "plane" && params.contains("plane_point") &&
+                    params.contains("plane_normal"))
+                    continue;
                 errs.push_back(where + ".refs." + name + ": required for " + ftype);
             }
             continue;

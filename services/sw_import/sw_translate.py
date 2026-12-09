@@ -62,6 +62,89 @@ _CONSTRAINT_MIN_REFS = {
 }
 
 
+def _relation_holds(typ: str, operands: list, ents: dict) -> Optional[bool]:
+    """Whether the sketch's exact coordinates satisfy a read relation; None when not checked.
+
+    SolidWorks saves a solved sketch, so every relation holds on its coordinates: one that does
+    not names the wrong operands and would drive the rebuilt sketch somewhere else."""
+    def point(r):
+        name, _, field = r.partition(".")
+        e = ents.get(name)
+        if e is None:
+            return None
+        if field in ("p1", "p2") and e["type"] == "arc":
+            a = math.radians(e["start" if field == "p1" else "end"])
+            return [e["center"][0] + e["radius"] * math.cos(a),
+                    e["center"][1] + e["radius"] * math.sin(a)]
+        return e.get(field or "p")
+
+    def seg(r):
+        return None if "." in r else ents.get(r)
+
+    ps, ss = [point(r) for r in operands if "." in r], [seg(r) for r in operands if "." not in r]
+    if any(x is None for x in ps + ss):
+        return None
+    lines = [e for e in ss if e["type"] == "line"]
+    rounds = [e for e in ss if e["type"] in ("circle", "arc")]
+    scale = max([1.0] + [abs(c) for e in ss for k in ("p1", "p2", "center") if k in e
+                         for c in e[k]] + [abs(c) for q in ps for c in q])
+    tol = 1e-6 * scale + 1e-5
+
+    def d(a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    def unit(e):
+        dx, dy = e["p2"][0] - e["p1"][0], e["p2"][1] - e["p1"][1]
+        n = math.hypot(dx, dy) or 1.0
+        return dx / n, dy / n
+
+    def off_line(q, e):
+        u = unit(e)
+        return abs((q[0] - e["p1"][0]) * u[1] - (q[1] - e["p1"][1]) * u[0])
+
+    if typ in ("horizontal", "vertical"):
+        k = 1 if typ == "horizontal" else 0
+        if len(lines) == 1 and not ps:
+            return abs(lines[0]["p1"][k] - lines[0]["p2"][k]) <= tol
+        if len(ps) == 2 and not ss:
+            return abs(ps[0][k] - ps[1][k]) <= tol
+    elif typ in ("parallel", "perpendicular", "collinear") and len(lines) == 2:
+        (ax, ay), (bx, by) = unit(lines[0]), unit(lines[1])
+        if typ == "perpendicular":
+            return abs(ax * bx + ay * by) <= 1e-6
+        if abs(ax * by - ay * bx) > 1e-6:
+            return False
+        return typ == "parallel" or off_line(lines[1]["p1"], lines[0]) <= tol
+    elif typ == "midpoint" and len(ps) == 1 and len(lines) == 1:
+        e = lines[0]
+        return d(ps[0], [(e["p1"][0] + e["p2"][0]) / 2, (e["p1"][1] + e["p2"][1]) / 2]) <= tol
+    elif typ in ("coincident", "point_on") and len(ps) == 2 and not ss:
+        return d(ps[0], ps[1]) <= tol
+    elif typ in ("coincident", "point_on") and len(ps) == 1 and len(ss) == 1:
+        if lines:
+            return off_line(ps[0], ss[0]) <= tol
+        return abs(d(ps[0], ss[0]["center"]) - ss[0]["radius"]) <= tol
+    elif typ == "symmetric" and len(ps) == 2 and len(lines) == 1 and len(ss) == 1:
+        # The two points mirror each other about the line.
+        e, u = lines[0], unit(lines[0])
+        mid = [(ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2]
+        along = (ps[1][0] - ps[0][0]) * u[0] + (ps[1][1] - ps[0][1]) * u[1]
+        return off_line(mid, e) <= tol and abs(along) <= tol
+    elif typ == "tangent" and len(lines) == 1 and len(rounds) == 1:
+        return abs(off_line(rounds[0]["center"], lines[0]) - rounds[0]["radius"]) <= tol
+    elif typ == "tangent" and len(rounds) == 2:
+        c = d(rounds[0]["center"], rounds[1]["center"])
+        r0, r1 = rounds[0]["radius"], rounds[1]["radius"]
+        return min(abs(c - r0 - r1), abs(c - abs(r0 - r1))) <= tol
+    elif typ in ("concentric", "coradial") and len(rounds) == 2:
+        return d(rounds[0]["center"], rounds[1]["center"]) <= tol and (
+            typ == "concentric" or abs(rounds[0]["radius"] - rounds[1]["radius"]) <= tol)
+    elif typ == "equal" and len(ss) == 2 and len(lines) in (0, 2):
+        size = [d(e["p1"], e["p2"]) if e["type"] == "line" else e["radius"] for e in ss]
+        return abs(size[0] - size[1]) <= tol
+    return None
+
+
 def _entity_dict(e) -> dict:
     # Inline entity for params.entities (self-contained; keeps the IR's stable id e0, e1, …).
     ent: dict[str, Any] = {"id": e.id, "type": e.type, "construction": bool(e.construction)}
@@ -357,7 +440,8 @@ def _sketch_ops(f: SWFeature, op_index: int,
     constraints = []
     quarter = round(turn / 90.0)
     axis_kept = abs(turn - 90.0 * quarter) < 1e-6
-    dropped_axis = 0
+    dropped_axis = misread = 0
+    by_id = {e["id"]: e for e in entities}
     for c in f.constraints:
         # Engine constraints need their full operand set; SW relations that referenced model
         # geometry (edges/faces) lose an operand here, so keep only fully-mapped ones.
@@ -371,11 +455,26 @@ def _sketch_ops(f: SWFeature, op_index: int,
                     continue
                 if quarter % 2:
                     typ = "vertical" if typ == "horizontal" else "horizontal"
-            constraints.append({"id": f"c{len(constraints)}", "type": typ, "refs": list(c.refs)})
+            operands = list(c.refs)
+            if typ == "coincident" and sum("." not in r for r in operands) == 1:
+                # SolidWorks' point-on-curve coincident; the engine's coincident joins two
+                # points, its point_on takes the point, then the curve.
+                typ = "point_on"
+            if typ in ("midpoint", "point_on"):
+                # The engine takes the point handle first, then the line or arc.
+                operands.sort(key=lambda r: "." not in r)
+            if _relation_holds(typ, operands, by_id) is False:
+                misread += 1
+                continue
+            constraints.append({"id": f"c{len(constraints)}", "type": typ, "refs": operands})
     if dropped_axis:
         unsupported.append(SWUnsupported(
             f.sw_name, f.sw_type, f"{dropped_axis} horizontal/vertical relation(s) dropped: the "
             "sketch's axes are turned against its rebuilt plane's", severity="degraded"))
+    if misread:
+        unsupported.append(SWUnsupported(
+            f.sw_name, f.sw_type, f"{misread} relation(s) dropped: read with operands the "
+            "sketch's own coordinates do not satisfy", severity="degraded"))
     # DRIVING DIMENSIONS -> editable dimensional constraints. Diameter/radial dims are linked to
     # their circle/arc by value-matching (robust when sizes are distinct); linear dims aren't linked
     # yet (need the SW reference entities) and are reported degraded.
@@ -418,6 +517,9 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
     # The op indices EVERY reconstructed feature became (one SolidWorks feature can become
     # several engine features), for pattern/mirror seed references.
     feature_ops: dict[str, list[int]] = {}
+    # Fillet/chamfer ops by op index -> their SolidWorks model edge points: the engine's mirror
+    # copies solid tool bodies only, so a mirrored dress-up is redone at the reflected edges.
+    dressup_points: dict[int, list] = {}
 
     def _record(name, count=1):
         feature_ops[name] = list(range(len(ops) - count, len(ops)))
@@ -463,6 +565,9 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             params: dict[str, Any] = {"mode": mode, "end": end}
             if "depth" in f.params:
                 params["depth"] = {"value": f.params["depth"], "expr": None}
+            if f.params.get("draft_deg"):
+                params["draft"] = {"value": f.params["draft_deg"], "expr": None}
+                params["draft_outward"] = bool(f.params.get("draft_outward"))
             if "start_offset" in f.params:
                 params["start"] = "offset"
                 params["start_offset"] = {"value": f.params["start_offset"], "expr": None}
@@ -524,6 +629,7 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                         "feature": {"type": "fillet", "name": f.sw_name,
                                     "params": {"radius": {"value": f.params["radius"], "expr": None}},
                                     "refs": {"edges": edges}}})
+            dressup_points[len(ops) - 1] = f.params.get("edge_points", [])
             _record(f.sw_name)
 
         elif f.kind == "chamfer":
@@ -535,6 +641,7 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                         "feature": {"type": "chamfer", "name": f.sw_name,
                                     "params": {"length": {"value": f.params["length"], "expr": None}},
                                     "refs": {"edges": edges}}})
+            dressup_points[len(ops) - 1] = f.params.get("edge_points", [])
             _record(f.sw_name)
 
         elif f.kind == "shell":
@@ -592,7 +699,33 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                     f.sw_name, f.sw_type,
                     "mirror seed feature(s) or mirror plane not reconstructed"))
                 continue
-            _per_seed("mirror", f.sw_name, {}, {"plane": plane}, seeds)
+            off = f.params.get("plane_offset_model") or 0.0
+            dressups = [sd for sd in seeds if int(sd[1:]) in dressup_points]
+            solids = [sd for sd in seeds if sd not in dressups]
+            start = len(ops)
+            if abs(off) > 1e-6:
+                # The mirror plane sits off its principal plane: given by point and normal (the
+                # model's +X/+Y/+Z are the engine right/top/front normals).
+                n = list(_PLANE_BASIS[f.params["plane_principal"]][2])
+                _per_seed("mirror", f.sw_name, {"plane_point": [off * c for c in n],
+                                                "plane_normal": n}, {}, solids)
+            else:
+                _per_seed("mirror", f.sw_name, {}, {"plane": plane}, solids)
+            # Mirrored fillets/chamfers, after the solids they round: the same dress-up at the
+            # reflected edges (n . x = off in model axes).
+            m = {"right": 0, "top": 1, "front": 2}[f.params["plane_principal"]]
+            for sd in dressups:
+                src = ops[int(sd[1:])]["feature"]
+                pts = []
+                for p in dressup_points[int(sd[1:])]:
+                    q = list(p)
+                    q[m] = 2 * off - q[m]
+                    pts.append(q)
+                ops.append({"op": "add_feature", "feature": {
+                    **src, "name": f"{f.sw_name} ({src['name']})",
+                    "refs": {"edges": _near_edges(pts)}}})
+                dressup_points[len(ops) - 1] = pts
+            _record(f.sw_name, len(ops) - start)
 
         elif f.kind == "hole":
             groups = _hole_groups(f.params.get("holes") or [])

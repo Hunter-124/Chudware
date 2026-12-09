@@ -131,8 +131,12 @@ def parameters(region: bytes) -> dict[str, float | int]:
         i = struct.unpack_from("<i", region, v)[0]
         # A count is a u32; read as an f64 it is a denormal-sized number (or zero), or, when
         # the bytes after it are not zero, one no SI dimension comes near (older files).
+        # A value is followed by a flag u32 (00 00 00 xx): after a count's 4 bytes, so xx lands
+        # where a double's top byte would be and the u32 after it ends in zero.
         if (region[v + 4:v + 9] == b"\x00" * 5 and region[v + 9] != 0) or \
-                ((abs(d) < 1e-30 or not abs(d) < 1e12) and 0 <= i < 1_000_000):
+                ((abs(d) < 1e-30 or not abs(d) < 1e12) and 0 <= i < 1_000_000) or \
+                (0 < i < 1_000_000 and region[v + 4:v + 7] == b"\x00" * 3
+                 and region[v + 7] != 0 and region[v + 11] == 0):
             out[name] = i
         else:
             out[name] = d
@@ -644,7 +648,7 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
     draft = params.get("D3")
     if isinstance(draft, float) and 1e-9 < abs(draft) < math.pi / 2:
         f.params["draft_deg"] = round(math.degrees(draft), 6)
-        problem = "extrude with draft is not reconstructed yet"
+        problem = "extrude draft direction needs the part's body provenance"
     if geo is None or sketch is None or not sketch.plane:
         return problem
     rot, trans = sketch.plane["rot"], sketch.plane["trans_mm"]
@@ -656,6 +660,7 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
     # A boss grows along the sketch normal by default, a cut goes against it (into the part).
     sense = -1.0 if f.kind == "cut" else 1.0
     n = [sense * rot[2], sense * rot[5], sense * rot[8]]
+    problem = None
     caps = geo.cap_offsets(rec.kw.id, origin, n)
     tol = 1e-3
     if depth and 0 in caps and 1 in caps and abs(abs(caps[0]) - depth / 2) < tol             and abs(abs(caps[1]) - depth / 2) < tol and caps[0] * caps[1] < 0:
@@ -677,6 +682,14 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
         side = geo.side_offset(rec.kw.id, origin, n)
         if side is not None:
             f.params["reversed"] = side < 0
+    if "draft_deg" in f.params:
+        e = n if not f.params["reversed"] else [-c for c in n]
+        narrows = geo.side_tilt(rec.kw.id, e)
+        if narrows is None:
+            return "could not tell the extrude draft's direction from its side faces"
+        # The tool narrows along the extrusion (SolidWorks' default draft) when a boss's side
+        # faces turn toward the extrusion direction, or a cut's (seen from the part) away.
+        f.params["draft_outward"] = narrows == (f.kind == "cut")
     return problem
 
 
@@ -795,9 +808,9 @@ def _mirror(f, rec, params, geo, sketch) -> Optional[str]:
     principal = _principal_from_model_normal(plane[0])
     if not principal:
         return "mirror plane is not a principal plane (tilted/face mirror unsupported yet)"
-    if abs(plane[1]) > 1e-4:
-        return f"mirror plane is offset {plane[1]:.4g} mm from the {principal} plane (unsupported yet)"
     f.params["plane_principal"] = principal
+    # n . x = offset, along the principal normal's positive axis.
+    f.params["plane_offset_model"] = round(plane[1] * max(plane[0], key=abs), 6)
     return None
 
 
@@ -842,6 +855,26 @@ def _unit(v):
 
 def _mean(pts):
     return [sum(p[i] for p in pts) / len(pts) for i in range(3)] if pts else None
+
+
+def _normal_at(s: dict, p):
+    """The (unsigned) unit normal of an analytic surface at a point on it, or None."""
+    t = s.get("type")
+    if t == "plane":
+        return _unit(s["normal"])
+    if t == "sphere":
+        return _unit(_sub(p, s["origin"]))
+    if t in ("cylinder", "torus") and s.get("axis"):
+        a = _unit(s["axis"])
+        w = _sub(p, s["origin"])
+        r = _unit([w[i] - _dot(w, a) * a[i] for i in range(3)])
+        if r is None:
+            return None
+        if t == "cylinder":
+            return r
+        c = [s["origin"][i] + s["major"] * r[i] for i in range(3)]
+        return _unit(_sub(p, c))
+    return None
 
 
 def _line_dist(o, a, p) -> float:
@@ -947,7 +980,14 @@ class Geometry:
         """One point per edge a fillet or chamfer replaced: the middle of where the two faces it
         joins meet, found from each edge face (FACE_ID tag 72) of the feature."""
         out, seen = [], set()
-        for f in self._made_by(feature_id):
+        made = self._made_by(feature_id)
+        # Faces the blend ends on (crossed, not touched tangentially) wherever that can be told:
+        # an end of one of its faces is an end of all of them (a chain ends on the same face).
+        ends = {n for f in made if f["records"][0]["tag"] == 72
+                for n in f.get("neighbours", []) if n in self.faces
+                and self._feature_of(self.faces[n]) != feature_id
+                and self._tangent_along(f, self.faces[n], unknown=None) is False}
+        for f in made:
             rec = f["records"][0]
             if rec["tag"] != 72 or not rec["index"]:
                 continue
@@ -960,6 +1000,10 @@ class Geometry:
                 # Faces of features made later (higher ids) only trim this blend.
                 supports = [g for g in supports
                             if (self._feature_of(g) or 0) < feature_id] or supports
+            if len(supports) > 2:
+                # A blend is tangent to the faces it rounds and crosses the ones it ends on.
+                supports = [g for g in supports
+                            if g["id"] not in ends and self._tangent_along(f, g)] or supports
             if len(supports) > 2:
                 supports = [g for g in supports if not self._ends_on(f, g)]
             start = self.face_point(f, on_axis=False)
@@ -974,6 +1018,19 @@ class Geometry:
             seen.add(key)
             out.append([round(c, 6) for c in p])
         return out
+
+    def _tangent_along(self, face: dict, other: dict, unknown=True):
+        """Whether two faces meet tangentially along their shared edge; `unknown` when either
+        surface's normal cannot be evaluated there."""
+        shared = [e for e in self.edges_of.get(face["id"], [])
+                  if other["id"] in (e.get("faces") or []) and e.get("midpoint_chord_mm")]
+        if not shared:
+            return unknown
+        m = shared[0]["midpoint_chord_mm"]
+        a, b = _normal_at(face["surface"], m), _normal_at(other["surface"], m)
+        if a is None or b is None:
+            return unknown
+        return abs(_dot(a, b)) > 0.99
 
     @staticmethod
     def _off_seam(p, supports: list[dict]):
@@ -1071,7 +1128,43 @@ class Geometry:
                 continue
             out = _dot(s["normal"], axis) * (1 if f.get("sameSense", True) else -1)
             return out * t < 0
-        return None
+        # No cap: its side faces face away from the extrusion's inside for a boss, into it for
+        # a cut (seen from the part).
+        sides = [f for f in self._made_by(feature_id) if f["records"][0]["tag"] != 40]
+        pts = [p for p in (self.face_point(f, on_axis=False) for f in sides) if p]
+        if not pts:
+            return None
+        c, votes = _mean(pts), 0
+        for f in sides:
+            s, p = f["surface"], self.face_point(f, on_axis=False)
+            sign = 1 if f.get("sameSense", True) else -1
+            if s.get("type") in ("cylinder", "cone"):
+                # The surface normal points away from the axis; the face's along it or not.
+                votes += sign
+            elif s.get("type") == "plane" and p:
+                d = _dot(s["normal"], _sub(p, c)) * sign
+                if abs(d) > 1e-6:
+                    votes += 1 if d > 0 else -1
+        return None if votes == 0 else votes < 0
+
+    def side_tilt(self, feature_id: int, e) -> Optional[bool]:
+        """Whether a drafted extrusion's side faces (seen from the part, outward) turn toward
+        its direction e (True) or away (False); None without a tilted side face."""
+        votes = 0
+        for f in self._made_by(feature_id):
+            if f["records"][0]["tag"] == 40:
+                continue
+            s = f["surface"]
+            if s.get("type") == "plane":
+                nrm = [c * (1 if f.get("sameSense", True) else -1) for c in s["normal"]]
+            elif f.get("normal"):
+                nrm = f["normal"]
+            else:
+                continue
+            d = _dot(nrm, e)
+            if abs(d) > 1e-6 and abs(d) < 1 - 1e-6:
+                votes += 1 if d > 0 else -1
+        return None if votes == 0 else votes > 0
 
     def side_offset(self, feature_id: int, origin, n) -> Optional[float]:
         pts = [p for p in (self.face_point(f) for f in self._made_by(feature_id)) if p]

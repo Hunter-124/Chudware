@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from typing import Optional
+import copy
 import os
+import re
 import tempfile
 import zipfile
 from services.agent.request_context import root_value
@@ -84,16 +86,32 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
         vol = None
     if not vol:
         return None, "could not measure the exact body to check the rebuilt feature tree"
-    d = cb.call("doc_new", {"name": plan["name"]}).get("doc_id")
-    why = _rebuild_mismatch(d, plan["ops"], vol)
-    if why:
+    ops, degraded = plan["ops"], list(plan["degraded"])
+    for attempt in range(2):
+        d = cb.call("doc_new", {"name": plan["name"]}).get("doc_id")
+        failed: list = []
+        why = _rebuild_mismatch(d, ops, vol, failed)
+        if not why:
+            break
         cb.call("doc_close", {"doc_id": d})
-        return None, f"SolidWorks feature rebuild rejected: {why}"
+        # A sketch whose read relations conflict in the solver: its geometry is exact from its
+        # coordinates, so it is rebuilt once more without them (reported as degraded).
+        stuck = [fid for fid, err in failed if re.fullmatch(r"f\d+", str(fid))
+                 and "sketch did not converge" in (err or "")]
+        if attempt or not stuck:
+            return None, f"SolidWorks feature rebuild rejected: {why}"
+        ops = copy.deepcopy(ops)
+        for fid in stuck:
+            feat = ops[int(fid[1:]) - 1]["feature"]
+            feat["params"]["constraints"] = []
+            degraded.append({"sw_name": feat.get("name"), "sw_type": "ProfileFeature",
+                             "reason": "its sketch relations conflicted in Chudware's solver, "
+                                       "so it is rebuilt from its exact coordinates without them"})
     _CUR["doc_id"] = d
     _publish_current(d)
     return {**payload, "doc_id": d, "ref_doc_id": ref_doc, "feature_resolved": True,
             "feature_source": "solidworks_tree", "feature_count": plan["feature_count"],
-            "degraded": plan["degraded"], "volume_mm3": vol}, ""
+            "degraded": degraded, "volume_mm3": vol}, ""
 
 
 def _feature_edge_points(doc_id: str):
@@ -265,8 +283,10 @@ def _then_z_up(xform16: list) -> list:
 _REBUILD_VOLUME_RTOL = 1e-4
 
 
-def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float]) -> Optional[str]:
+def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float],
+                      failed_out: Optional[list] = None) -> Optional[str]:
     """Apply a resolved feature tree to ``doc_id``; why it is not the SolidWorks part, or None.
+    ``failed_out`` collects (feature id, error) of the features that failed to rebuild.
 
     The translator can produce ops that rebuild without error yet build a different solid (a
     reference the engine reads differently), so the result is checked against the volume
@@ -275,9 +295,11 @@ def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float]) -> Opt
         r = cb.call("doc_apply_ops", {"doc_id": doc_id, "ops": ops})
     except CoreError as e:
         return f"feature rebuild failed: {e}"
-    failed = [f"{s.get('id')} ({s.get('error') or 'no reason given'})"
-              for s in ((r.get("rebuild") or {}).get("feature_status") or [])
-              if isinstance(s, dict) and not s.get("ok")]
+    bad = [(s.get("id"), s.get("error")) for s in ((r.get("rebuild") or {}).get("feature_status")
+                                                     or []) if isinstance(s, dict) and not s.get("ok")]
+    if failed_out is not None:
+        failed_out.extend(bad)
+    failed = [f"{fid} ({err or 'no reason given'})" for fid, err in bad]
     if failed:
         return f"features failed to rebuild: {'; '.join(failed[:3])}"
     if not sw_volume:

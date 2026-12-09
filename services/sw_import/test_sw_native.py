@@ -96,3 +96,24 @@ def test_tilted_sketch_turns_into_the_engine_plane_axes():
     assert turn2 == pytest.approx(90.0)
     assert _turn_entity({"type": "line", "p1": [1, 0], "p2": [0, 0]}, turn2)["p1"] == \
         pytest.approx([0.0, 1.0])
+
+
+def test_relations_the_coordinates_violate_are_dropped_and_point_on_curve_is_point_on():
+    from services.sw_import.sw_feature_import import SWConstraint, SWEntity, SWFeature
+    from services.sw_import.sw_translate import _sketch_ops
+    f = SWFeature("Sketch1", "ProfileFeature", "sketch")
+    # The top plane, its sketch axes as SolidWorks stores them (model axes).
+    f.plane = {"principal": "top", "rot": [1, 0, 0, 0, 0, 1, 0, -1, 0], "trans_mm": [0, 0, 0]}
+    f.entities = [SWEntity("e0", "line", False, {"p1": [0.0, 0.0], "p2": [10.0, 0.0]}),
+                  SWEntity("e1", "line", False, {"p1": [20.0, 0.0], "p2": [20.0, 5.0]})]
+    f.constraints = [SWConstraint("horizontal", ["e0"]),
+                     SWConstraint("horizontal", ["e1"]),        # e1 is vertical: misread
+                     SWConstraint("coincident", ["e0", "e1.p1"]),
+                     SWConstraint("midpoint", ["e0", "e1.p2"])]  # not e0's midpoint: misread
+    unsupported: list = []
+    ops, k = _sketch_ops(f, 0, unsupported)
+    cons = ops[k]["feature"]["params"]["constraints"]
+    assert [(c["type"], c["refs"]) for c in cons] == [
+        ("horizontal", ["e0"]), ("point_on", ["e1.p1", "e0"])]
+    assert any("2 relation(s) dropped" in u.reason and u.severity == "degraded"
+               for u in unsupported)

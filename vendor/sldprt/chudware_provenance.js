@@ -78,14 +78,32 @@ function surfaceInfo(s) {
   }
 }
 
+// The model's id of every face -> its node index, so attributes (owned by node index) reach the
+// model's faces. node_ids are unique within a body only: as src/brep/native.js does, a repeated
+// node_id gets a fresh id above the highest, faces of visible bodies first.
+function faceIds(parsed) {
+  const byIndex = new Map(parsed.nodes.map(n => [n.index, n]));
+  const hidden = new Set(parsed.hidden || []);
+  const shellBody = s => s && byIndex.get(s).values.body;
+  const bodyOf = n => shellBody(n.values.shell) || shellBody(n.values.front_shell);
+  let next = 1;
+  for (const n of parsed.nodes) if (n.values && n.values.node_id >= next) next = n.values.node_id + 1;
+  const seen = new Set(), out = new Map();
+  const faces = parsed.nodes.filter(n => n.type === 14)
+    .sort((a, b) => hidden.has(bodyOf(a)) - hidden.has(bodyOf(b)) || a.index - b.index);
+  for (const n of faces) {
+    const id = seen.has(n.values.node_id) ? next++ : n.values.node_id;
+    seen.add(n.values.node_id);
+    out.set(id, n.index);
+  }
+  return out;
+}
+
 function provenance(parsed, opts) {
   opts = opts || {};
   const attrs = attributeLists(parsed);
   const M = Procedural.resolve(nativeModel.build(parsed));
-  // node index of every face, so attributes (owned by node index) reach the model's face ids
-  const faceNodes = parsed.nodes.filter(n => n.type === 14);
-  const idToNode = new Map();
-  for (const n of faceNodes) idToNode.set(n.values.node_id, n.index);
+  const idToNode = faceIds(parsed);
   let T = null;
   try { T = tess.tessellate(Split.split(M), { tolerance: opts.tolerance || 1e-4 }); } catch (_) { T = null; }
   const triOf = new Map();

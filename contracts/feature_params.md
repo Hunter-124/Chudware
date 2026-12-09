@@ -1040,3 +1040,9 @@ Amends the SolidWorks / Parasolid import lanes above for `.sldprt` on the native
 - `one_sided: bool` (false): with `end: "through_all"` and an existing body, the extrusion
   spans the body along its direction only (`flip` reverses it), as SolidWorks' Through All
   does. The default still spans both ways from the sketch plane. Other `end` values ignore it.
+
+## `mirror` — plane by point and normal (append-only, 2026-12-09)
+
+- `plane_point: [x,y,z]` + `plane_normal: [x,y,z]` (mm, model axes) may stand in for
+  `refs.plane`: the mirror plane through that point with that normal (any plane, such as one
+  offset from a principal plane). With both given, `refs.plane` is optional.

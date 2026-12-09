@@ -1830,14 +1830,14 @@ bool WorkerBridge::spawn(std::string& err) {
     const std::wstring laneWide(laneAscii.begin(), laneAscii.end());
     auto environment = workerEnvironment(laneWide.c_str());
     PROCESS_INFORMATION created{};
-    // CREATE_NO_WINDOW still allocates a conhost child. Explicit private stdio
-    // needs no console; detaching a compiled worker avoids that idle resource and
-    // unknown census entry. An interpreter launch (developer CHUDWARE_PYTHON) is
-    // often a venv python.exe launcher that re-spawns the base interpreter without
-    // console flags; under DETACHED_PROCESS that child opens a visible console, so
-    // give the launcher a hidden one for the child to inherit.
-    const DWORD consoleFlag = compiledWorker_ ? DETACHED_PROCESS : CREATE_NO_WINDOW;
-    const DWORD flags = consoleFlag | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
+    // Both worker launches are a launcher that re-spawns the real worker without
+    // console flags: a venv python.exe re-spawning the base interpreter (developer
+    // CHUDWARE_PYTHON), and the Nuitka onefile bootstrap re-spawning its unpacked
+    // payload (release). Under DETACHED_PROCESS that child, and every console tool
+    // it starts later, opens a visible terminal window. CREATE_NO_WINDOW gives the
+    // launcher a hidden console for the whole tree to inherit. Its conhost is the
+    // launcher's child, outside the worker's own descendant census.
+    const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
                         EXTENDED_STARTUPINFO_PRESENT;
     const bool launched = handlesReady && !environment.empty() &&
         CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, flags, environment.data(),

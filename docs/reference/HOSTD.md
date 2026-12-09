@@ -122,8 +122,10 @@ EOF and the 64 MiB boundary.
 
 The daemon starts native workers with `CreateProcessW`, an explicit inherited-handle
 list and a kill-on-close Job Object assigned before the child runs. Workers use
-`DETACHED_PROCESS`: their private stdio needs no console, whereas `CREATE_NO_WINDOW`
-still creates a hidden `conhost.exe` child and prevents an authoritative idle census.
+`CREATE_NO_WINDOW`: both the developer venv launcher and the release Nuitka onefile
+bootstrap re-spawn the real worker without console flags, and under `DETACHED_PROCESS`
+that child (and every console tool it starts) opens a visible terminal window. The hidden
+console's `conhost.exe` is the launcher's child, outside the worker's own descendant census.
 Standard and session-owned agent lanes share routing, control, activity census and idle
 reaping; an interrupted agent turn is never replayed. Windows stdout reads wait on overlapped
 I/O completion or child exit instead of millisecond polling. Cancellation drains the

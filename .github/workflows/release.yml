@@ -158,7 +158,9 @@ jobs:
         run: |
           set -euo pipefail
           venv="${RUNNER_TEMP}/release-python"
-          python3.13 -m venv "${venv}"
+          # --clear: a self-hosted runner can leave an emptied venv skeleton behind, which
+          # makes ensurepip believe pip is already installed.
+          python3.13 -m venv --clear "${venv}"
           "${venv}/bin/python" -m pip install --disable-pip-version-check \
             -r requirements.txt -r packaging/requirements-release.txt
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
@@ -378,7 +380,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $venv = Join-Path $env:RUNNER_TEMP 'release-python'
-          python -m venv $venv
+          python -m venv --clear $venv
           $python = Join-Path $venv 'Scripts\python.exe'
           & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -459,7 +461,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $venv = Join-Path $env:RUNNER_TEMP 'release-python'
-          python -m venv $venv
+          python -m venv --clear $venv
           $python = Join-Path $venv 'Scripts\python.exe'
           & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

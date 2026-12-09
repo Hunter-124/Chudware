@@ -1245,13 +1245,16 @@ class Geometry:
             typ = f["surface"]["type"]
             if typ == "cone" and len({round(t, 6) for t, _ in circ}) == 1:
                 # A drill point: one circle, the apex on the axis beyond it.
-                t0, r0 = circ[0]
+                t0 = circ[0][0]
                 half = abs(f["surface"].get("half_angle") or 0.0)
                 if half <= 0:
                     return None
-                side = 1 if _dot(_sub(self.face_point(f) or f["surface"]["origin"], o), a) >= t0 \
-                    else -1
-                spans.append(("tip", t0, r0, t0 + side * r0 / math.tan(half), 0.0))
+                # A Parasolid cone widens along its axis from radius at its origin, which is
+                # the base circle: the apex lies against the axis.
+                sf = f["surface"]
+                apex = [sf["origin"][i] - sf["radius"] / math.tan(half) * _unit(sf["axis"])[i]
+                        for i in range(3)]
+                spans.append(("tip", t0, sf["radius"], _dot(_sub(apex, o), a), 0.0))
             else:
                 (t0, r0), (t1, r1) = circ[0], circ[-1]
                 spans.append((typ, t0, r0, t1, r1))

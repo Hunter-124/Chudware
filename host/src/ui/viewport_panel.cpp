@@ -801,10 +801,16 @@ struct DimDrag {
     // flipAtPress is the stable origin so multiple zero-crossings stay consistent; the press-time
     // screen axis is frozen (no per-frame re-derive) so the arrow reorient after flip doesn't invert
     // the delta mid-drag.
+    // The draft angle pairs the same way with "Draft outward": dragging it below 0 checks the
+    // box and keeps the angle = |signed| (engine range 0..89), so the handle drags both ways.
+    // flipKey names the paired Check; flipFloor/flipMax bound |signed| (flipMax 0 = unbounded).
     bool        autoFlip = false;
     bool        flipAtPress = false;
     bool        curFlip = false;
     bool        lastFlipApplied = false;
+    const char* flipKey = "flip";
+    double      flipFloor = 0.1;
+    double      flipMax = 0.0;
     void reset() { *this = DimDrag{}; }
 };
 static DimDrag s_dim;
@@ -959,6 +965,56 @@ static bool featureAnchor(AppState& st, const std::string& fid, float out[3], fl
 // the sketch-plane normal — derived from geometry, correct for ANY plane, no hardcoded axis. Returns
 // false (caller keeps the old behaviour, no regression) when the caps can't be cleanly identified
 // (dress-up feature, degenerate/curved caps, symmetric mid-plane where no single far cap dominates).
+// The plane of the sketch a feature's profile comes from, as the engine reported it in the
+// sketch's own feature status (data.sketch_plane, kept across reused rebuilds). The profile ref is
+// a sketch id, a region selector naming its sketch, or a list of either (first one wins, as in
+// the engine's profile_sketch_id). False when any piece is missing.
+static bool extrudeSketchPlane(AppState& st, const std::string& fid, Vec3& originOut,
+                               Vec3& normalOut) {
+    const nlohmann::json* feat = findFeature(st.docMirror.tree(), fid);
+    if (!feat || !feat->contains("refs") || !(*feat)["refs"].is_object()) return false;
+    auto pit = (*feat)["refs"].find("profile");
+    if (pit == (*feat)["refs"].end()) return false;
+    auto ownerOf = [](const nlohmann::json& sel) -> std::string {
+        if (sel.is_string()) return sel.get<std::string>();
+        if (!sel.is_object()) return std::string();
+        for (const char* k : {"owner_feature", "sketch", "feature"}) {
+            auto it = sel.find(k);
+            if (it != sel.end() && it->is_string()) return it->get<std::string>();
+        }
+        return std::string();
+    };
+    std::string sid;
+    if (pit->is_array()) {
+        for (const auto& s : *pit)
+            if (!(sid = ownerOf(s)).empty()) break;
+    } else {
+        sid = ownerOf(*pit);
+    }
+    if (sid.empty() || !st.docMirror.featureStatus().is_array()) return false;
+    for (const auto& status : st.docMirror.featureStatus()) {
+        if (!status.is_object() || status.value("id", std::string()) != sid) continue;
+        auto data = status.find("data");
+        if (data == status.end() || !data->is_object()) return false;
+        auto sp = data->find("sketch_plane");
+        if (sp == data->end() || !sp->is_object()) return false;
+        auto vec = [&](const char* key, Vec3& out) {
+            auto it = sp->find(key);
+            if (it == sp->end() || !it->is_array() || it->size() != 3) return false;
+            for (const auto& e : *it)
+                if (!e.is_number()) return false;
+            out = Vec3((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>());
+            return true;
+        };
+        if (!vec("origin", originOut) || !vec("normal", normalOut)) return false;
+        float nl = std::sqrt(dot(normalOut, normalOut));
+        if (nl < 1e-6f) return false;
+        normalOut = Vec3(normalOut.x / nl, normalOut.y / nl, normalOut.z / nl);
+        return true;
+    }
+    return false;
+}
+
 static bool extrudeAxisHandle(AppState& st, const std::string& fid, bool flip, double depth,
                               Vec3& axisOut, float anchorOut[3]) {
     const auto& om = st.docMirror.ownerMap();
@@ -1007,16 +1063,23 @@ static bool extrudeAxisHandle(AppState& st, const std::string& fid, bool flip, d
     }
     // The extrude axis is the (unsigned) shared normal; use cap bi's outward normal as +axis.
     Vec3 axis = faces[bi].n;
-    // Anchor on the far cap (the surface the solid grew TOWARD). growDir is recovered from the
-    // LIVE preview solid, which already embeds params.flip in the engine (document.cpp negates
-    // dir when flip is true). So farCap is always the active extruded face — do NOT re-apply
-    // flip here or the arrow double-negates and freezes on Reverse direction / drag past plane
-    // (arrow tip stays on the same side of the sketch while the solid jumps, or both freeze if
-    // the mesh is also stale). The flip argument is kept for call-site clarity / future use.
-    (void)flip;
-    float pi = dot(faces[bi].c, axis), pj = dot(faces[bj].c, axis);
-    const FC& farCap = (pi >= pj) ? faces[bi] : faces[bj];
-    const FC& nearCap = (pi >= pj) ? faces[bj] : faces[bi];
+    // Anchor on the far cap (the surface the solid grew TOWARD). The pair alone cannot say which
+    // cap that is: each cap lies outermost along its OWN outward normal, and an undrafted pair is
+    // congruent, so the old "farther along cap bi's normal" test always chose bi (owner-map order),
+    // often the sketch cap, which put the arrow on the side the draft never touches. Measure the
+    // caps against the profile sketch's plane instead: the cap lying ON it is the near one. Only
+    // when neither does (start offset, mid-plane) does flip pick the side the solid grows toward.
+    bool farIsI = true;
+    Vec3 po, pn;
+    if (extrudeSketchPlane(st, fid, po, pn)) {
+        const float si = dot(faces[bi].c - po, pn), sj = dot(faces[bj].c - po, pn);
+        const float onPlane = 1e-3f * std::max(1.0f, dtarget) + 1e-3f;
+        const bool iOn = std::fabs(si) <= onPlane, jOn = std::fabs(sj) <= onPlane;
+        if (iOn != jOn) farIsI = jOn;
+        else farIsI = (flip ? -si : si) >= (flip ? -sj : sj);
+    }
+    const FC& farCap = farIsI ? faces[bi] : faces[bj];
+    const FC& nearCap = farIsI ? faces[bj] : faces[bi];
     // Orient +axis to point OUT of the body (from the near/sketch cap toward the far/extruded
     // cap) so the arrow's primary tip reads as "grow the extrusion" on the side the solid is.
     Vec3 growDir = farCap.c - nearCap.c;
@@ -2676,7 +2739,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 st.propertyManager->dragSetDim(s_dim.param, s_dim.curValue);
                 if (s_dim.autoFlip)
-                    st.propertyManager->dragSetCheck("flip", s_dim.curFlip);
+                    st.propertyManager->dragSetCheck(s_dim.flipKey, s_dim.curFlip);
                 s_dim.active = false;
                 s_dim.haveReadout = false;
             }
@@ -4108,6 +4171,20 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                                 if (flip) { s_dim.dsx = -s_dim.dsx; s_dim.dsy = -s_dim.dsy; }
                             }
                         }
+                        // Draft angle + Draft outward: signed angle, positive = inward (the
+                        // engine's default taper), dragging through 0 toggles outward.
+                        if (c.angle && c.param == "draft" && st.propertyManager) {
+                            bool outward = false;
+                            if (st.propertyManager->dragGetCheck("draft_outward", outward)) {
+                                s_dim.autoFlip = true;
+                                s_dim.flipAtPress = outward;
+                                s_dim.curFlip = outward;
+                                s_dim.lastFlipApplied = outward;
+                                s_dim.flipKey = "draft_outward";
+                                s_dim.flipFloor = 0.0;
+                                s_dim.flipMax = c.rangeMax > c.rangeMin ? c.rangeMax : 0.0;
+                            }
+                        }
                         break;   // one handle per press
                     }
                 }
@@ -4152,14 +4229,19 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     // is valid floor at 0; signed offsets carry rangeMin = -1e9 and go negative).
                     // Flag clamped so the readout shows the limit.
                     s_dim.clamped = false;
-                    if (s_dim.autoFlip && !s_dim.angle) {
-                        // Signed depth relative to the sketch plane: positive = flipAtPress side.
-                        // Crossing zero toggles Reverse direction; depth stays |signed| (>= 0.1).
+                    if (s_dim.autoFlip) {
+                        // Signed value: depth relative to the sketch plane (negative = the far
+                        // side), draft angle relative to inward (negative = outward). Crossing
+                        // zero toggles the paired Check; the param stays |signed|.
                         double signed0 = s_dim.flipAtPress ? -s_dim.oldValue : s_dim.oldValue;
-                        double signedVal = signed0 + (double)px * (double)s_dim.worldPerPx;
+                        double perPx = s_dim.angle ? s_dim.degPerPx : s_dim.worldPerPx;
+                        double signedVal = signed0 + (double)px * perPx;
                         bool flip = signedVal < 0.0;
                         newVal = std::fabs(signedVal);
-                        if (newVal < 0.1) { newVal = 0.1; s_dim.clamped = true; }
+                        if (newVal < s_dim.flipFloor) { newVal = s_dim.flipFloor; s_dim.clamped = true; }
+                        if (s_dim.flipMax > 0.0 && newVal > s_dim.flipMax) {
+                            newVal = s_dim.flipMax; s_dim.clamped = true;
+                        }
                         s_dim.curFlip = flip;
                     } else if (s_dim.rangeMax > s_dim.rangeMin) {
                         if (newVal < s_dim.rangeMin) { newVal = s_dim.rangeMin; s_dim.clamped = true; }
@@ -4190,7 +4272,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     if (flipChanged || (moved && rateOk)) {
                         bool ok = st.propertyManager->dragSetDim(s_dim.param, newVal);
                         if (ok && s_dim.autoFlip)
-                            st.propertyManager->dragSetCheck("flip", s_dim.curFlip);
+                            st.propertyManager->dragSetCheck(s_dim.flipKey, s_dim.curFlip);
                         if (ok) {
                             s_dim.lastApplied = newVal;
                             s_dim.lastFlipApplied = s_dim.curFlip;
@@ -4204,7 +4286,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (s_dim.active && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
                     st.propertyManager->dragSetDim(s_dim.param, s_dim.curValue);
                     if (s_dim.autoFlip)
-                        st.propertyManager->dragSetCheck("flip", s_dim.curFlip);
+                        st.propertyManager->dragSetCheck(s_dim.flipKey, s_dim.curFlip);
                     s_dim.active = false;
                     s_dim.haveReadout = false;
                 }
@@ -4779,7 +4861,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     if (st.propertyManager && st.docMirror.docId() == s_dim.docId) {
                         st.propertyManager->dragSetDim(s_dim.param, s_dim.oldValue);
                         if (s_dim.autoFlip)
-                            st.propertyManager->dragSetCheck("flip", s_dim.flipAtPress);
+                            st.propertyManager->dragSetCheck(s_dim.flipKey, s_dim.flipAtPress);
                     }
                     s_dim.reset();
                 } else if (s_sectionDragIdx >= 0) {
@@ -5898,9 +5980,14 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     // panel pinned top-right (left of the Copilot column); see below.
                     if (isDragged && s_dim.haveReadout) {
                         std::string label = c.label.empty() ? c.param : c.label;
-                        std::string oldS = c.angle ? (std::to_string((int)std::lround(s_dim.oldValue)) + "°")
+                        // A signed angle (draft + outward) reads with its sign so the drag
+                        // through 0 is visible: -5° is a 5° outward draft.
+                        const bool signedAngle = c.angle && s_dim.autoFlip;
+                        double oldA = signedAngle && s_dim.flipAtPress ? -s_dim.oldValue : s_dim.oldValue;
+                        double newA = signedAngle && s_dim.curFlip ? -s_dim.curValue : s_dim.curValue;
+                        std::string oldS = c.angle ? (std::to_string((int)std::lround(oldA)) + "°")
                                                    : ui::pmFormatDim(s_dim.oldValue, st.ips());
-                        std::string newS = c.angle ? (std::to_string((int)std::lround(s_dim.curValue)) + "°")
+                        std::string newS = c.angle ? (std::to_string((int)std::lround(newA)) + "°")
                                                    : ui::pmFormatDim(s_dim.curValue, st.ips());
                         std::string txt = label + " " + oldS + " -> " + newS;
                         if (s_dim.clamped) txt += (c.angle ? "  (limit)" : "  (min)");

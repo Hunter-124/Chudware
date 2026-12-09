@@ -436,7 +436,13 @@ jobs:
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja --yes --no-progress }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) { choco install innosetup --yes --no-progress }
-          if (-not (Test-Path $iscc)) { throw "Inno Setup 6 is not available at $iscc" }
+          if (-not (Test-Path $iscc)) {
+            # Inno Setup 6.7 can install per user, leaving only Chocolatey's shim on a known path.
+            $iscc = @((Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source,
+                      (Join-Path $env:ProgramData 'chocolatey\bin\ISCC.exe')) |
+                    Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup 6 is not available' }
           "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $tools = Join-Path $env:RUNNER_TEMP 'wix'
           dotnet tool install wix --version $env:WIX_VERSION --tool-path $tools

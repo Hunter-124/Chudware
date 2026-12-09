@@ -1,93 +1,224 @@
 # Chudware
 
-Chudware is open-source parametric CAD for engineers. Its native C++ application uses
-[Open CASCADE Technology](https://www.opencascade.com/) for B-rep geometry and keeps
-parts in a human-editable feature history. Build with constrained sketches and features,
-then revisit the relations and dimensions that define the design.
+<p align="center">
+  <img src="website/public/gallery/rover/hero-rear.webp" alt="Render of the Aries Mk IV two-rider rover, modeled in Chudware" width="820">
+</p>
 
-Agent-assisted modeling brings a team of agents together across the workspace to work on
-engineering tasks and create editable histories, using geometric relations and critical
-dimensions rather than treating the result as a disposable mesh. You can also work directly
-in the desktop interface or connect an external agent through MCP.
+<p align="center">
+  <a href="https://chudware.com">Website</a> ·
+  <a href="https://chudware.com/gallery">Gallery</a> ·
+  <a href="https://github.com/Hunter-124/Chudware/releases/latest">Download</a> ·
+  <a href="docs/README.md">Docs</a>
+</p>
 
-![Chudware modeling workspace](docs/media/modeling.png)
-Website: <https://chudware.com> · [Development history](https://github.com/Hunter-124/Chudware/commits/master/)
+Chudware is the CAD program I build and use for my own engineering work. It's a native
+C++ parametric modeler on the [Open CASCADE](https://www.opencascade.com/) B-rep kernel:
+constrained sketches, a real feature history, assemblies, drawings, and simulation, all in
+one document. I can come back months later, change a dimension or a relation, and the
+model rebuilds the way I meant it to.
 
-![Sequence of captured modeling steps in Chudware](docs/media/modeling.gif)
+It also has an AI copilot built in, plus an MCP server so outside agents (Claude Code,
+Codex, opencode, and so on) can drive it. The point isn't to have an agent spit out a dead
+mesh. Agents work through the same sketches, relations, and features I do, so whatever they
+build is something I can open up and keep editing by hand.
 
-*The animation is a sequence of real captured modeling steps, not a continuous recording.*
+It's open source under MIT. It's still pre-1.0, but I've already taken real projects from
+first sketch to finished hardware with it.
 
-![Captured static FEA visualization in Chudware](docs/media/simulation.png)
+## Things I've built with it
 
-## What is here
+These are real projects, not demo parts. Every render, animation, drawing, and stress plot
+below came out of the project's native Chudware documents. The photos are of the actual
+builds. The [gallery](https://chudware.com/gallery) has the full set, including the
+animations.
 
-Chudware brings several engineering workflows into one project:
+### Aries Mk IV rover
 
-- Parametric parts, assemblies and drawings, with a native `.step+` document and
-  build-dependent import/export options.
-- Manufacturing tools including CAM, and an electronics project hub using KiCad 10 for
-  schematic/PCB editing, checks and fabrication output; agents edit through ECAD operations.
-- Simulation and design tools, including structural FEA, fluid flow, piping networks and
-  industrial sizing. The generated [simulation](docs/manual/guide-simulation.md),
+A two-rider, pedal-powered rover for a NASA HERC senior design project, carried all the way
+to the final report in Chudware: welded frame, fold-and-stow hinge, steering, hydraulic
+brakes, and a two-rider drivetrain. I did the exploded drawings, motion studies, and stress
+checks on the load path in Chudware too. The front half folds 158° over the rear to fit the
+5 ft transport cube. A topology study reshaped the suspension bulkheads and cut weld-toe
+stress by 17%.
+
+<table>
+  <tr>
+    <td width="33%"><img src="website/public/gallery/rover/exploded.webp" alt="Exploded view of the rover assembly"></td>
+    <td width="33%"><img src="website/public/gallery/rover/fold.webp" alt="Rover front half folded over the rear inside the transport cube"></td>
+    <td width="33%"><img src="website/public/gallery/rover/fea-rearbox.webp" alt="Von Mises stress contour on the welded rear suspension box"></td>
+  </tr>
+  <tr>
+    <td>Exploded assembly</td>
+    <td>Fold and stow, checked against the 5 ft cube</td>
+    <td>Rear suspension box FEA, fillet welds modeled, 3 g corner load</td>
+  </tr>
+  <tr>
+    <td><img src="website/public/gallery/rover/topology.webp" alt="Topology optimization of a suspension bulkhead plate"></td>
+    <td><img src="website/public/gallery/rover/front-corner.webp" alt="Exploded drawing of the front corner with balloons and a parts list"></td>
+    <td><img src="website/public/gallery/rover/arrangement.webp" alt="General arrangement drawing of the rover"></td>
+  </tr>
+  <tr>
+    <td>Bulkhead topology study</td>
+    <td>Front corner drawing, ballooned with a parts list</td>
+    <td>General arrangement</td>
+  </tr>
+</table>
+
+### TrueShot
+
+A vision-assisted clay shooting rig that went from first measurement to a live range day in
+23 days. A camera under the barrel finds the clay, a tracker predicts where it'll be when
+the shot gets there, and a servo pulls the trigger when the two line up, and only while the
+shooter is holding the arming button. I scanned the gun with my phone, registered the scan
+into the model as the reference, and designed the front module, trigger set, and wiring
+harness around it. Then I printed it, wired it, and took it to the range. The first two
+machine-fired shots both broke their clays.
+
+<table>
+  <tr>
+    <td width="33%"><img src="website/public/gallery/trueshot/trigger-exploded.webp" alt="Labeled exploded render of the trigger set"></td>
+    <td width="33%"><img src="website/public/gallery/trueshot/module-open.webp" alt="Front module opened to show the Raspberry Pi and battery pack"></td>
+    <td width="33%"><img src="website/public/gallery/trueshot/harness-routing.webp" alt="Routed wiring harness projected to plan and side views"></td>
+  </tr>
+  <tr>
+    <td>Trigger set, exploded</td>
+    <td>Inside the front module</td>
+    <td>Harness routed in 3D, projected to a drawing</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="website/public/gallery/trueshot/build.webp" alt="Photo of the finished shotgun build with the trigger set and front module"></td>
+    <td><img src="website/public/gallery/trueshot/scan-vs-body.webp" alt="Phone scan silhouettes compared with the modeled gun body"></td>
+  </tr>
+  <tr>
+    <td colspan="2">The finished build</td>
+    <td>Phone scan against the model</td>
+  </tr>
+</table>
+
+*Range-tested on clay targets only, under range rules, with a person holding the arming
+button for every shot.*
+
+### RoboArm6
+
+A six-axis desktop arm with a gear-driven parallel gripper. The whole thing was modeled in
+Chudware: 17 unique printed parts, the servo layout, a motion study with all 36 bodies
+checked pair by pair for interference, and FDM manufacturability reviews to catch thin
+floors and unsupported roofs before printing. Then I printed it, wired it, and got it
+running.
+
+<table>
+  <tr>
+    <td width="25%"><img src="website/public/gallery/robo/final-iso.webp" alt="Render of the finished six-axis arm assembly"></td>
+    <td width="25%"><img src="website/public/gallery/robo/build.webp" alt="Photo of the finished robot arm on a desk"></td>
+    <td width="25%"><img src="website/public/gallery/robo/dfm-thin-floor.webp" alt="Forearm section views with thin floors highlighted in red"></td>
+    <td width="25%"><img src="website/public/gallery/robo/gripper-review.webp" alt="Section views through the gripper assembly"></td>
+  </tr>
+  <tr>
+    <td>Final assembly</td>
+    <td>The real one</td>
+    <td>Thin-wall DFM check</td>
+    <td>Gripper section review</td>
+  </tr>
+</table>
+
+## What's in it
+
+Here's what I actually use day to day:
+
+- **Parametric modeling.** Sketches with geometric relations and driving dimensions, a
+  feature history, multi-body parts, sheet metal, weldments, and surfaces. Files save to a
+  native `.step+` document, and STEP, IGES, STL, DWG/DXF and more import and export
+  depending on the build.
+- **Assemblies and drawings.** Mates, motion studies, interference checks, exploded views,
+  BOMs, and drawing sheets with balloons and dimensions.
+- **Simulation.** Structural FEA, topology optimization, fluid flow, piping networks, and
+  industrial sizing. See the [simulation](docs/manual/guide-simulation.md),
   [piping](docs/manual/guide-piping.md) and [industrial](docs/manual/guide-industrial.md)
-  guides describe individual workflows and their limits.
+  guides for what each one covers and where it stops.
+- **Manufacturing.** CAM toolpaths and FDM/DFM reviews.
+- **Electronics.** A KiCad 10 project hub. You edit schematics and boards in KiCad, and
+  agents edit through Chudware's ECAD operations.
+- **Agents.** The built-in Copilot runs on the [Oh My Pi](https://github.com/can1357/oh-my-pi)
+  runtime with your own model provider. The MCP server hooks up any compatible agent.
+  Several agents can work on the same document at once.
 
-Availability depends on the build, platform, format, solver and installed external tools;
-the browser image does not provide full desktop parity. An available command or an example
-is not proof that a result is suitable for a particular engineering decision. Check its
-assumptions, convergence and applicable evidence. The
+<p align="center">
+  <img src="docs/media/modeling.png" alt="The Chudware modeling workspace" width="720">
+</p>
+
+What you get depends on the build, the platform, and which external tools you have
+installed. The browser version doesn't do everything the desktop app does. One more thing,
+since this is engineering software: a command existing, or an example working, doesn't mean
+a result is good enough for your design decision. Check the assumptions, mesh convergence,
+and boundary conditions the way you would with any other tool. The
 [format reference](docs/reference/README.md#how-this-fits-into-chudwares-interop-work)
-distinguishes implemented capabilities from reference and planned work.
+separates what's implemented from what's planned.
 
-## Project status
+## How it works
 
-Chudware is under active development and has not reached 1.0. File formats and APIs can
-change. Existing GitHub releases are prereleases; there is no current public stable desktop
-installer or stable `/releases/latest` installation path. Build from source or use the
-experimental self-hosted browser deployment below.
+At a high level, the desktop app is a thin GUI over a shared engine daemon. Whether a change
+comes from me in the GUI, from the built-in Copilot, or from an external agent over MCP, it
+goes through the same path: edit the feature history, rebuild it in the kernel, show the
+result.
 
-The optional owner-operated paid hosting offering supports the open-source project and
-covers operation and convenience; it does not unlock software features. There is no public
-checkout or promise of current availability. [Contact the project](https://chudware.com/contact)
-for hosting inquiries.
+```mermaid
+stateDiagram-v2
+    direction TB
 
-## Start in your browser
+    [*] --> Connecting : launch the app
+    Connecting --> Ready : hostd found or spawned
+    Connecting --> Ready : fallback, in-process engine
 
-The experimental Compose deployment is for **one trusted operator** on a Linux x86-64 host.
-Anyone who can reach the gateway controls that operator's workspace; it is not a multi-user
-service. Online Copilot is unavailable in this deployment.
+    state Ready {
+        [*] --> Idle
+        state "Agent turn" as AgentTurn
 
-The default image uses the moving `edge` development channel. If the image has been
-published and made accessible, start it with:
+        Idle --> Editing : edit in the GUI
+        Idle --> AgentTurn : Copilot prompt or MCP call
+        AgentTurn --> Editing : agent calls CAD tools
+        AgentTurn --> Idle : done
 
-```bash
-git clone --depth 1 https://github.com/Hunter-124/Chudware.git
-cd Chudware
-docker compose -f web/compose.yaml up --pull always --no-build -d --wait
+        Editing --> Rebuilding : commit the edit
+        Rebuilding --> Idle : model updates
+        Rebuilding --> Editing : rebuild error
+
+        Idle --> Analyzing : run a study
+        Analyzing --> Idle : results saved
+    }
+
+    Ready --> Saving : save
+    Saving --> Ready
+    Ready --> Lingering : last window closes
+    Lingering --> Connecting : app reopens
+    Lingering --> [*] : no clients or work left, daemon exits
 ```
 
-Open <http://127.0.0.1:8300/app/>. You need Git, Docker Engine with Compose v2 2.24.4 or
-newer, and nested unprivileged user namespaces. Ubuntu 24.04+ may require the
-[AppArmor host setup](web/README.md#ubuntu-2404-apparmor-setup) before starting Compose.
-A current browser with WebAssembly, WebGL2 and cross-origin-isolated shared memory is
-required. The shallow clone can be replaced with a full clone by omitting `--depth 1`.
+- **GUI** (`host/`): one ImGui/OpenGL codebase, built natively for Linux, Windows and macOS
+  and to WebAssembly for the browser.
+- **Engine** (`core/`): `libchudware`, the C++ kernel on OCCT, hosted by the
+  `chudware-hostd` daemon and reached over local IPC.
+- **Services** (`services/`): the Python worker for MCP, the agent host, simulation jobs,
+  ECAD helpers and the installer.
 
-See the [web deployment guide](web/README.md) for source builds, image pinning, the trust
-boundary, persistence, backups, authenticated HTTPS and feature limitations. A source build
-is an alternative when the image is unavailable.
+[ARCHITECTURE.md](ARCHITECTURE.md) has the full picture, and the frozen interface seams are
+in [contracts/](contracts/README.md).
 
-## Building from source
+## Getting it
 
-The desktop build needs a C++20 toolchain, CMake 3.24+, Ninja, OCCT 7.9.x, Python 3.13
-(3.12 also works) and Git. Linux also needs the X11/Wayland/OpenGL and libcurl development
-libraries; other native dependencies are fetched at pinned versions. Internet access is
-needed for the source dependencies and Python packages. The optional online-agent SDK is
-installed by the development Python provisioning step; its executable is obtained separately.
-Install KiCad 10 separately for electronics editing, checks and exports; it is a
-recommended companion application and is not bundled with Chudware.
+### Installers
 
-For a Fedora Linux source checkout, the following configures the OCCT engine tree consumed
-by the GUI and builds the app without the optional embedded CEF browser backend:
+Windows and Linux installers are on the
+[latest release](https://github.com/Hunter-124/Chudware/releases/latest). There's no macOS
+release yet, so on a Mac, build from source.
+
+### Building from source
+
+You'll need a C++20 toolchain, CMake 3.24+, Ninja, OCCT 7.9.x, Python 3.13 (3.12 works),
+and Git. On Linux you'll also need the X11/Wayland/OpenGL and libcurl dev packages.
+Everything else is fetched at pinned versions, so the first build needs internet. If you
+want electronics, install KiCad 10 separately. It isn't bundled.
+
+On Fedora:
 
 ```bash
 git clone https://github.com/Hunter-124/Chudware.git
@@ -101,22 +232,30 @@ cmake -S host -B host/build-linux -G Ninja \
 ./build.sh all
 ```
 
-Set `CMAKE_BUILD_PARALLEL_LEVEL=1` before `./build.sh all` to keep native builds
-single-job on memory-constrained machines.
+Then run it:
 
-The provisioning script creates `.venv-mcp`, installs `requirements.txt` including the
-hash-pinned official OMP SDK source, and audits runtime dependencies. To enable CEF, obtain
-its SDK with `scripts/fetch_cef_posix.sh` and configure the host accordingly. Linux and
-macOS use system OCCT; on Windows CMake provisions its pinned OCCT SDK. See the
-[Windows build guide](docs/reference/BUILD_WINDOWS.md),
-[CMake presets](CMakePresets.json) and [`build.sh`](build.sh) for other targets and build
-modes. macOS uses `host/build-macos-<arch>/`.
+```bash
+CHUDWARE_PYTHON="$PWD/.venv-mcp/bin/python" CHUDWARE_REPO="$PWD" ./host/build-linux/bin/chudware
+```
 
-### Optional online agent setup
+A few notes:
 
-Native online Copilot uses the official [Oh My Pi](https://github.com/can1357/oh-my-pi)
-(OMP) runtime as a separate process. For Linux x86-64, download and verify the pinned
-executable and export the path reported by the verifier:
+- If you're short on memory, set `CMAKE_BUILD_PARALLEL_LEVEL=1` before `./build.sh all`.
+- `provision_venv.sh` creates `.venv-mcp`, installs the pinned `requirements.txt`, and
+  audits the runtime dependencies.
+- The embedded browser (CEF) is optional. Fetch its SDK with `scripts/fetch_cef_posix.sh`
+  if you want it.
+- Linux and macOS use the system OCCT. On Windows, CMake pulls a pinned OCCT SDK. See the
+  [Windows build guide](docs/reference/BUILD_WINDOWS.md), the
+  [CMake presets](CMakePresets.json) and [`build.sh`](build.sh) for other targets.
+- The GUI starts the shared `chudware-hostd` engine on its own. The
+  [daemon reference](docs/reference/HOSTD.md) explains its lifecycle.
+
+### Setting up the Copilot
+
+The built-in Copilot runs the official [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP)
+runtime as a separate process, with your own provider and model. I don't sell tokens. On
+Linux x86-64, fetch and verify the pinned binary, then point Chudware at it:
 
 ```bash
 OMP_RESULT=$(.venv-mcp/bin/python scripts/pin_omp.py ensure --target linux-x86_64 \
@@ -126,32 +265,15 @@ CHUDWARE_OMP_BIN=$(printf '%s\n' "$OMP_RESULT" | .venv-mcp/bin/python -c \
 export CHUDWARE_OMP_BIN
 ```
 
-Configure your own provider credentials and model; Chudware does not sell model tokens.
-The SDK, runtime and a usable provider/model are all required for online Copilot. The
-cache directory is not itself an automatic executable discovery path. Set the variable
-before starting the app; an already-running shared daemon may retain its earlier environment.
-The [OMP integration guide](docs/dev/omp-integration.md) covers other platforms, runtime
-discovery and session lifecycle. This native setup does not enable browser online Copilot.
+Set it before you start the app. A daemon that's already running keeps its old environment.
+The [OMP integration guide](docs/dev/omp-integration.md) covers other platforms and the
+session lifecycle.
 
-## Running
+### Hooking up an external agent (MCP)
 
-From the Linux checkout, with the service environment provisioned:
-
-```bash
-CHUDWARE_PYTHON="$PWD/.venv-mcp/bin/python" CHUDWARE_REPO="$PWD" ./host/build-linux/bin/chudware
-```
-
-The GUI normally starts and connects to the shared `chudware-hostd` engine over local IPC.
-See the [daemon reference](docs/reference/HOSTD.md) for its lifecycle.
-
-## MCP server
-
-The local MCP server lets compatible external agents use Chudware's available tools. In the
-desktop app, **Settings > AI > Connect** registers it with Claude Code, Codex, Antigravity
-or opencode in one click, by adding a `chudware` entry to that client's user configuration.
-
-From a source checkout, the same registration (plus project-scoped client files) is
-available on the command line using the provisioned environment:
+In the app, **Settings > AI > Connect** registers Chudware with Claude Code, Codex,
+Antigravity or opencode in one click. From a source checkout you can do the same from the
+command line. Run the dry run first, because it edits client config files:
 
 ```bash
 .venv-mcp/bin/python services/installer/setup_mcp_clients.py --python "$PWD/.venv-mcp/bin/python" --dry-run
@@ -159,62 +281,84 @@ available on the command line using the provisioned environment:
 .venv-mcp/bin/python services/installer/setup_mcp_clients.py --detect
 ```
 
-Registration can change project and user client configuration; inspect the dry run first.
-Tool and backend availability still depend on the active build and configuration.
+### Running it in a browser (experimental)
 
-## Documentation and quality
+There's a Docker Compose deployment that serves the WebAssembly build. It's meant for
+**one trusted person** on a Linux x86-64 host. Anyone who can reach it controls that
+workspace, and the online Copilot doesn't work there.
 
-- [Documentation index](docs/README.md) — references, design records and generated guides.
-- [Architecture](ARCHITECTURE.md) and [interface contracts](contracts/README.md) — system
-  boundaries and maintained component contracts.
-- [Running tests](CONTRIBUTING.md#running-tests) and the [CI workflow map](docs/reference/CI.md)
-  — how changes are built and checked, including environment-dependent skips.
-- [UX quality map](docs/dev/ux-quality.md) — audit ownership, acceptance criteria and
-  exercised evidence for feature inputs, command availability and document state.
-- [FEA verification report](docs/vv/FEA_VV_REPORT.md) — measured results and failures for
-  the specified historical build, not blanket evidence for every version or solver. The
-  [simulation credibility program](docs/simulation/ACCREDITATION_PROGRAM.md) is a proposed,
-  incomplete program, not an external accreditation.
+```bash
+git clone --depth 1 https://github.com/Hunter-124/Chudware.git
+cd Chudware
+docker compose -f web/compose.yaml up --pull always --no-build -d --wait
+```
+
+Then open <http://127.0.0.1:8300/app/>. You'll need Docker Engine with Compose v2.24.4+,
+nested unprivileged user namespaces, and a browser with WebAssembly, WebGL2 and
+cross-origin isolation. On Ubuntu 24.04+ you may need the
+[AppArmor setup](web/README.md#ubuntu-2404-apparmor-setup) first. The
+[web deployment guide](web/README.md) covers source builds, pinning, persistence, backups
+and HTTPS.
+
+## Status
+
+Chudware is under active development and hasn't hit 1.0, so file formats and APIs can still
+change. I use it for real work anyway, and I fix things as I run into them. If something
+breaks for you, open an issue.
+
+I also offer optional paid hosting. It helps fund the project, but it doesn't unlock any
+features. Everything in this repo is the whole product.
+[Get in touch](https://chudware.com/contact) if you're interested.
+
+## Docs
+
+- [Documentation index](docs/README.md): references, design records and generated guides.
+- [Architecture](ARCHITECTURE.md) and [interface contracts](contracts/README.md).
+- [Running tests](CONTRIBUTING.md#running-tests) and the [CI workflow map](docs/reference/CI.md).
+- [UX quality map](docs/dev/ux-quality.md).
+- [FEA verification report](docs/vv/FEA_VV_REPORT.md): measured results, failures included,
+  for the build it names. It isn't blanket evidence for every version. The
+  [simulation credibility program](docs/simulation/ACCREDITATION_PROGRAM.md) is a plan in
+  progress, not an external accreditation.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| [core/](core) | Native engine and `chudware-hostd` daemon |
+| [core/](core) | Native engine and the `chudware-hostd` daemon |
 | [host/](host) | Native and WASM GUI and renderer |
 | [services/](services) | IPC, worker, MCP, agent host, installer and domain services |
 | [contracts/](contracts/README.md) | Interface contracts |
 | [corpora/](corpora/README.md), [fixtures/](fixtures), [samples/](samples) | Test fixtures and sample parts |
-| [docs/](docs/README.md) | Design documents, references and developer notes |
-| [packaging/](packaging) | Native installers and release packaging |
+| [docs/](docs/README.md) | Design docs, references and developer notes |
+| [packaging/](packaging) | Installers and release packaging |
 | [scripts/](scripts), [tools/](tools) | Build, audit and developer tools |
-| [web/](web/README.md) | Experimental self-hosted browser application |
-| [website/](website) | Promotional site source |
+| [web/](web/README.md) | Experimental self-hosted browser app |
+| [website/](website) | chudware.com source |
 | [assets/](assets), [vendor/](vendor), [extern/](extern) | Assets and vendored dependencies |
 | [benchmarks/](benchmarks) | Performance and validity benchmarks |
 
-Some persisted identifiers retain the earlier `aicad` prefix for data compatibility,
-including `.aicadvault`, `.aicm`, `refs/aicad/*` and `aicad.<x>/<n>` schema IDs.
+Some saved identifiers still use the old `aicad` prefix so existing data keeps loading:
+`.aicadvault`, `.aicm`, `refs/aicad/*` and `aicad.<x>/<n>` schema IDs.
 
 ## Contributing
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately using
+[Code of Conduct](CODE_OF_CONDUCT.md). Please report security issues privately through
 [SECURITY.md](SECURITY.md).
 
 ## License
 
-Chudware's first-party code is released under the [MIT License](LICENSE), subject to
-third-party terms and documented exceptions. The model classes in
-[`services/vision/cad_recode.py`](services/vision/cad_recode.py), derived from
-[filaPro/cad-recode](https://github.com/filaPro/cad-recode), and the optional CAD-Recode
-weights are under CC-BY-NC-4.0 and restricted to non-commercial use.
+My code is [MIT](LICENSE), subject to third-party terms and the documented exceptions:
 
-Optional SuiteSparse CHOLMOD is enabled by default when found and can link
-GPL-2.0-or-later code in-process. Distributing a combined binary carries GPL obligations,
-including license and corresponding-source requirements; configure with
-`-DCHUDWARE_WITH_CHOLMOD=OFF` to build without it. See the
-[third-party notices](THIRD_PARTY_NOTICES.md), authoritative
-[dependency license ledger](contracts/licenses.md) and
-[open compliance register](contracts/license_debt.md) for the applicable build-specific
-terms, distribution obligations and unresolved items.
+- The model classes in [`services/vision/cad_recode.py`](services/vision/cad_recode.py),
+  derived from [filaPro/cad-recode](https://github.com/filaPro/cad-recode), and the optional
+  CAD-Recode weights are CC-BY-NC-4.0, so they're non-commercial only.
+- Optional SuiteSparse CHOLMOD is enabled by default when it's found, and it can link
+  GPL-2.0-or-later code in-process. If you distribute a binary built with it, the GPL
+  obligations apply, including license and corresponding-source requirements. Configure with
+  `-DCHUDWARE_WITH_CHOLMOD=OFF` to leave it out.
+
+See the [third-party notices](THIRD_PARTY_NOTICES.md), the
+[dependency license ledger](contracts/licenses.md) and the
+[open compliance register](contracts/license_debt.md) for the details.

@@ -15,8 +15,9 @@
  * Per face: Parasolid node id, surface (type and defining parameters, millimetres), sameSense
  * (true when the outward normal is the surface normal), area (mm^2), a point inside the face and
  * its outward normal, the neighbouring faces (by node id, through shared edges) and the raw
- * FACE_ID_2001 / DOWNSTREAM_FACE_ID integers. Per edge: node id, its two faces, curve type and
- * a point on it (mm). Coordinates are SolidWorks model space in millimetres.
+ * FACE_ID_2001 / DOWNSTREAM_FACE_ID integers. Per edge: node id, its two faces, curve type, a
+ * point on it (mm: its chord midpoint, or a closed edge's point on its x axis) and, for a circle
+ * or ellipse, its centre and normal. Coordinates are SolidWorks model space in millimetres.
  */
 const Procedural = require('./src/brep/procedural');
 const nativeModel = require('./src/brep/native');
@@ -126,7 +127,17 @@ function provenance(parsed, opts) {
     let p = null;
     if (e && e.v && e.v[0] != null) { const v0 = M.vertices.get(e.v[0]), v1 = e.v[1] != null ? M.vertices.get(e.v[1]) : null;
       if (v0 && v1) p = v0.p.map((x, k) => (x + v1.p[k]) / 2 * MM); else if (v0) p = v0.p.map(x => x * MM); }
-    edges.push({ id, faces: fs, curve: e && e.curve ? e.curve.type : null, midpoint_chord_mm: p });
+    const c = e && e.curve;
+    // A closed circle or ellipse has no vertex: the point at its x axis stands in, as SolidWorks
+    // reports a closed edge's start (and end) point.
+    if (!p && c && (c.type === 'circle' || c.type === 'ellipse'))
+      p = c.c.map((x, k) => (x + (c.type === 'circle' ? c.r : c.r1) * c.x[k]) * MM);
+    const out = { id, faces: fs, curve: c ? c.type : null, midpoint_chord_mm: p && p.map(x => +x.toFixed(9)) };
+    if (c && (c.type === 'circle' || c.type === 'ellipse')) {
+      out.centre_mm = c.c.map(x => +(x * MM).toFixed(9));
+      out.normal = c.n.map(x => +x.toFixed(12));
+    }
+    edges.push(out);
   }
   return { faces, edges, tessellated: !!T };
 }

@@ -1,11 +1,15 @@
 """Compare the native SolidWorks feature-tree reader against COM oracle dumps.
 
-    python -m tools.sw_oracle.compare --oracle-dir DIR [--filter TEXT] [--show N] [--field F]
+    python -m tools.sw_oracle.compare --oracle-dir DIR [--prov-dir DIR] [--filter TEXT] [--show N]
+                                       [--field F]
 
 For every oracle part (see ``com_dump``), runs ``sw_native.extract_part_native`` and scores each
 field of the intermediate representation against what SolidWorks reported: the feature list
 (names and kinds, in order), each sketch's plane, entities and relations, and each feature's
 parameters. Prints per-field agreement and the first mismatches of each field.
+
+With ``--prov-dir``, each part's body provenance (``vendor/sldprt/chudware_driver.js
+--provenance``, run with ``node``) is cached there and given to the reader, as the importer does.
 """
 from __future__ import annotations
 
@@ -13,7 +17,9 @@ import argparse
 import collections
 import json
 import math
+import hashlib
 import os
+import subprocess
 from pathlib import Path
 
 from services.sw_import import sw_native
@@ -35,6 +41,51 @@ def _ent_key(e: dict):
 
 def _norm_rel(c: dict):
     return (c["type"], tuple(sorted(c.get("refs") or [])))
+
+
+_POINT_TOL_MM = 0.05
+
+
+def _same_points(a, b) -> bool:
+    """Point sets (edge/face picks) agree when every point has a partner within tolerance."""
+    if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b):
+        return False
+    left = list(b)
+    for p in a:
+        q = next((q for q in left if math.dist(p, q) <= _POINT_TOL_MM), None)
+        if q is None:
+            return False
+        left.remove(q)
+    return True
+
+
+def _same_axis_origin(o_origin, n_origin, axis) -> bool:
+    """Axis origins agree when they lie on the same axis line."""
+    if not n_origin or not axis:
+        return False
+    d = [x - y for x, y in zip(o_origin, n_origin)]
+    along = sum(x * y for x, y in zip(d, axis))
+    return math.sqrt(max(0.0, sum(x * x for x in d) - along * along)) <= _POINT_TOL_MM
+
+
+def _param_ok(key, ov, nf) -> bool:
+    nv = nf.params.get(key)
+    if key.endswith("_points"):
+        return _same_points(ov, nv)
+    if key == "axis_origin_model":
+        return _same_axis_origin(ov, nv, nf.params.get("axis_model"))
+    return _close(ov, nv, 1e-3)
+
+
+def provenance_for(src: str, cache: Path):
+    key = hashlib.sha1(src.encode()).hexdigest()[:12]
+    out = cache / f"{Path(src).stem}.{key}.json"
+    if not out.exists():
+        driver = Path(__file__).resolve().parents[2] / "vendor" / "sldprt" / "chudware_driver.js"
+        subprocess.run(["node", str(driver), src, str(out.with_suffix(".step")), "--provenance",
+                        str(out)], capture_output=True, timeout=600, check=False)
+        out.with_suffix(".step").unlink(missing_ok=True)
+    return str(out) if out.exists() else None
 
 
 def compare_part(oracle: dict, native) -> dict[str, list]:
@@ -72,7 +123,7 @@ def compare_part(oracle: dict, native) -> dict[str, list]:
             for k, v in (of.get("params") or {}).items():
                 if k in ("warnings", "seg_errors"):
                     continue
-                out[f"{of['kind']}.{k}"].append((_close(v, nf.params.get(k), 1e-3),
+                out[f"{of['kind']}.{k}"].append((_param_ok(k, v, nf),
                                                  (name, v, nf.params.get(k))))
     return out
 
@@ -83,6 +134,7 @@ def main() -> int:
     ap.add_argument("--filter")
     ap.add_argument("--show", type=int, default=3)
     ap.add_argument("--field")
+    ap.add_argument("--prov-dir")
     a = ap.parse_args()
     odir = Path(a.oracle_dir)
     index = json.loads((odir / "index.json").read_text())
@@ -93,7 +145,11 @@ def main() -> int:
             continue
         oracle = json.loads((odir / e["json"]).read_text())
         try:
-            native = sw_native.extract_part_native(src)
+            prov = None
+            if a.prov_dir:
+                Path(a.prov_dir).mkdir(parents=True, exist_ok=True)
+                prov = provenance_for(src, Path(a.prov_dir))
+            native = sw_native.extract_part_native(src, prov)
         except Exception as exc:  # noqa: BLE001
             errors.append((src, repr(exc)))
             continue

@@ -425,6 +425,57 @@ def test_solidworks_native_exact_import_adopts_only_a_matching_recognition(
     assert M._CUR["doc_id"] == out["doc_id"]
 
 
+@pytest.mark.parametrize("rebuilt_volume, adopted", [(6000.0, True), (5000.0, False)])
+def test_solidworks_native_tree_is_adopted_only_with_the_exact_volume(
+        exchange, tmp_path, monkeypatch, rebuilt_volume, adopted):
+    """Without SolidWorks the part's own feature tree (read from the file) is rebuilt over the
+    exact import and becomes current only when it has the exact body's volume; otherwise
+    recognition runs and says why the tree was not used."""
+    tools, calls = exchange
+    source = tmp_path / "bracket.SLDPRT"
+    source.write_bytes(b"modern-solidworks-fixture")
+    from services.sw_import.sw_feature_import import SolidWorksUnavailable
+    from services.sw_import import sw_translate
+    from services.mcp import reveng_common
+
+    def unavailable(_path):
+        raise SolidWorksUnavailable("SolidWorks COM automation is unavailable")
+
+    seen_prov = []
+    monkeypatch.setattr(sw_translate, "resolve", unavailable)
+    monkeypatch.setattr(sw_translate, "resolve_native", lambda path, prov: seen_prov.append(prov)
+                        or {"name": "bracket", "blocking": [], "degraded": [],
+                            "ops": [{"op": "add_feature"}], "feature_count": 3})
+    exact = _native_exact_core(calls)
+
+    def core(method, params):
+        if method == "import_file":
+            r = exact(method, params)
+            r["solidworks_source"]["feature_provenance"] = "bracket.provenance.json"
+            return r
+        calls.append((method, dict(params)))
+        if method == "doc_new":
+            return {"doc_id": "doc-tree"}
+        if method == "eval_mass":
+            return {"volume_mm3": 6000.0 if params["doc_id"] == "doc-exact" else rebuilt_volume}
+        return exact(method, params)
+
+    monkeypatch.setattr(M.cb, "call", core)
+    monkeypatch.setattr(reveng_common, "_call_reverse_engineer",
+                        lambda *a, **k: {"ok": False, "error": "no features recognized"})
+    out = json.loads(tools["import_part"](str(source)))
+    assert out["ok"] is True, out
+    assert seen_prov == ["bracket.provenance.json"]
+    if adopted:
+        assert out["doc_id"] == "doc-tree" and out["feature_resolved"] is True
+        assert out["feature_source"] == "solidworks_tree" and out["ref_doc_id"] == "doc-exact"
+        assert "feature_recovery" not in out
+    else:
+        assert out["doc_id"] == "doc-exact" and out["feature_resolved"] is False
+        assert ("doc_close", {"doc_id": "doc-tree"}) in calls
+        assert "volume" in out["feature_recovery"]["solidworks_com"]
+
+
 def test_solidworks_com_failure_continues_to_native_import(exchange, tmp_path, monkeypatch):
     """A registered but broken SolidWorks must not block the file."""
     tools, calls = exchange

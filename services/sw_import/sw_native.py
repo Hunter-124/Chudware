@@ -127,10 +127,14 @@ def parameters(region: bytes) -> dict[str, float | int]:
         name = m.group(2).decode("utf-16le")
         if name in out:
             continue
-        if region[v + 4:v + 9] == b"\x00" * 5 and region[v + 9] != 0:
-            out[name] = struct.unpack_from("<i", region, v)[0]
+        d = struct.unpack_from("<d", region, v)[0]
+        i = struct.unpack_from("<i", region, v)[0]
+        # A count is a u32; read as an f64 it is a denormal-sized number (or zero).
+        if (region[v + 4:v + 9] == b"\x00" * 5 and region[v + 9] != 0) or \
+                (abs(d) < 1e-30 and 0 <= i < 1_000_000):
+            out[name] = i
         else:
-            out[name] = struct.unpack_from("<d", region, v)[0]
+            out[name] = d
     return out
 
 
@@ -544,6 +548,7 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
                                "part); import its exact body instead"))
         return part
     recs = locate_features(rf, kw)
+    geo = Geometry(prov, {k.id: k.name for k in kw}) if prov else None
     tags = handle_table(rf[r.start:r.end] for r in recs if _kind_of(r.kw)[1] == "sketch")
     for rec in recs:
         k = rec.kw
@@ -557,7 +562,7 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
                 k.name, sw_type, f"SolidWorks feature type {sw_type!r} is not read natively yet"))
             continue
         try:
-            f = _extract(kind, sw_type, rec, region, part, prov, tags)
+            f = _extract(kind, sw_type, rec, region, part, geo, tags)
         except Exception as exc:  # noqa: BLE001 — one unreadable record must not hide the rest
             part.unsupported.append(SWUnsupported(k.name, sw_type, f"native read error: {exc}"))
             continue
@@ -572,7 +577,8 @@ def _dims(params: dict) -> list[SWDim]:
             for n, v in params.items()]
 
 
-def _extract(kind, sw_type, rec, region, part, prov, tags=None) -> Optional[SWFeature]:
+def _extract(kind, sw_type, rec, region, part, prov: Optional["Geometry"],
+             tags=None) -> Optional[SWFeature]:
     name, fid = rec.name, rec.kw.id
     params = parameters(region)
     if kind == "plane":
@@ -586,18 +592,402 @@ def _extract(kind, sw_type, rec, region, part, prov, tags=None) -> Optional[SWFe
         for msg in problems:
             part.unsupported.append(SWUnsupported(name, sw_type, msg))
         return f
-    if kind in ("extrude", "cut"):
-        return _extrude(name, sw_type, kind, fid, params, part, prov)
-    part.unsupported.append(SWUnsupported(
-        name, sw_type, f"native {kind} reconstruction not implemented yet"))
-    return SWFeature(name, sw_type, kind, dims=_dims(params))
-
-
-def _extrude(name, sw_type, kind, fid, params, part, prov) -> SWFeature:
+    reader = _FEATURE_READERS.get(kind)
+    if reader is None:
+        part.unsupported.append(SWUnsupported(
+            name, sw_type, f"native {kind} reconstruction not implemented yet"))
+        return SWFeature(name, sw_type, kind, dims=_dims(params))
     f = SWFeature(name, sw_type, kind, dims=_dims(params))
-    d1 = params.get("D1")
-    if isinstance(d1, float) and d1 > 0:
-        f.params.update({"end": "blind", "depth": round(d1 * MM, 6), "reversed": False})
-    else:
-        f.params.update({"end": "through_all", "reversed": False})
+    sketch = next((x for x in reversed(part.features) if x.kind == "sketch"), None)
+    problem = reader(f, rec, params, prov, sketch)
+    if problem:
+        part.unsupported.append(SWUnsupported(name, sw_type, problem))
     return f
+
+
+def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
+    """Depth from D1; direction and mid-plane from where the extrusion's faces lie relative to
+    its sketch plane (its start and end caps, else its side faces)."""
+    d1 = params.get("D1")
+    depth = round(d1 * MM, 6) if isinstance(d1, float) and d1 > 0 else None
+    f.params.update({"end": "blind", "depth": depth} if depth else {"end": "through_all"})
+    f.params["reversed"] = False
+    problem = None
+    draft = params.get("D3")
+    if isinstance(draft, float) and 1e-9 < abs(draft) < math.pi / 2:
+        f.params["draft_deg"] = round(math.degrees(draft), 6)
+        problem = "extrude with draft is not reconstructed yet"
+    if geo is None or sketch is None or not sketch.plane:
+        return problem
+    rot, trans = sketch.plane["rot"], sketch.plane["trans_mm"]
+    # A boss grows along the sketch normal by default, a cut goes against it (into the part).
+    sense = -1.0 if f.kind == "cut" else 1.0
+    n = [sense * rot[2], sense * rot[5], sense * rot[8]]
+    origin = [-sum(trans[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
+    caps = geo.cap_offsets(rec.kw.id, origin, n)
+    tol = 1e-3
+    if depth and 0 in caps and 1 in caps and abs(abs(caps[0]) - depth / 2) < tol             and abs(abs(caps[1]) - depth / 2) < tol and caps[0] * caps[1] < 0:
+        f.params["end"] = "mid_plane"
+        return problem
+    if 1 in caps:
+        f.params["reversed"] = caps[1] < 0
+    else:
+        side = geo.side_offset(rec.kw.id, origin, n)
+        if side is not None:
+            f.params["reversed"] = side < 0
+    return problem
+
+
+def _revolve(f, rec, params, geo, sketch) -> Optional[str]:
+    f.params["mode"] = "cut" if rec.kw.type == "Cut-Revolve" else "boss"
+    ang = params.get("D1")
+    if not isinstance(ang, float) or ang <= 0:
+        return "could not read revolve angle"
+    f.params["angle_deg"] = round(math.degrees(ang), 6)
+    return None
+
+
+def _length(params, key="D1") -> Optional[float]:
+    v = params.get(key)
+    return round(v * MM, 6) if isinstance(v, float) and v > 0 else None
+
+
+def _fillet(f, rec, params, geo, sketch) -> Optional[str]:
+    r = _length(params)
+    if r is None:
+        return "could not read fillet radius"
+    f.params["radius"] = r
+    if geo is None:
+        return "fillet edges need the part's body provenance"
+    f.params["edge_points"] = geo.blended_edge_points(rec.kw.id)
+    if not f.params["edge_points"]:
+        return "fillet references no edges we could resolve (face/feature fillet not supported)"
+    return None
+
+
+def _chamfer(f, rec, params, geo, sketch) -> Optional[str]:
+    d = _length(params)
+    if d is None:
+        return "could not read chamfer distance"
+    ang = params.get("D2")
+    if isinstance(ang, float) and abs(ang - math.pi / 4) > 1e-6:
+        return "chamfer is not a simple equal-distance edge chamfer (angle/asymmetric unsupported)"
+    f.params["length"] = d
+    if geo is None:
+        return "chamfer edges need the part's body provenance"
+    f.params["edge_points"] = geo.blended_edge_points(rec.kw.id)
+    if not f.params["edge_points"]:
+        return "chamfer references no edges we could resolve"
+    return None
+
+
+def _shell(f, rec, params, geo, sketch) -> Optional[str]:
+    t = _length(params)
+    if t is None:
+        return "could not read shell thickness"
+    f.params["thickness"] = t
+    if geo is None:
+        return "shell faces need the part's body provenance"
+    f.params["face_points"] = geo.removed_face_points(rec.kw.id)
+    return None
+
+
+def _linear_pattern(f, rec, params, geo, sketch) -> Optional[str]:
+    n1, n2 = params.get("D1"), params.get("D2")
+    s1, s2 = _length(params, "D3"), _length(params, "D4")
+    if not isinstance(n1, int) or s1 is None:
+        return "could not read linear-pattern count/spacing"
+    f.params.update({"count1": n1, "spacing1": s1})
+    if geo is None:
+        return "linear-pattern direction needs the part's body provenance"
+    inst = geo.instances(rec.kw.id)
+    f.params["seed_names"] = geo.seed_names(rec.kw.id)
+    d1 = _unit(_sub(inst.get(1), inst.get(0)))
+    if d1 is None:
+        return "could not locate the linear-pattern instances"
+    f.params["dir1_model"] = [round(c, 9) for c in d1]
+    if isinstance(n2, int) and n2 > 1 and s2 is not None:
+        d2 = _unit(_sub(inst.get(n1), inst.get(0)))
+        if d2 is None:
+            return "could not locate the linear-pattern's second direction"
+        f.params.update({"count2": n2, "spacing2": s2, "dir2_model": [round(c, 9) for c in d2]})
+    if not f.params["seed_names"]:
+        return "linear-pattern seeds unreadable (body/face patterns not supported yet)"
+    return None
+
+
+def _circular_pattern(f, rec, params, geo, sketch) -> Optional[str]:
+    n, step = params.get("D1"), params.get("D2")
+    if not isinstance(n, int) or not isinstance(step, float):
+        return "could not read circular-pattern count/angle"
+    f.params["count"] = n
+    if geo is None:
+        return "circular-pattern axis needs the part's body provenance"
+    f.params["seed_names"] = geo.seed_names(rec.kw.id)
+    inst = geo.instances(rec.kw.id)
+    pts = [inst.get(k) for k in range(3)]
+    if any(p is None for p in pts):
+        return "could not locate the circular-pattern axis (fewer than three instances)"
+    axis = _unit(_cross(_sub(pts[1], pts[0]), _sub(pts[2], pts[1])))
+    centre = _circumcentre(*pts)
+    if axis is None or centre is None:
+        return "could not locate the circular-pattern axis"
+    # The instance-1 angle measured about the axis is the step; SolidWorks' D2 is the step, or the
+    # total sweep with equal spacing. The engine's angle is the step times the count.
+    a1 = _angle_about(_sub(pts[0], centre), _sub(pts[1], centre), axis)
+    f.params["angle_deg"] = round(math.degrees(a1) * n, 6)
+    f.params["axis_model"] = [round(c, 9) for c in axis]
+    f.params["axis_origin_model"] = [round(c, 6) for c in centre]
+    if not f.params["seed_names"]:
+        return "circular-pattern seeds unreadable"
+    return None
+
+
+def _mirror(f, rec, params, geo, sketch) -> Optional[str]:
+    if geo is None:
+        return "mirror plane needs the part's body provenance"
+    f.params["seed_names"] = geo.seed_names(rec.kw.id)
+    inst = geo.instances(rec.kw.id)
+    nrm = _sub(inst.get(1), inst.get(0))
+    if not f.params["seed_names"] or nrm is None:
+        return "mirror seeds unreadable (body mirror not supported yet)"
+    principal = _principal_from_model_normal(nrm)
+    if not principal:
+        return "mirror plane is not a principal plane (tilted/face mirror unsupported yet)"
+    f.params["plane_principal"] = principal
+    return None
+
+
+_FEATURE_READERS = {
+    "extrude": _extrude, "cut": _extrude, "revolve": _revolve, "fillet": _fillet,
+    "chamfer": _chamfer, "shell": _shell, "linear_pattern": _linear_pattern,
+    "circular_pattern": _circular_pattern, "mirror": _mirror,
+}
+
+
+# ---------------------------------------------------------------------------
+# Geometry from the body's feature provenance
+# ---------------------------------------------------------------------------
+def _sub(a, b):
+    return None if a is None or b is None else [x - y for x, y in zip(a, b)]
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _unit(v):
+    if v is None:
+        return None
+    n = math.sqrt(_dot(v, v))
+    return [x / n for x in v] if n > 1e-9 else None
+
+
+def _mean(pts):
+    return [sum(p[i] for p in pts) / len(pts) for i in range(3)] if pts else None
+
+
+def _circumcentre(a, b, c):
+    ab, ac = _sub(b, a), _sub(c, a)
+    n = _cross(ab, ac)
+    nn = _dot(n, n)
+    if nn < 1e-12:
+        return None
+    t = _cross(n, ab)
+    u = _cross(ac, n)
+    k = [(_dot(ac, ac) * t[i] + _dot(ab, ab) * u[i]) / (2 * nn) for i in range(3)]
+    return [a[i] + k[i] for i in range(3)]
+
+
+def _angle_about(u, v, axis):
+    return math.atan2(_dot(_cross(u, v), axis), _dot(u, v))
+
+
+def _principal_from_model_normal(nrm) -> Optional[str]:
+    u = _unit(nrm)
+    if u is None:
+        return None
+    a = [abs(c) for c in u]
+    if max(a) < 0.99:
+        return None
+    return {0: "right", 1: "top", 2: "front"}[a.index(max(a))]
+
+
+def _project(surface: dict, p):
+    """The point of a support surface nearest p (planes, cylinders, cones, spheres)."""
+    t = surface.get("type")
+    o = surface.get("origin")
+    if t == "plane":
+        n = surface["normal"]
+        d = _dot(_sub(p, o), n)
+        return [p[i] - d * n[i] for i in range(3)]
+    if t in ("cylinder", "cone"):
+        a = surface["axis"]
+        w = _sub(p, o)
+        h = _dot(w, a)
+        foot = [o[i] + h * a[i] for i in range(3)]
+        radial = _unit(_sub(p, foot))
+        if radial is None:
+            return None
+        r = surface["radius"]
+        if t == "cone":
+            r += h * math.tan(surface.get("half_angle") or 0.0)
+        return [foot[i] + r * radial[i] for i in range(3)]
+    if t == "sphere":
+        radial = _unit(_sub(p, o))
+        return None if radial is None else [o[i] + surface["radius"] * radial[i] for i in range(3)]
+    return None
+
+
+class Geometry:
+    """Feature-level geometry read from a part's body provenance (see chudware_provenance.js)."""
+
+    def __init__(self, prov: dict, names: dict[int, str]):
+        self.names = names
+        self.faces = {f["id"]: f for f in prov.get("faces", [])}
+        self.edges_of: dict[int, list[dict]] = {}
+        for e in prov.get("edges", []):
+            for fid in e.get("faces") or []:
+                self.edges_of.setdefault(fid, []).append(e)
+
+    def face_point(self, face: dict):
+        """The mean of a face's edge midpoints (as the COM extractor measures a face): exact
+        geometry, so a pattern copy's point is the seed's point moved rigidly."""
+        pts = [e["midpoint_chord_mm"] for e in self.edges_of.get(face["id"], [])
+               if e.get("midpoint_chord_mm")]
+        return _mean(pts) if pts else face.get("sample_mm")
+
+    def _made_by(self, feature_id: int) -> list[dict]:
+        return [f for f in self.faces.values()
+                if f.get("records") and f["records"][0]["feature"] == feature_id]
+
+    def _feature_of(self, face: dict) -> Optional[int]:
+        recs = face.get("records") or []
+        return recs[0]["feature"] if recs else None
+
+    def blended_edge_points(self, feature_id: int) -> list[list[float]]:
+        """One point per edge a fillet or chamfer replaced: the middle of where the two faces it
+        joins meet, found from each edge face (FACE_ID tag 72) of the feature."""
+        out, seen = [], set()
+        for f in self._made_by(feature_id):
+            rec = f["records"][0]
+            if rec["tag"] != 72 or not rec["index"]:
+                continue
+            key = rec["index"][0]
+            if key in seen:
+                continue
+            supports = [self.faces[n] for n in f.get("neighbours", [])
+                        if n in self.faces and self._feature_of(self.faces[n]) != feature_id]
+            if len(supports) != 2 or "sample_mm" not in f:
+                continue
+            p = self._meet(supports[0]["surface"], supports[1]["surface"], f["sample_mm"])
+            if p is None:
+                continue
+            p = self._edge_middle(f, supports, p)
+            seen.add(key)
+            out.append([round(c, 6) for c in p])
+        return out
+
+    @staticmethod
+    def _meet(s1: dict, s2: dict, p):
+        """Alternating projections from p onto two surfaces: a point on their intersection."""
+        for _ in range(200):
+            q = _project(s1, p)
+            q = q and _project(s2, q)
+            if q is None:
+                return None
+            if math.dist(p, q) < 1e-9:
+                return q
+            p = q
+        return p
+
+    def _edge_middle(self, face: dict, supports: list[dict], p):
+        """For two planes the edge is a line: the middle of the edge face's extent along it."""
+        s1, s2 = supports[0]["surface"], supports[1]["surface"]
+        if s1.get("type") != "plane" or s2.get("type") != "plane":
+            return p
+        d = _unit(_cross(s1["normal"], s2["normal"]))
+        ts = [_dot(_sub(e["midpoint_chord_mm"], p), d) for e in self.edges_of.get(face["id"], [])
+              if e.get("midpoint_chord_mm")]
+        if not ts:
+            return p
+        m = (min(ts) + max(ts)) / 2
+        return [p[i] + m * d[i] for i in range(3)]
+
+    def cap_offsets(self, feature_id: int, origin, n) -> dict[int, float]:
+        """{0: start cap, 1: end cap: signed offset along n from the sketch plane} of an
+        extrusion's planar caps (FACE_ID tag 40, index 0 / 1), wherever they survive."""
+        out: dict[int, float] = {}
+        for f in self.faces.values():
+            s = f["surface"]
+            if s.get("type") != "plane" or abs(abs(_dot(s["normal"], n)) - 1) > 1e-6:
+                continue
+            for r in f.get("records") or []:
+                if r["feature"] == feature_id and r["tag"] == 40 and r["index"]                         and r["index"][0] in (0, 1):
+                    out.setdefault(r["index"][0], _dot(_sub(s["origin"], origin), n))
+        return out
+
+    def side_offset(self, feature_id: int, origin, n) -> Optional[float]:
+        pts = [f["sample_mm"] for f in self._made_by(feature_id) if "sample_mm" in f]
+        if not pts:
+            return None
+        return _dot(_sub(_mean(pts), origin), n)
+
+    def removed_face_points(self, feature_id: int) -> list[list[float]]:
+        """Faces a shell opened: faces of the body it hollowed that got no offset (inner) copy;
+        each one's point is the mean of its edges' midpoints, as the COM extractor measures it."""
+        def key(rec):
+            return (rec["tag"], rec["feature"], rec["index"][0] if rec["index"] else None)
+        offset = {key(f["records"][1]) for f in self._made_by(feature_id) if len(f["records"]) > 1}
+        out = []
+        for f in self.faces.values():
+            recs = f.get("records") or []
+            if not recs or recs[0]["feature"] == feature_id or key(recs[0]) in offset:
+                continue
+            if not self._touches_shell(f, feature_id):
+                continue
+            p = self.face_point(f)
+            if p is not None:
+                out.append([round(c, 6) for c in p])
+        return out
+
+    def _touches_shell(self, face: dict, feature_id: int) -> bool:
+        return any(n in self.faces and self._feature_of(self.faces[n]) == feature_id
+                   for n in face.get("neighbours", []))
+
+    def seed_names_ids(self, feature_id: int) -> list[int]:
+        ids: list[int] = []
+        for f in self._made_by(feature_id):
+            for r in f["records"][1:2]:
+                if r["feature"] not in ids:
+                    ids.append(r["feature"])
+        return ids
+
+    def seed_names(self, feature_id: int) -> list[str]:
+        return [self.names.get(i, str(i)) for i in self.seed_names_ids(feature_id)]
+
+    def instances(self, feature_id: int) -> dict[int, list[float]]:
+        """{instance: centroid of its faces' sample points}; 0 is the seed. A pattern's copy
+        faces carry the pattern's record (index = instance) over the seed face's record."""
+        groups: dict[int, list] = {}
+        seed_keys = set()
+        for f in self._made_by(feature_id):
+            p = self.face_point(f)
+            if len(f["records"]) < 2 or p is None:
+                continue
+            idx = f["records"][0]["index"]
+            k = idx[0] if idx else 1
+            groups.setdefault(k, []).append(p)
+            seed_keys.add((f["records"][1]["feature"], tuple(f["records"][1]["index"][:2])))
+        seeds = [self.face_point(f) for f in self.faces.values()
+                 if f.get("records")
+                 and (f["records"][0]["feature"], tuple(f["records"][0]["index"][:2])) in seed_keys]
+        seeds = [p for p in seeds if p is not None]
+        out = {k: _mean(v) for k, v in groups.items()}
+        if seeds:
+            out[0] = _mean(seeds)
+        return out

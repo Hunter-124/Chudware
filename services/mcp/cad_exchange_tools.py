@@ -65,6 +65,37 @@ def _recover_native_features(payload: dict, ref_doc: str, path: str,
     return out
 
 
+def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Optional[dict], str]:
+    """Rebuild a SolidWorks part's own feature tree, read from the file (no SolidWorks), over
+    its exact native import. Returns (reply, "") when the rebuild has the exact body's volume,
+    else (None, why not)."""
+    from services.sw_import.sw_translate import resolve_native  # noqa: PLC0415
+    prov = (payload.get("solidworks_source") or {}).get("feature_provenance")
+    try:
+        plan = resolve_native(path, prov)
+    except Exception as e:  # noqa: BLE001 — an unreadable tree falls back to recognition
+        return None, f"SolidWorks feature tree unreadable: {e}"
+    if plan["blocking"]:
+        names = ", ".join(f"{b['sw_name']} ({b['reason']})" for b in plan["blocking"][:3])
+        return None, (f"{len(plan['blocking'])} SolidWorks feature(s) not rebuilt yet: {names}")
+    try:
+        vol = cb.call("eval_mass", {"doc_id": ref_doc, "density_g_cm3": 1.0}).get("volume_mm3")
+    except CoreError:
+        vol = None
+    if not vol:
+        return None, "could not measure the exact body to check the rebuilt feature tree"
+    d = cb.call("doc_new", {"name": plan["name"]}).get("doc_id")
+    why = _rebuild_mismatch(d, plan["ops"], vol)
+    if why:
+        cb.call("doc_close", {"doc_id": d})
+        return None, f"SolidWorks feature rebuild rejected: {why}"
+    _CUR["doc_id"] = d
+    _publish_current(d)
+    return {**payload, "doc_id": d, "ref_doc_id": ref_doc, "feature_resolved": True,
+            "feature_source": "solidworks_tree", "feature_count": plan["feature_count"],
+            "degraded": plan["degraded"], "volume_mm3": vol}, ""
+
+
 def _feature_edge_points(doc_id: str):
     """doc_feature_edges `mid` points of a fillet/chamfer's edges; [] if any element misses."""
     def points(fid: str) -> list:
@@ -652,15 +683,21 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         solids/surfaces import, with that hint as a warning. SAT/SAB (ACIS) files import too.
 
         SOLIDWORKS (.sldprt/.sldasm) and PARASOLID (.x_t/.x_b): with `resolve_features=True`
-        (default), Chudware first asks an installed SolidWorks COM server to reconstruct
-        sketches/features into a fully parametric native tree. Without SolidWorks, a part
+        (default) and SolidWorks COM opted in (CHUDWARE_SOLIDWORKS_COM=1), Chudware first asks
+        the installed SolidWorks to reconstruct sketches/features into a fully parametric
+        native tree. Without SolidWorks (the default), a part
         (SolidWorks 2011 OLE2 or 2015+) or Parasolid file imports its OWN Parasolid body as an
         exact B-rep (`import_fidelity="exact_native_brep"`, no SolidWorks needed; provenance in
-        `solidworks_source`: saved/created release, surface census). For a part, Recon feature
-        recognition then rebuilds an editable tree from that solid; the rebuild becomes the
-        current document only when it matches the source volume (`feature_recovery.match_pct`
-        >= 99.9, `feature_resolved=true`, `feature_source="recognized"`). Otherwise the exact
-        body stays current and `feature_recovery` names the rebuilt doc and what it missed.
+        `solidworks_source`: saved/created release, surface census). For a 2015+ part, the
+        part's OWN SolidWorks feature tree is then read from the file (sketches with their
+        relations, extrudes, cuts, revolves, fillets, chamfers, shells, patterns, mirrors) and
+        rebuilt; it becomes the current document when it has the exact body's volume
+        (`feature_resolved=true`, `feature_source="solidworks_tree"`, `ref_doc_id` = the exact
+        import). Otherwise Recon feature recognition rebuilds an editable tree from the solid;
+        that rebuild becomes current only when it matches the source volume
+        (`feature_recovery.match_pct` >= 99.9, `feature_source="recognized"`), else the exact
+        body stays current and `feature_recovery` names the rebuilt doc, what it missed and why
+        the SolidWorks tree was not used.
         Assemblies without SolidWorks, or parts the native reader rejects, fall back to the
         saved display tessellation (`import_fidelity="saved_display_tessellation"`, sewn into
         baked B-rep bodies, hierarchy/transforms kept; approximate). `resolve_features=False`
@@ -867,8 +904,12 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
             if (resolve_features and not into and new_id
                     and r.get("import_fidelity") == "exact_native_brep"
                     and path_abs.lower().endswith(".sldprt")):
+                resolved, why = _resolve_native_tree(payload, new_id, path_abs)
+                if resolved is not None:
+                    return _dumps(resolved)
                 payload = _recover_native_features(payload, new_id, path_abs,
-                                                   portable_fallback_reason)
+                                                   "; ".join(x for x in (portable_fallback_reason,
+                                                                         why) if x))
             return _dumps(payload)
         except Exception as e:  # noqa: BLE001
             return _err(e)

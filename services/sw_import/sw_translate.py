@@ -501,6 +501,21 @@ def resolve(path: str) -> dict:
     return out
 
 
+def resolve_native(path: str, provenance=None) -> dict:
+    """:func:`resolve` for a part, read from the file itself (``sw_native``), no SolidWorks.
+
+    ``provenance`` is the part body's feature provenance (the native import's
+    ``solidworks_source.feature_provenance`` sidecar); without it, features whose parameters
+    come from the body (patterns, fillet edges, ...) are reported blocking. There is no
+    ``sw_volume_mm3``: the caller checks the rebuild against the exact body it imported."""
+    from services.sw_import.sw_native import extract_part_native  # noqa: PLC0415
+    part = extract_part_native(path, provenance)
+    t = translate(part)
+    blocking, degraded = _split(t["unsupported"])
+    return {"name": part.name, "blocking": blocking, "degraded": degraded, "ops": t["ops"],
+            "feature_count": len(part.features)}
+
+
 def _revolve_axis(sketch: SWFeature, unsupported: list[SWUnsupported],
                   feat: SWFeature) -> dict | None:
     """The revolve axis = the single construction centerline in the profile sketch, expressed as an

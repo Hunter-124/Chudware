@@ -16,13 +16,14 @@
  * (true when the outward normal is the surface normal), area (mm^2), a point inside the face and
  * its outward normal, the neighbouring faces (by node id, through shared edges) and the raw
  * FACE_ID_2001 / DOWNSTREAM_FACE_ID integers. Per edge: node id, its two faces, curve type, a
- * point on it (mm: its chord midpoint, or a closed edge's point on its x axis) and, for a circle
+ * point on it (mm: its chord midpoint, or a closed edge's start point) and, for a circle
  * or ellipse, its centre and normal. Coordinates are SolidWorks model space in millimetres.
  */
 const Procedural = require('./src/brep/procedural');
 const nativeModel = require('./src/brep/native');
 const Split = require('./src/brep/split');
 const tess = require('./src/brep/tessellate');
+const Ev = require('./src/geom/eval');
 
 const MM = 1000;
 
@@ -45,12 +46,15 @@ function attributeLists(parsed) {
   return out;
 }
 
-// [tag, featureId, stamp, 0, index, ...] groups: a new group starts where a value is followed by
-// the part's creation stamp two places on (the stamp is the same in every group of one file).
+// [tag, featureId, stamp, 0, index, ...] groups. The stamp is a Unix time (when the feature was
+// made, so groups of one face can carry different stamps); a group starts at positive tag and
+// feature values followed by a stamp and a zero.
+const isStamp = v => v >= 1e9 && v < 2 ** 31;
 function records(ints) {
-  if (!ints || ints.length < 3) return [];
-  const stamp = ints[2], starts = [];
-  for (let i = 0; i + 2 < ints.length; i++) if (ints[i + 2] === stamp && ints[i] > 0) starts.push(i);
+  if (!ints || ints.length < 4) return [];
+  const starts = [];
+  for (let i = 0; i + 3 < ints.length; i++)
+    if (ints[i] > 0 && ints[i + 1] > 0 && isStamp(ints[i + 2]) && ints[i + 3] === 0) { starts.push(i); i += 3; }
   return starts.map((s, k) => {
     const e = k + 1 < starts.length ? starts[k + 1] : ints.length;
     return { tag: ints[s], feature: ints[s + 1], index: ints.slice(s + 4, e) };
@@ -128,10 +132,14 @@ function provenance(parsed, opts) {
     if (e && e.v && e.v[0] != null) { const v0 = M.vertices.get(e.v[0]), v1 = e.v[1] != null ? M.vertices.get(e.v[1]) : null;
       if (v0 && v1) p = v0.p.map((x, k) => (x + v1.p[k]) / 2 * MM); else if (v0) p = v0.p.map(x => x * MM); }
     const c = e && e.curve;
-    // A closed circle or ellipse has no vertex: the point at its x axis stands in, as SolidWorks
-    // reports a closed edge's start (and end) point.
-    if (!p && c && (c.type === 'circle' || c.type === 'ellipse'))
-      p = c.c.map((x, k) => (x + (c.type === 'circle' ? c.r : c.r1) * c.x[k]) * MM);
+    // A closed edge has no vertex: its curve's start point stands in (a circle's point on its x
+    // axis), as SolidWorks reports a closed edge's start (and end) point.
+    if (!p && c) {
+      try {
+        const r = Ev.curveRange(c);
+        if (r && isFinite(r[0])) p = Ev.curvePoint(c, r[0]).map(x => x * MM);
+      } catch (_) { p = null; }
+    }
     const out = { id, faces: fs, curve: c ? c.type : null, midpoint_chord_mm: p && p.map(x => +x.toFixed(9)) };
     if (c && (c.type === 'circle' || c.type === 'ellipse')) {
       out.centre_mm = c.c.map(x => +(x * MM).toFixed(9));

@@ -354,7 +354,9 @@ def decode_sketch(rec: FeatureRecord, region: bytes,
                 handles = [(c, "center"), (s, "start"), (t, "end")]
         for i, sub in handles:
             handle_of_point[i] = f"{eid}.{sub}"
-    tag_kind = handle_table([region]) if tags is None else tags
+    # A handle's index is offset from the list position per sketch: the sketch's own evidence
+    # wins, the file's (class kind, usual offset) covers classes this sketch gives none for.
+    tag_kind = {**(tags or {}), **handle_table([region])}
     f.constraints = _relations(region, tag_kind, seg_name, handle_of_point)
     f.params["native"] = {"points": len(pts), "segments": len(order),
                           "external_refs": sorted({e.ext_ref for e in pts if e.ext_ref})}
@@ -394,8 +396,9 @@ def handle_table(sketch_regions) -> dict:
     Class tags are file-wide archive indices, so they are learnt from the data: a point record
     lists handles to the segments that use the point. For each such handle, the segment of the
     line (or arc) list that has the point as an end fixes the class's kind and the offset k
-    between the handle's index and the segment's list position (lines count from 1, arcs from
-    0). Classes not seen there (point handles) resolve as points, k = 0."""
+    between the handle's index and the segment's list position (often 1 for lines and 0 for
+    arcs, but it varies from sketch to sketch). Classes not seen there (point handles) resolve
+    as points, k = 0."""
     votes: dict = {}
     for region in sketch_regions:
         _tag_votes(region, *_sketch_lists(region), votes)
@@ -525,6 +528,12 @@ _KW_KIND = {
 }
 
 
+# FeatureManager folders (user folders, a template's Planes/Axes/... groups, attribute definitions)
+_FOLDER_TYPES = {"Folder", "Planes", "Axes", "Sketches", "Curves", "Attribute-Definition"}
+# Features that change only how the part looks
+_COSMETIC_TYPES = {"Hole Thread", "Cosmetic Thread", "Sketch Picture", "Decal"}
+
+
 def _kind_of(k: C.KwNode) -> tuple[str, Optional[str]]:
     t = (k.tag, k.type)
     if t in _KW_KIND:
@@ -532,6 +541,8 @@ def _kind_of(k: C.KwNode) -> tuple[str, Optional[str]]:
     if k.tag == "Extrusion" and not k.type:
         # A cut-extrude a sketch was dissected from (KeyWords omits its Type).
         return ("ICE", "cut") if k.attrs.get("DissectableRoot") == "true" else ("Extrusion", "extrude")
+    if k.tag == "Cut" and not k.type:
+        return ("ICE", "cut")
     return (k.type or k.tag, None)
 
 
@@ -552,8 +563,13 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
     tags = handle_table(rf[r.start:r.end] for r in recs if _kind_of(r.kw)[1] == "sketch")
     for rec in recs:
         k = rec.kw
-        if k.type in C.HOUSEKEEPING_TYPES or k.type == "Origin" or k.tag in ("Keywords",
-                                                                              "Configuration"):
+        if k.type in C.HOUSEKEEPING_TYPES or k.type in _FOLDER_TYPES or k.type == "Origin"                 or k.tag in ("Keywords", "Configuration"):
+            continue
+        if k.type in _COSMETIC_TYPES:
+            # Display-only: the solid is exact without it, but the intent is not carried over.
+            part.unsupported.append(SWUnsupported(
+                k.name, k.type, f"{k.type} is cosmetic and is not carried over",
+                severity="degraded"))
             continue
         sw_type, kind = _kind_of(k)
         region = rf[rec.start:rec.end]
@@ -581,11 +597,8 @@ def _extract(kind, sw_type, rec, region, part, prov: Optional["Geometry"],
              tags=None) -> Optional[SWFeature]:
     name, fid = rec.name, rec.kw.id
     params = parameters(region)
-    if kind == "plane":
-        return SWFeature(name, sw_type, "plane")
-    if kind == "axis":
-        part.unsupported.append(SWUnsupported(
-            name, sw_type, "reference axis reconstruction not implemented yet"))
+    if kind in ("plane", "axis"):
+        # Datums: a sketch's placement and a pattern's axis are read from what uses them.
         return SWFeature(name, sw_type, kind)
     if kind == "sketch":
         f, problems = decode_sketch(rec, region, tags)
@@ -717,9 +730,9 @@ def _linear_pattern(f, rec, params, geo, sketch) -> Optional[str]:
 
 
 def _circular_pattern(f, rec, params, geo, sketch) -> Optional[str]:
-    n, step = params.get("D1"), params.get("D2")
-    if not isinstance(n, int) or not isinstance(step, float):
-        return "could not read circular-pattern count/angle"
+    n = params.get("D1")
+    if not isinstance(n, int) or n < 1:
+        return "could not read circular-pattern count"
     f.params["count"] = n
     if geo is None:
         return "circular-pattern axis needs the part's body provenance"
@@ -732,8 +745,8 @@ def _circular_pattern(f, rec, params, geo, sketch) -> Optional[str]:
     centre = _circumcentre(*pts)
     if axis is None or centre is None:
         return "could not locate the circular-pattern axis"
-    # The instance-1 angle measured about the axis is the step; SolidWorks' D2 is the step, or the
-    # total sweep with equal spacing. The engine's angle is the step times the count.
+    # The instance-1 angle measured about the axis is the step (SolidWorks keeps either the step
+    # or, with equal spacing, the total sweep). The engine's angle is the step times the count.
     a1 = _angle_about(_sub(pts[0], centre), _sub(pts[1], centre), axis)
     f.params["angle_deg"] = round(math.degrees(a1) * n, 6)
     f.params["axis_model"] = [round(c, 9) for c in axis]
@@ -855,11 +868,23 @@ class Geometry:
                 self.edges_of.setdefault(fid, []).append(e)
 
     def face_point(self, face: dict):
-        """The mean of a face's edge midpoints (as the COM extractor measures a face): exact
-        geometry, so a pattern copy's point is the seed's point moved rigidly."""
+        """A point of a face from exact geometry, so a pattern copy's point is the seed's point
+        moved rigidly: the mean of its edge points (as the COM extractor measures a face); for a
+        face around an axis, the axis point at their mean height (a closed edge's point depends
+        on where its curve starts, which a copy need not keep)."""
         pts = [e["midpoint_chord_mm"] for e in self.edges_of.get(face["id"], [])
                if e.get("midpoint_chord_mm")]
-        return _mean(pts) if pts else face.get("sample_mm")
+        if not pts:
+            return face.get("sample_mm")
+        m = _mean(pts)
+        s = face["surface"]
+        if s.get("type") == "sphere":
+            return s["origin"]
+        if s.get("type") in ("cylinder", "cone", "torus") and s.get("axis"):
+            a, o = s["axis"], s["origin"]
+            h = _dot(_sub(m, o), a)
+            return [o[i] + h * a[i] for i in range(3)]
+        return m
 
     def _made_by(self, feature_id: int) -> list[dict]:
         return [f for f in self.faces.values()
@@ -882,15 +907,31 @@ class Geometry:
                 continue
             supports = [self.faces[n] for n in f.get("neighbours", [])
                         if n in self.faces and self._feature_of(self.faces[n]) != feature_id]
-            if len(supports) != 2 or "sample_mm" not in f:
+            if len(supports) > 2:
+                supports = [g for g in supports if not self._ends_on(f, g)]
+            start = self.face_point(f)
+            if len(supports) != 2 or start is None:
                 continue
-            p = self._meet(supports[0]["surface"], supports[1]["surface"], f["sample_mm"])
+            p = self._meet(supports[0]["surface"], supports[1]["surface"], start)
             if p is None:
                 continue
             p = self._edge_middle(f, supports, p)
             seen.add(key)
             out.append([round(c, 6) for c in p])
         return out
+
+    @staticmethod
+    def _ends_on(face: dict, other: dict) -> bool:
+        """A planar face the blend face ends on rather than replaces an edge of: square to a
+        fillet's axis, or to a chamfer's face."""
+        s, o = face["surface"], other["surface"]
+        if o.get("type") != "plane":
+            return False
+        if s.get("type") in ("cylinder", "cone", "torus") and s.get("axis"):
+            return abs(abs(_dot(o["normal"], s["axis"])) - 1) < 1e-6
+        if s.get("type") == "plane":
+            return abs(_dot(o["normal"], s["normal"])) < 1e-6
+        return False
 
     @staticmethod
     def _meet(s1: dict, s2: dict, p):
@@ -932,7 +973,7 @@ class Geometry:
         return out
 
     def side_offset(self, feature_id: int, origin, n) -> Optional[float]:
-        pts = [f["sample_mm"] for f in self._made_by(feature_id) if "sample_mm" in f]
+        pts = [p for p in (self.face_point(f) for f in self._made_by(feature_id)) if p]
         if not pts:
             return None
         return _dot(_sub(_mean(pts), origin), n)

@@ -83,7 +83,7 @@ def provenance_for(src: str, cache: Path):
     if not out.exists():
         driver = Path(__file__).resolve().parents[2] / "vendor" / "sldprt" / "chudware_driver.js"
         subprocess.run(["node", str(driver), src, str(out.with_suffix(".step")), "--provenance",
-                        str(out)], capture_output=True, timeout=600, check=False)
+                        str(out)], capture_output=True, timeout=240, check=False)
         out.with_suffix(".step").unlink(missing_ok=True)
     return str(out) if out.exists() else None
 

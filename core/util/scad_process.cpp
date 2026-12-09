@@ -303,7 +303,7 @@ Result execute(const Request& request, const fs::path& exe, const fs::path& bwra
         "--setenv", "HOME", "/nonexistent", "--setenv", "XDG_CONFIG_HOME", "/nonexistent",
         "--setenv", "XDG_CACHE_HOME", "/tmp/cache", "--setenv", "TMPDIR", "/tmp",
         "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "QT_QPA_PLATFORM", "offscreen",
-        "--seccomp", "4", "--info-fd", "3", "--", "/opt/scad/usr/bin/openscad"});
+        "--seccomp", "4", "--json-status-fd", "3", "--", "/opt/scad/usr/bin/openscad"});
     args.insert(args.end(), request.arguments.begin(), request.arguments.end());
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
@@ -370,8 +370,8 @@ Result execute(const Request& request, const fs::path& exe, const fs::path& bwra
     ::setpgid(pid, pid);
     ::fcntl(logpipe[0], F_SETFL, O_NONBLOCK);
     ::fcntl(infopipe[0], F_SETFL, O_NONBLOCK);
-    std::string diagnostics;
-    bool started = false, timed_out = false, wait_error = false, diagnostic_overflow = false;
+    std::string diagnostics, sandbox_status;
+    bool timed_out = false, wait_error = false, diagnostic_overflow = false;
     int status = 0;
     for (;;) {
         char buffer[4096];
@@ -382,7 +382,9 @@ Result execute(const Request& request, const fs::path& exe, const fs::path& bwra
             if (static_cast<std::size_t>(n) > room) diagnostic_overflow = true;
             diagnostics.append(buffer, std::min(room, static_cast<std::size_t>(n)));
         }
-        while (::read(infopipe[0], buffer, sizeof(buffer)) > 0) started = true;
+        for (ssize_t n; (n = ::read(infopipe[0], buffer, sizeof(buffer))) > 0 &&
+                        sandbox_status.size() < 65536;)
+            sandbox_status.append(buffer, static_cast<std::size_t>(n));
         if (diagnostic_overflow) break;
         const pid_t r = ::waitpid(pid, &status, WNOHANG);
         if (r == pid) break;
@@ -404,16 +406,25 @@ Result execute(const Request& request, const fs::path& exe, const fs::path& bwra
         if (static_cast<std::size_t>(n) > room) diagnostic_overflow = true;
         diagnostics.append(buffer, std::min(room, static_cast<std::size_t>(n)));
     }
-    while (::read(infopipe[0], buffer, sizeof(buffer)) > 0) started = true;
+    while ((n = ::read(infopipe[0], buffer, sizeof(buffer))) > 0 && sandbox_status.size() < 65536)
+        sandbox_status.append(buffer, static_cast<std::size_t>(n));
     ::close(logpipe[0]); ::close(infopipe[0]);
+    // bwrap's parent writes child-pid right after clone, before any mount; it
+    // writes exit-code only when the sandboxed command was actually exec'd. A
+    // missing exit-code means bwrap itself failed (e.g. a nested container that
+    // forbids mounting /proc), never that the model did.
+    const bool spawned = sandbox_status.find("\"child-pid\"") != std::string::npos;
+    const bool executed = sandbox_status.find("\"exit-code\"") != std::string::npos;
     if (timed_out) return {Status::timed_out, -1, "OpenSCAD exceeded its deadline. " + diagnostics};
     if (wait_error) return {Status::sandbox_unavailable, -1, "Could not wait for the SCAD sandbox. " + diagnostics};
-    if (!started) return {Status::sandbox_unavailable, -1,
+    if (!spawned) return {Status::sandbox_unavailable, -1,
         "Bubblewrap could not establish the SCAD sandbox; enable unprivileged user namespaces and install a working bubblewrap. " + diagnostics};
     if (diagnostic_overflow)
         return {Status::resource_limit, -1, "OpenSCAD diagnostics exceeded the configured limit; output was discarded."};
     if (WIFSIGNALED(status)) return {Status::resource_limit, -1,
         "OpenSCAD was terminated by signal " + std::to_string(WTERMSIG(status)) + ". " + diagnostics};
+    if (!executed) return {Status::sandbox_unavailable, -1,
+        "Bubblewrap could not set up the SCAD sandbox in this environment (nested containers may forbid its mounts). " + diagnostics};
     const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (code != 0) return {Status::model_failure, code, std::move(diagnostics)};
     return {Status::success, 0, std::move(diagnostics)};

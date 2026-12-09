@@ -172,6 +172,28 @@ TEST_CASE("SCAD failure, limits and timeout never publish partial output") {
     CHECK(content == "previous");
 }
 
+TEST_CASE("A sandbox that fails before the renderer runs is not a model failure") {
+    Directory dir;
+    REQUIRE_FALSE(dir.path.empty());
+    // The sandbox mounts neither /bin nor /usr/bin, so bwrap's final setup step,
+    // exec'ing this script, fails on the missing interpreter: bwrap exits 1
+    // without the renderer ever running, like a refused /proc mount in a nested
+    // container does.
+    const auto script = dir.path / "renderer";
+    std::ofstream(script) << "#!/bin/sh\nexit 7\n";
+    fs::permissions(script, fs::perms::owner_all);
+    auto r = valid_request(dir.path / "project");
+    REQUIRE(fs::create_directory(r.work_dir));
+    r.executable = script.string();
+    r.output_file = "output.stl";
+    const auto result = run(r);
+    CHECK(result.status == Status::sandbox_unavailable);
+    CHECK(result.exit_code == -1);
+    CHECK_FALSE(result.diagnostics.empty());
+    MESSAGE(result.diagnostics);
+    CHECK_FALSE(fs::exists(fs::path(r.work_dir) / "output.stl"));
+}
+
 TEST_CASE("SCAD renderer resource roots cannot expose arbitrary directories") {
     Directory dir;
     REQUIRE_FALSE(dir.path.empty());

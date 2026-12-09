@@ -871,10 +871,12 @@ def test_installed_omp_remounts_devices_after_transition(tmp_path, docs_mode):
     assert replacement["enabled"]["ok"] is True
     assert replacement["mounted"] and not replacement["topLevel"]
     assert replacement["executable"]
-    # Explicitly pinned startup names are an OMP revival limitation; they
-    # remain callable as top-level tools rather than aborting the entire child.
+    # A child revived with explicit startup names keeps them callable without
+    # aborting: omp 19.4.9 pins them top-level, omp 19.4.10 on Linux mounts them
+    # as commands. Either is fine; both at once (a duplicate) is not.
     pinned = output["report"]["pinnedState"]
-    assert pinned["error"] == "" and not pinned["mounted"] and pinned["topLevel"] and pinned["executable"]
+    assert pinned["error"] == "" and pinned["executable"], pinned
+    assert pinned["mounted"] != pinned["topLevel"], pinned
     assert not pinned["mountedAfterExplicitRestore"]
     for item in output["report"]["lostMounts"]:
         assert "omp_inactive_probe" in item["originalMounted"]

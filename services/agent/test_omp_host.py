@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 import hashlib
 
@@ -4822,6 +4823,7 @@ import json
 import os
 from pathlib import Path
 import time
+import types
 
 from mcp.server.fastmcp import FastMCP
 from omp_rpc import RpcClient
@@ -5491,3 +5493,28 @@ def test_failed_client_launch_does_not_park_its_thread():
         omp_host_module._start_client(client)
     client.launcher.join(5)
     assert not client.launcher.is_alive()
+
+
+def test_tempdir_cleanup_survives_a_lingering_windows_handle(monkeypatch):
+    class Directory:
+        name = "chudware-helper-x"
+
+        def __init__(self, failures):
+            self.failures = failures
+            self.calls = 0
+
+        def cleanup(self):
+            self.calls += 1
+            if self.calls <= self.failures:
+                raise PermissionError(32, "The process cannot access the file")
+
+    brief = Directory(failures=2)
+    omp_host_module._cleanup_tempdir(brief, grace=5.0)
+    assert brief.calls == 3
+
+    started = []
+    monkeypatch.setattr(omp_host_module.threading, "Thread",
+                        lambda target, **_: types.SimpleNamespace(start=lambda: started.append(target)))
+    held = Directory(failures=10**6)
+    omp_host_module._cleanup_tempdir(held, grace=0.0)  # must not raise
+    assert len(started) == 1

@@ -2897,9 +2897,9 @@ class OmpSessionHost:
                     helper_bridge.stop()
                 helper_bridge_dir.cleanup()
             if credential_dir is not None:
-                credential_dir.cleanup()
+                _cleanup_tempdir(credential_dir)
             if workdir is not None:
-                workdir.cleanup()
+                _cleanup_tempdir(workdir)
 
     def session_call(self, session_id, command, params=None) -> dict[str, Any]:
         """Call one named live session; these calls never create or resume sessions."""
@@ -4530,6 +4530,38 @@ def _register_listener(
     return unsubscribe if callable(unsubscribe) else (lambda: None)
 
 
+def _cleanup_tempdir(directory: tempfile.TemporaryDirectory, *, grace: float = 3.0) -> None:
+    """Remove a helper's private directory without letting a lingering handle fail the call.
+
+    On Windows the just-stopped runtime (or a scanner) can hold the directory for a moment
+    after exit; the removal then raises WinError 32, which in a ``finally`` replaced the
+    helper's finished reply. Retry briefly, then keep retrying in the background.
+    """
+    deadline = _monotonic() + grace
+    while True:
+        try:
+            directory.cleanup()
+            return
+        except OSError:
+            if _monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+
+    def finish_later() -> None:
+        late = _monotonic() + 120.0
+        while True:
+            time.sleep(1.0)
+            try:
+                directory.cleanup()
+                return
+            except OSError as exc:
+                if _monotonic() >= late:
+                    _LOG.warning("Could not remove helper directory %s (%s)", directory.name, exc)
+                    return
+
+    threading.Thread(target=finish_later, name="chudware-tempdir-cleanup", daemon=True).start()
+
+
 def _stop_client(client: Any) -> None:
     try:
         _teardown_client(client)
@@ -4560,7 +4592,7 @@ def _teardown_client(client: Any) -> None:
         client._omp_bridge = None
     bridge_dir = getattr(client, "_omp_bridge_dir", None)
     if bridge_dir is not None:
-        bridge_dir.cleanup()
+        _cleanup_tempdir(bridge_dir)
         client._omp_bridge_dir = None
     stop = getattr(client, "stop", None)
     if callable(stop):
@@ -4576,7 +4608,7 @@ def _teardown_client(client: Any) -> None:
             raise
     tempdir = getattr(client, "_chudware_tempdir", None)
     if tempdir is not None:
-        tempdir.cleanup()
+        _cleanup_tempdir(tempdir)
         client._chudware_tempdir = None
 
 

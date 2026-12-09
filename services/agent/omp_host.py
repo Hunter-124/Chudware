@@ -2775,7 +2775,7 @@ class OmpSessionHost:
             helper_bridge.publish_tools([])
             helper_bridge.publish_keyless_providers(_keyless_provider_opt_ins())
             bridge_info = helper_bridge.info()
-            extension = Path(sys.executable).parent / "omp_extension.ts"
+            extension = _payload_dir() / "omp_extension.ts"
             if not extension.is_file():
                 extension = Path(__file__).resolve().with_name("omp_extension.ts")
             kwargs["extra_args"] = (*kwargs.get("extra_args", ()), "--no-extensions",
@@ -3312,7 +3312,7 @@ class OmpSessionHost:
         bridge.publish_tools([binding.as_dict() for binding in initial])
         bridge.publish_keyless_providers(_keyless_provider_opt_ins())
         info = bridge.info()
-        extension = Path(sys.executable).parent / "omp_extension.ts"
+        extension = _payload_dir() / "omp_extension.ts"
         if not extension.is_file():
             extension = Path(__file__).resolve().with_name("omp_extension.ts")
         kwargs["extra_args"] = (*kwargs.get("extra_args", ()), "--no-extensions",
@@ -3364,7 +3364,7 @@ class OmpSessionHost:
             return resolved
 
         executable_name = "omp.exe" if os.name == "nt" else "omp"
-        adjacent = Path(sys.executable).parent / executable_name
+        adjacent = _payload_dir() / executable_name
         resolved, _error = _binary_candidate("signed payload", str(adjacent))
         if resolved:
             return resolved
@@ -4272,6 +4272,19 @@ def _session_limit_from_env() -> int:
     return max(1, min(value, _MAX_MAX_SESSIONS))
 
 
+def _payload_dir() -> Path:
+    """Directory holding the installed executable and its adjacent payload files.
+
+    A Nuitka onefile build runs from its unpack directory, so ``sys.executable`` sits in
+    the extraction cache, not beside omp.exe and omp_extension.ts; ``containing_dir`` is
+    the onefile binary's own directory.
+    """
+    compiled = globals().get("__compiled__")
+    if compiled is not None:
+        return Path(compiled.containing_dir)
+    return Path(sys.executable).parent
+
+
 def _developer_mode() -> bool:
     explicit = os.environ.get("CHUDWARE_DEVELOPER_BUILD", "").strip().lower()
     if explicit in {"1", "true", "yes", "on"}:
@@ -4298,7 +4311,7 @@ _TEMPLATE_WARNED: set[tuple[str, tuple | None, str]] = set()
 
 def _cad_system_prompt_template(binary: str) -> Path | None:
     """Select the shipped template once per CAD process, if the runtime supports it."""
-    template = Path(sys.executable).parent / "omp_cad_system.md"
+    template = _payload_dir() / "omp_cad_system.md"
     if not template.is_file():
         template = Path(__file__).resolve().parent / "prompts" / "omp_cad_system.md"
     reason = ""

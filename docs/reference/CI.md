@@ -160,6 +160,10 @@ The release builds run on the owner's own machines rather than GitHub's:
 `hunter-pc` (Fedora, runner label `chudware-linux`, user `chudci`, rootless podman for
 the `fedora:44` container) and `yakub-pc` (Windows, label `chudware-windows`, a
 Windows service). Every pull-request and gate job stays on GitHub-hosted runners.
+The runner always mounts `/var/run/docker.sock` into job containers, so `hunter-pc`
+links `/run/docker.sock` to `chudci`'s podman socket
+(`/etc/tmpfiles.d/chudware-runner-docker-sock.conf`), and its `_work` directory carries
+the `container_file_t` SELinux label.
 
 The repository is public, and a fork's pull request runs its own copy of the workflow
 files, so it could name these labels. Each runner therefore runs a job-started hook

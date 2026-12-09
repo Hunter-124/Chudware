@@ -1027,3 +1027,10 @@ Amends the SolidWorks / Parasolid import lanes above for `.sldprt` on the native
   `solidworks_source.feature_provenance_error` says why. Parasolid sources have none.
 - SolidWorks COM lanes run only with `CHUDWARE_SOLIDWORKS_COM=1`; otherwise they are skipped
   and named in `warnings` like any other lane.
+
+## `hole` — drill point (append-only, 2026-12-09)
+
+- `tip_angle: dim` (absent = flat bottom): the included angle (degrees, in (0, 180); 0 also
+  means flat) of a drill-point cone below a **blind** hole's bore, apex on the axis, as
+  SolidWorks' Hole Wizard cuts (118° by default). `depth` stays the bore's (shoulder) depth.
+  Given with any other `end`, the hole fails: `"hole: tip_angle applies to blind holes only"`.

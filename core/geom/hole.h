@@ -37,6 +37,7 @@ struct HoleDims {
     double csink_d = 0.0;         // countersink mouth diameter (Csink)
     double csink_angle_deg = 90.0;// countersink included angle in degrees (Csink)
     double csink_lift = 0.0;      // over-drive added to the cone height (face-clearance lift)
+    double tip_angle_deg = 0.0;   // drill-point included angle at the bottom; 0 = flat bottom
 };
 
 // Build one hole cutting tool at `origin`, drilling along unit `drill_dir` (INTO the

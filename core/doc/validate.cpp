@@ -2574,7 +2574,7 @@ const std::map<string, KeySet> FEATURE_PARAM_KEYS = {
     {"chamfer", {"length", "distance", "length2", "angle", "type", "hem_type", "dir", "body"}},
     {"shell", {"thickness", "outward", "body"}},
     {"draft", {"angle", "mode", "pull_dir", "plane_point", "plane_normal", "body"}},
-    {"hole", join(BORE_KEYS, {"world_points", "nx", "ny", "dx", "dy"})},
+    {"hole", join(BORE_KEYS, {"world_points", "nx", "ny", "dx", "dy", "tip_angle"})},
     {"bolt_circle", join(BORE_KEYS, {"count", "pcd", "bolt_circle_d", "start_angle",
                                      "world_center"})},
     {"rib", {"thickness", "body", "side", "draft", "flip"}},

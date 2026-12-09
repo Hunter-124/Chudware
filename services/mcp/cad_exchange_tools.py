@@ -275,10 +275,11 @@ def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float]) -> Opt
         r = cb.call("doc_apply_ops", {"doc_id": doc_id, "ops": ops})
     except CoreError as e:
         return f"feature rebuild failed: {e}"
-    failed = [s.get("id") for s in ((r.get("rebuild") or {}).get("feature_status") or [])
+    failed = [f"{s.get('id')} ({s.get('error') or 'no reason given'})"
+              for s in ((r.get("rebuild") or {}).get("feature_status") or [])
               if isinstance(s, dict) and not s.get("ok")]
     if failed:
-        return f"features {failed[:5]} failed to rebuild"
+        return f"features failed to rebuild: {'; '.join(failed[:3])}"
     if not sw_volume:
         return None
     try:

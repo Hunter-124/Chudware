@@ -8710,9 +8710,17 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     depth = num_or_expr(feat.at("depth"), env);
                     if (!(depth > 0.0))
                         throw std::runtime_error("hole: blind depth must be > 0");
+                    // Drill point below the bore (SolidWorks' blind holes: 118 deg).
+                    if (feat.contains("tip_angle")) {
+                        dims.tip_angle_deg = num_or_expr(feat.at("tip_angle"), env);
+                        if (!(dims.tip_angle_deg >= 0.0 && dims.tip_angle_deg < 180.0))
+                            throw std::runtime_error("hole: tip_angle must be in [0, 180)");
+                    }
                 } else {
                     throw std::runtime_error("hole: unknown end '" + end + "'");
                 }
+                if (end != "blind" && feat.contains("tip_angle"))
+                    throw std::runtime_error("hole: tip_angle applies to blind holes only");
 
                 // --- build every position's tool, union into one, then cut ---
                 const double lift = 0.05;  // tool mouth sits just above the face

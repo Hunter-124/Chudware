@@ -15,6 +15,8 @@ Geometry addressing:
 
 from __future__ import annotations
 
+import math
+
 from typing import Any
 
 from services.sw_import.sw_feature_import import (
@@ -129,8 +131,12 @@ def _region_centroid(f: SWFeature) -> list[float]:
             pts.extend(e.data.get("points", []))
     if not pts:
         return [0.0, 0.0]
-    return [round(sum(p[0] for p in pts) / len(pts), 6),
-            round(sum(p[1] for p in pts) / len(pts), 6)]
+    c = [round(sum(p[0] for p in pts) / len(pts), 6), round(sum(p[1] for p in pts) / len(pts), 6)]
+    if (f.plane or {}).get("principal") not in _PRINCIPAL_PLANE:
+        tilted = _tilted_plane(f)
+        if tilted:
+            c = _turn_entity({"type": "point", "p": c}, tilted[2])["p"]
+    return c
 
 
 def _plane_offset(f: SWFeature) -> float:
@@ -139,6 +145,57 @@ def _plane_offset(f: SWFeature) -> float:
     # model->sketch translation; the offset magnitude is the in-normal component. For a principal
     # plane the relevant component is the largest |trans|. Sign is validated geometrically.
     return max((abs(tr[0]), abs(tr[1]), abs(tr[2])))
+
+
+def _dir_T(v):
+    """A SolidWorks model direction -> engine direction (SW Y-up -> engine Z-up)."""
+    return [v[0], -v[2], v[1]]
+
+
+def _tilted_plane(f: SWFeature):
+    """(engine origin, engine normal, turn deg) of a sketch on a non-principal plane.
+
+    SolidWorks keeps model -> sketch as row vectors (sketch = model . rot + trans), so the
+    sketch's x/y axes and normal are rot's columns. The engine's point_normal plane takes its
+    u axis from world X (Y when the normal is X); `turn` is the angle from that u to the
+    sketch's x, which rotates the sketch coordinates into the engine plane's."""
+    rot, tr = (f.plane or {}).get("rot"), (f.plane or {}).get("trans_mm")
+    if not rot or not tr:
+        return None
+    col = lambda j: [rot[j], rot[3 + j], rot[6 + j]]
+    sx, n = _dir_T(col(0)), _dir_T(col(2))
+    o = [-sum(tr[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
+    ln = math.sqrt(sum(x * x for x in n))
+    if ln < 1e-9:
+        return None
+    n = [x / ln for x in n]
+    ref = [1.0, 0.0, 0.0] if abs(n[0]) <= 1 - 1e-9 else [0.0, 1.0, 0.0]
+    k = sum(a * b for a, b in zip(ref, n))
+    u = [ref[i] - k * n[i] for i in range(3)]
+    lu = math.sqrt(sum(x * x for x in u))
+    u = [x / lu for x in u]
+    v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+    turn = math.degrees(math.atan2(sum(a * b for a, b in zip(sx, v)),
+                                   sum(a * b for a, b in zip(sx, u))))
+    return _T(o), [round(x, 12) for x in n], round(turn, 9)
+
+
+def _turn_entity(ent: dict, turn: float) -> dict:
+    """A sketch entity with its 2D coordinates rotated by `turn` degrees about the sketch origin."""
+    if not turn:
+        return ent
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    rp = lambda p: [round(p[0] * c - p[1] * s, 9), round(p[0] * s + p[1] * c, 9)]
+    out = dict(ent)
+    for key in ("p1", "p2", "center", "point", "p"):
+        if isinstance(out.get(key), list) and len(out[key]) == 2:
+            out[key] = rp(out[key])
+    if isinstance(out.get("points"), list):
+        out["points"] = [rp(p) for p in out["points"]]
+    for key in ("start", "end"):
+        if out.get("type") == "arc" and isinstance(out.get(key), (int, float)):
+            out[key] = round((out[key] + turn) % 360.0, 9)
+    return out
 
 
 def _sketch_ops(f: SWFeature, op_index: int,
@@ -151,14 +208,24 @@ def _sketch_ops(f: SWFeature, op_index: int,
     refs: dict[str, Any] = {}
     pre_ops: list[dict] = []
 
+    entities = [_entity_dict(e) for e in f.entities]
+    turn = 0.0
     if principal not in _PRINCIPAL_PLANE:
-        unsupported.append(SWUnsupported(
-            f.sw_name, f.sw_type,
-            f"sketch is on a non-principal / tilted plane (orientation={principal!r}); "
-            "only Front/Top/Right-parallel sketches are reconstructed so far"))
-        return None
-
-    if sel_type == 2:  # on a model face
+        tilted = _tilted_plane(f)
+        if tilted is None:
+            unsupported.append(SWUnsupported(
+                f.sw_name, f.sw_type, "sketch plane placement could not be read"))
+            return None
+        origin, normal, turn = tilted
+        # The exact datum, then the sketch's own coordinates turned into its (u, v) axes.
+        pre_ops.append({
+            "op": "add_feature",
+            "feature": {"type": "plane", "name": f"{f.sw_name}_Plane",
+                        "params": {"method": "point_normal"},
+                        "refs": {"origin": origin, "normal": normal}}})
+        refs["plane"] = {"kind": "datum", "feature": f"${op_index}"}
+        entities = [_turn_entity(e, turn) for e in entities]
+    elif sel_type == 2:  # on a model face
         side = _FACE_SIDE[principal][0]
         refs["plane"] = {"of": "face", "side": side}
     else:              # on a datum plane (principal, possibly offset)
@@ -187,12 +254,27 @@ def _sketch_ops(f: SWFeature, op_index: int,
 
     sketch_idx = op_index + len(pre_ops)
     constraints = []
+    quarter = round(turn / 90.0)
+    axis_kept = abs(turn - 90.0 * quarter) < 1e-6
+    dropped_axis = 0
     for c in f.constraints:
         # Engine constraints need their full operand set; SW relations that referenced model
         # geometry (edges/faces) lose an operand here, so keep only fully-mapped ones.
         need = _CONSTRAINT_MIN_REFS.get(c.type, 1)
         if c.type in _NONDIM_CONSTRAINTS and len(c.refs) >= need:
-            constraints.append({"id": f"c{len(constraints)}", "type": c.type, "refs": list(c.refs)})
+            typ = c.type
+            if typ in ("horizontal", "vertical") and turn:
+                # Turned sketch axes: a quarter turn swaps them, any other angle has no match.
+                if not axis_kept:
+                    dropped_axis += 1
+                    continue
+                if quarter % 2:
+                    typ = "vertical" if typ == "horizontal" else "horizontal"
+            constraints.append({"id": f"c{len(constraints)}", "type": typ, "refs": list(c.refs)})
+    if dropped_axis:
+        unsupported.append(SWUnsupported(
+            f.sw_name, f.sw_type, f"{dropped_axis} horizontal/vertical relation(s) dropped: the "
+            "sketch's axes are turned against its rebuilt plane's", severity="degraded"))
     # DRIVING DIMENSIONS -> editable dimensional constraints. Diameter/radial dims are linked to
     # their circle/arc by value-matching (robust when sizes are distinct); linear dims aren't linked
     # yet (need the SW reference entities) and are reported degraded.
@@ -207,7 +289,7 @@ def _sketch_ops(f: SWFeature, op_index: int,
     ops.append({
         "op": "add_feature",
         "feature": {"type": "sketch", "name": f.sw_name,
-                    "params": {"entities": [_entity_dict(e) for e in f.entities],
+                    "params": {"entities": entities,
                                "constraints": constraints}, "refs": refs},
     })
     return ops, (sketch_idx - op_index)
@@ -273,6 +355,11 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             params: dict[str, Any] = {"mode": mode, "end": end}
             if "depth" in f.params:
                 params["depth"] = {"value": f.params["depth"], "expr": None}
+            if end != "mid_plane":
+                # SolidWorks extrudes a boss along the sketch normal and a cut against it
+                # (into the part), ReverseDirection flipping either; the engine goes along the
+                # normal unless `flip`.
+                params["flip"] = bool(f.params.get("reversed")) != (mode == "cut")
             region = {"kind": "region", "sketch": f"${sketch_op_index[src]}",
                       "centroid": _region_centroid(part.by_name[src]), "hint_index": 0}
             ops.append({"op": "add_feature",
@@ -402,6 +489,23 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                                     "refs": {"plane": plane, "features": seeds}}})
             _record(f.sw_name)
 
+        elif f.kind == "hole":
+            groups = _hole_groups(f.params.get("holes") or [])
+            if not groups:
+                unsupported.append(SWUnsupported(
+                    f.sw_name, f.sw_type, "no face of it is left in the part (later features "
+                    "removed it), so it is not rebuilt", severity="degraded"))
+                continue
+            for k, (spec, entries) in enumerate(groups):
+                params = {key: ({"value": v, "expr": None} if isinstance(v, float) else v)
+                          for key, v in spec.items() if key != "direction"}
+                params["world_points"] = [_T(p) for p in entries]
+                ops.append({"op": "add_feature", "feature": {
+                    "type": "hole", "name": f.sw_name if k == 0 else f"{f.sw_name} ({k + 1})",
+                    "params": params,
+                    "refs": {"face": {"of": "face", "near": _T(entries[0]), "count": 1}}}})
+            _record(f.sw_name)
+
         elif f.kind in ("plane", "axis"):
             # Datum planes used only as sketch supports are folded into sketch offsets; emit nothing.
             # (A standalone/visible datum could be added later; not needed for reconstruction.)
@@ -514,6 +618,23 @@ def resolve_native(path: str, provenance=None) -> dict:
     blocking, degraded = _split(t["unsupported"])
     return {"name": part.name, "blocking": blocking, "degraded": degraded, "ops": t["ops"],
             "feature_count": len(part.features)}
+
+
+def _hole_groups(holes: list[dict]) -> list[tuple[dict, list]]:
+    """Holes of one Hole Wizard feature grouped into engine hole features: the same hole
+    (style, sizes, end, direction) entered on the same plane, in the order SolidWorks lists them."""
+    out: list[tuple[dict, list]] = []
+    for h in holes:
+        spec = {k: v for k, v in h.items() if k != "entry"}
+        d = h["direction"]
+        level = round(sum(x * y for x, y in zip(h["entry"], d)), 4)
+        for s, entries in out:
+            if s == spec and round(sum(x * y for x, y in zip(entries[0], d)), 4) == level:
+                entries.append(h["entry"])
+                break
+        else:
+            out.append((spec, [h["entry"]]))
+    return out
 
 
 def _revolve_axis(sketch: SWFeature, unsupported: list[SWUnsupported],

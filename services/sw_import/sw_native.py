@@ -525,6 +525,7 @@ _KW_KIND = {
     ("Feature", "CirPattern"): ("CirPattern", "circular_pattern"),
     ("Feature", "Mirror"): ("MirrorPattern", "mirror"),
     ("Feature", "Loft"): ("Blend", "loft"),
+    ("HoleWizard", ""): ("HoleWzd", "hole"),
 }
 
 
@@ -543,6 +544,8 @@ def _kind_of(k: C.KwNode) -> tuple[str, Optional[str]]:
         return ("ICE", "cut") if k.attrs.get("DissectableRoot") == "true" else ("Extrusion", "extrude")
     if k.tag == "Cut" and not k.type:
         return ("ICE", "cut")
+    if k.tag == "HoleWizard":
+        return ("HoleWzd", "hole")
     return (k.type or k.tag, None)
 
 
@@ -771,10 +774,23 @@ def _mirror(f, rec, params, geo, sketch) -> Optional[str]:
     return None
 
 
+def _hole_wizard(f, rec, params, geo, sketch) -> Optional[str]:
+    """A Hole Wizard feature's holes, measured from the faces it cut (see Geometry.holes)."""
+    if geo is None:
+        return "hole wizard holes need the part's body provenance"
+    if not geo._made_by(rec.kw.id):
+        f.params["holes"] = []     # later features cut every face it made: nothing to rebuild
+        return None
+    f.params["holes"] = geo.holes(rec.kw.id)
+    if not f.params["holes"]:
+        return "could not measure the hole wizard's holes (non-drilled hole type)"
+    return None
+
+
 _FEATURE_READERS = {
     "extrude": _extrude, "cut": _extrude, "revolve": _revolve, "fillet": _fillet,
     "chamfer": _chamfer, "shell": _shell, "linear_pattern": _linear_pattern,
-    "circular_pattern": _circular_pattern, "mirror": _mirror,
+    "circular_pattern": _circular_pattern, "mirror": _mirror, "hole": _hole_wizard,
 }
 
 
@@ -802,6 +818,13 @@ def _unit(v):
 
 def _mean(pts):
     return [sum(p[i] for p in pts) / len(pts) for i in range(3)] if pts else None
+
+
+def _line_dist(o, a, p) -> float:
+    """Distance from p to the line through o along unit a."""
+    w = _sub(p, o)
+    h = _dot(w, a)
+    return math.sqrt(max(0.0, _dot(w, w) - h * h))
 
 
 def _circumcentre(a, b, c):
@@ -999,6 +1022,109 @@ class Geometry:
     def _touches_shell(self, face: dict, feature_id: int) -> bool:
         return any(n in self.faces and self._feature_of(self.faces[n]) == feature_id
                    for n in face.get("neighbours", []))
+
+    def holes(self, feature_id: int) -> list[dict]:
+        """The drilled holes a Hole Wizard feature made, measured from its faces: per axis, the
+        entry centre, drill direction (into the material), style, diameter, end condition,
+        depth, counterbore/countersink and drill-point angle (model mm / degrees).
+
+        The faces of one hole share an axis; their circle edges give where along it each face
+        starts and ends and its radius there. An edge to a face of another feature is an opening:
+        a hole open at both ends goes through (entered from its wider end), else it is blind,
+        entered from its opening."""
+        groups: list[dict] = []
+        for f in self._made_by(feature_id):
+            s = f["surface"]
+            if s.get("type") in ("cylinder", "cone"):
+                a, o = _unit(s["axis"]), s["origin"]
+            elif s.get("type") == "plane":
+                cs = [e["centre_mm"] for e in self.edges_of.get(f["id"], []) if e.get("centre_mm")]
+                if not cs:
+                    continue
+                a, o = _unit(s["normal"]), cs[0]
+            else:
+                return []
+            g = next((g for g in groups if abs(abs(_dot(g["a"], a)) - 1) < 1e-6
+                      and _line_dist(g["o"], g["a"], o) < 1e-4), None)
+            if g is None:
+                g = {"a": a, "o": o, "faces": []}
+                groups.append(g)
+            g["faces"].append(f)
+        return [h for h in (self._hole(g, feature_id) for g in groups) if h]
+
+    def _hole(self, g: dict, feature_id: int) -> Optional[dict]:
+        a, o = g["a"], g["o"]
+        ids = {f["id"] for f in g["faces"]}
+        spans, openings = [], []           # (type, t0, r0, t1, r1); (t, r) of opening circles
+        for f in g["faces"]:
+            circ = []
+            for e in self.edges_of.get(f["id"], []):
+                if not e.get("centre_mm") or not e.get("midpoint_chord_mm"):
+                    continue
+                t = _dot(_sub(e["centre_mm"], o), a)
+                r = _line_dist(o, a, e["midpoint_chord_mm"])
+                circ.append((t, r))
+                others = [x for x in e.get("faces") or [] if x not in ids]
+                if any(self._feature_of(self.faces[x]) != feature_id
+                       for x in others if x in self.faces):
+                    openings.append((t, r))
+            if not circ:
+                return None
+            circ.sort()
+            typ = f["surface"]["type"]
+            if typ == "cone" and len({round(t, 6) for t, _ in circ}) == 1:
+                # A drill point: one circle, the apex on the axis beyond it.
+                t0, r0 = circ[0]
+                half = abs(f["surface"].get("half_angle") or 0.0)
+                if half <= 0:
+                    return None
+                side = 1 if _dot(_sub(self.face_point(f) or f["surface"]["origin"], o), a) >= t0 \
+                    else -1
+                spans.append(("tip", t0, r0, t0 + side * r0 / math.tan(half), 0.0))
+            else:
+                (t0, r0), (t1, r1) = circ[0], circ[-1]
+                spans.append((typ, t0, r0, t1, r1))
+        if not openings:
+            return None
+        ts = [t for sp in spans for t in (sp[1], sp[3])]
+        lo, hi = min(ts), max(ts)
+        open_lo = [r for t, r in openings if abs(t - lo) < 1e-4]
+        open_hi = [r for t, r in openings if abs(t - hi) < 1e-4]
+        through = bool(open_lo and open_hi)
+        if not open_lo and not open_hi:
+            return None
+        entry_hi = (max(open_hi) > max(open_lo) + 1e-6) if through else bool(open_hi)
+        sign, t_entry = (-1.0, hi) if entry_hi else (1.0, lo)
+        d = [sign * x for x in a]
+        prof = sorted(((typ, sign * (t0 - t_entry), r0, sign * (t1 - t_entry), r1)
+                       for typ, t0, r0, t1, r1 in spans), key=lambda p: min(p[1], p[3]))
+        prof = [(typ, *((u0, r0, u1, r1) if u0 <= u1 else (u1, r1, u0, r0)))
+                for typ, u0, r0, u1, r1 in prof]
+        cyls = [p for p in prof if p[0] == "cylinder"]
+        if not cyls:
+            return None
+        bore = max(cyls, key=lambda p: p[3])
+        hole = {"entry": [round(o[i] + t_entry * a[i], 6) for i in range(3)],
+                "direction": [round(x, 9) for x in d], "style": "simple",
+                "diameter": round(2 * bore[2], 6)}
+        mouth = [p for p in prof if p is not bore and abs(p[1]) < 1e-4]
+        cb = next((p for p in mouth if p[0] == "cylinder" and p[2] > bore[2] + 1e-6), None)
+        cs = next((p for p in mouth if p[0] == "cone" and p[2] > p[4] + 1e-6), None)
+        if cb:
+            hole.update(style="cbore", cbore_d=round(2 * cb[2], 6), cbore_depth=round(cb[3], 6))
+        elif cs:
+            hole.update(style="csink", csink_d=round(2 * cs[2], 6),
+                        csink_angle=round(2 * math.degrees(math.atan2(cs[2] - cs[4],
+                                                                      cs[3] - cs[1])), 6))
+        if through:
+            hole["end"] = "through_all"
+        else:
+            hole.update(end="blind", depth=round(bore[3], 6))
+            # A drill point narrows away from the entry to its apex below the bore.
+            tip = next((p for p in prof if p[0] == "tip" and p[4] == 0.0 and p[3] > p[1]), None)
+            if tip and abs(tip[1] - bore[3]) < 1e-4:
+                hole["tip_angle"] = round(2 * math.degrees(math.atan2(tip[2], tip[3] - tip[1])), 6)
+        return hole
 
     def seed_names_ids(self, feature_id: int) -> list[int]:
         ids: list[int] = []

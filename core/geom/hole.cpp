@@ -41,6 +41,17 @@ TopoDS_Shape make_hole_tool(const Eigen::Vector3d& origin,
     TopoDS_Shape tool = BRepPrimAPI_MakeCylinder(ax, r, dims.depth).Shape();
     if (tool.IsNull()) return TopoDS_Shape();
 
+    if (dims.tip_angle_deg > 0.0) {
+        // Drill point: a cone from the shaft's end narrowing to its apex on the axis.
+        const double t = std::tan(radians(dims.tip_angle_deg / 2.0));
+        const Eigen::Vector3d end = origin + dims.depth * drill_dir.normalized();
+        gp_Ax2 tip_ax(gp_Pnt(end.x(), end.y(), end.z()),
+                      gp_Dir(drill_dir.x(), drill_dir.y(), drill_dir.z()));
+        TopoDS_Shape tip = BRepPrimAPI_MakeCone(tip_ax, r, 0.0, r / (t > 1e-9 ? t : 1e-9)).Shape();
+        if (tip.IsNull()) return TopoDS_Shape();
+        tool = fuse(tool, tip);
+    }
+
     if (style == HoleStyle::Cbore) {
         // Wider, shallow cylinder at the mouth (the counterbore pocket).
         const double cb_r = dims.cbore_d / 2.0;

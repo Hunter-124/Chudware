@@ -1165,6 +1165,26 @@ class OmpEventMapperTests(unittest.TestCase):
         self.assertEqual(mixed_kind, "sub_run")
         self.assertLessEqual(len(mixed["detail"]), 4096)
 
+    def test_omp_session_events_map_to_readable_rows_not_raw_json(self):
+        self.assertEqual(map_rpc_frame({"type": "advisor_yielded"}, CTX), [])
+        cases = {
+            "Continued on fallback model anthropic/claude-sonnet-5-5":
+                {"type": "retry_fallback_succeeded", "model": "anthropic/claude-sonnet-5-5"},
+            "Applied rules: no-mocks, units":
+                {"type": "ttsr_triggered", "rules": [{"name": "no-mocks"}, {"name": "units"}]},
+            "Goal budget limited: ship the bracket":
+                {"type": "goal_updated", "goal": {"objective": "ship the bracket",
+                                                   "status": "budget-limited"}},
+            "Goal cleared": {"type": "goal_updated", "goal": None, "state": None},
+        }
+        for text, frame in cases.items():
+            kind, payload = one(frame)
+            self.assertEqual(kind, "status")
+            self.assertEqual(payload["text"], text)
+            self.assertNotIn("rpc_event", payload)
+        _kind, fallback = one({"type": "retry_fallback_applied", "from": "a/x", "to": "b/y"})
+        self.assertEqual(fallback["purpose"], "Fallback · b/y")
+
     def test_recorded_custom_tool_lifecycle_retains_start_arguments_and_intent(self):
         state = RpcFrameState()
         read_url = "https://grabcad.com/library/servo-motor-mg90s-2"

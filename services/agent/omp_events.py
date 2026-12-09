@@ -1734,6 +1734,27 @@ def map_rpc_frame(
             return []
         return [("agent.steer", _linked(link, steer_id=steer_id, status=status))]
 
+    # OMP session events with no feed row of their own. Without these they fell
+    # through to _unknown() and showed their raw JSON in the chat.
+    if event == "advisor_yielded":
+        return []
+    if event == "retry_fallback_succeeded":
+        model = _str(data, "model", limit=160)
+        return [_status(link, "notice", "Continued on fallback model" + (f" {model}" if model else ""))]
+    if event == "ttsr_triggered":
+        rules = data.get("rules") if isinstance(data.get("rules"), list) else []
+        names = [_str(rule, "name", limit=80) for rule in rules[:8] if isinstance(rule, Mapping)]
+        names = [name for name in names if name]
+        return [_status(link, "notice", "Applied rule" + ("s" if len(names) != 1 else "")
+                        + (": " + ", ".join(names) if names else ""))]
+    if event == "goal_updated":
+        goal = data.get("goal") if isinstance(data.get("goal"), Mapping) else {}
+        objective = _str(goal, "objective", limit=_MAX_LABEL)
+        status = _str(goal, "status", limit=40).replace("-", " ")
+        if not objective:
+            return [_status(link, "notice", "Goal cleared")]
+        return [_status(link, "notice", f"Goal {status or 'updated'}: {objective}")]
+
     deltas = {
         "assistant_delta",
         "message_delta",
@@ -2129,7 +2150,7 @@ def map_rpc_frame(
         work.setdefault(
             "id", _str(data, "fallbackId", "fallback_id") or "fallback:" + link["id"]
         )
-        target = _str(data, "toModel", "to_model", "model", "provider", limit=160)
+        target = _str(data, "toModel", "to_model", "to", "model", "provider", limit=160)
         work.setdefault("purpose", "Fallback" + (f" · {target}" if target else ""))
         return [_subrun(work, ctx, event, "done", "Fallback")]
 

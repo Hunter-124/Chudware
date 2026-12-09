@@ -49,7 +49,8 @@ function attributeLists(parsed) {
 // [tag, featureId, stamp, 0, index, ...] groups. The stamp is a Unix time (when the feature was
 // made, so groups of one face can carry different stamps); a group starts at positive tag and
 // feature values followed by a stamp and a zero.
-const isStamp = v => v >= 1e9 && v < 2 ** 31;
+// (Seconds since 1970: files from 2000 carry ~9.5e8; SolidWorks dates from 1995.)
+const isStamp = v => v >= 7.5e8 && v < 2 ** 31;
 function records(ints) {
   if (!ints || ints.length < 4) return [];
   const starts = [];

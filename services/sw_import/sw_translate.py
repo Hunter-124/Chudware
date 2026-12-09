@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 
-from typing import Any
+from typing import Any, Optional
 
 from services.sw_import.sw_feature_import import (
     SWComponent, SWFeature, SWPart, SWUnsupported, extract_part)
@@ -33,10 +33,6 @@ _PLANE_BASIS = {
 }
 
 
-def _to_engine_3d(principal: str, uv, offset: float = 0.0):
-    """Map a sketch 2D point (u,v) on a principal plane to an engine-space 3D point."""
-    eu, ev, n = _PLANE_BASIS[principal]
-    return [uv[0] * eu[i] + uv[1] * ev[i] + offset * n[i] for i in range(3)]
 
 
 def _T(p):
@@ -49,10 +45,6 @@ def _near_edges(model_points):
     return [{"of": "edge", "near": _T(p), "count": 1} for p in model_points]
 
 
-def _to_engine_dir(principal: str, duv):
-    """Map a sketch 2D direction (du,dv) on a principal plane to an engine-space 3D direction."""
-    eu, ev, _ = _PLANE_BASIS[principal]
-    return [duv[0] * eu[i] + duv[1] * ev[i] for i in range(3)]
 # Geometric relations the engine accepts with no driving value (purely positional).
 _NONDIM_CONSTRAINTS = {
     "coincident", "horizontal", "vertical", "parallel", "perpendicular", "tangent",
@@ -68,8 +60,6 @@ _CONSTRAINT_MIN_REFS = {
     "equal": 2, "concentric": 2, "coradial": 2, "midpoint": 2, "symmetric": 3, "point_on": 2,
     "horizontal": 1, "vertical": 1, "fix": 1,
 }
-# Which engine face-side a principal sketch-plane orientation corresponds to, by offset sign.
-_FACE_SIDE = {"top": ("top", "bottom"), "front": ("front", "back"), "right": ("right", "left")}
 
 
 def _entity_dict(e) -> dict:
@@ -115,6 +105,93 @@ def _match_round(f: SWFeature, radius: float):
     return hits[0] if len(hits) == 1 else None
 
 
+def _loops(f: SWFeature) -> Optional[list[list[tuple[float, float]]]]:
+    """The sketch's closed contours as polygons (sketch mm), or None when its profile
+    entities do not chain into closed loops."""
+    segs = []
+    for e in f.entities:
+        if e.construction or e.type == "point":
+            continue
+        d = e.data
+        if e.type == "circle":
+            (cx, cy), r = d["center"], d["radius"]
+            segs.append([(cx + r * math.cos(2 * math.pi * k / 64),
+                          cy + r * math.sin(2 * math.pi * k / 64)) for k in range(65)])
+        elif e.type == "line":
+            segs.append([tuple(d["p1"]), tuple(d["p2"])])
+        elif e.type == "arc":
+            (cx, cy), r = d["center"], d["radius"]
+            a0, a1 = math.radians(d["start"]), math.radians(d["end"])
+            if d.get("ccw", True):
+                sweep = (a1 - a0) % (2 * math.pi)
+            else:
+                sweep = -((a0 - a1) % (2 * math.pi))
+            n = max(2, int(abs(sweep) / (math.pi / 32)) + 1)
+            segs.append([(cx + r * math.cos(a0 + sweep * k / n),
+                          cy + r * math.sin(a0 + sweep * k / n)) for k in range(n + 1)])
+        else:
+            return None
+    tol = 1e-4
+    same = lambda p, q: abs(p[0] - q[0]) < tol and abs(p[1] - q[1]) < tol
+    loops = []
+    while segs:
+        loop = segs.pop(0)
+        while not same(loop[0], loop[-1]):
+            nxt = next((i for i, s in enumerate(segs) if same(s[0], loop[-1]) or
+                        same(s[-1], loop[-1])), None)
+            if nxt is None:
+                return None
+            s = segs.pop(nxt)
+            loop += (s if same(s[0], loop[-1]) else s[::-1])[1:]
+        loops.append(loop)
+    return loops
+
+
+def _inside(p, poly) -> bool:
+    c = False
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:]):
+        if (y0 > p[1]) != (y1 > p[1]) and p[0] < x0 + (p[1] - y0) * (x1 - x0) / (y1 - y0):
+            c = not c
+    return c
+
+
+def _region_points(f: SWFeature) -> list[list[float]]:
+    """A point inside each region SolidWorks extrudes from a sketch: every contour at an even
+    nesting depth, minus the contours directly inside it. Each point is the middle of the widest
+    inside stretch of a few horizontal lines across the region; in the engine plane's axes."""
+    loops = _loops(f)
+    if not loops:
+        return [_region_centroid(f)]
+    depth = [sum(_inside(l[0], o) for j, o in enumerate(loops) if j != i)
+             for i, l in enumerate(loops)]
+    pts = []
+    for i, outer in enumerate(loops):
+        if depth[i] % 2:
+            continue
+        holes = [l for j, l in enumerate(loops)
+                 if depth[j] == depth[i] + 1 and _inside(l[0], outer)]
+        ys = [p[1] for p in outer]
+        best = None
+        for k in range(1, 10):
+            y = min(ys) + (max(ys) - min(ys)) * (k / 10 + 0.0123)
+            xs = sorted(x0 + (y - y0) * (x1 - x0) / (y1 - y0)
+                        for poly in [outer] + holes
+                        for (x0, y0), (x1, y1) in zip(poly, poly[1:])
+                        if (y0 > y) != (y1 > y))
+            for a, b in zip(xs[::2], xs[1::2]):
+                if best is None or b - a > best[0]:
+                    best = (b - a, [round((a + b) / 2, 6), round(y, 6)])
+        if best:
+            pts.append(best[1])
+    if not pts:
+        return [_region_centroid(f)]
+    if _principal_offset(f) is None:
+        tilted = _tilted_plane(f)
+        if tilted:
+            pts = [_turn_entity({"type": "point", "p": p}, tilted[2])["p"] for p in pts]
+    return pts
+
+
 def _region_centroid(f: SWFeature) -> list[float]:
     """A point inside the sketch's profile (engine uses it to pick the region to extrude)."""
     pts: list[list[float]] = []
@@ -132,19 +209,44 @@ def _region_centroid(f: SWFeature) -> list[float]:
     if not pts:
         return [0.0, 0.0]
     c = [round(sum(p[0] for p in pts) / len(pts), 6), round(sum(p[1] for p in pts) / len(pts), 6)]
-    if (f.plane or {}).get("principal") not in _PRINCIPAL_PLANE:
+    if _principal_offset(f) is None:
         tilted = _tilted_plane(f)
         if tilted:
             c = _turn_entity({"type": "point", "p": c}, tilted[2])["p"]
     return c
 
 
-def _plane_offset(f: SWFeature) -> float:
-    """Perpendicular offset (mm) of the sketch plane from the principal plane through the origin."""
-    tr = (f.plane or {}).get("trans_mm") or [0, 0, 0]
-    # model->sketch translation; the offset magnitude is the in-normal component. For a principal
-    # plane the relevant component is the largest |trans|. Sign is validated geometrically.
-    return max((abs(tr[0]), abs(tr[1]), abs(tr[2])))
+def _frame(f: SWFeature):
+    """(origin, x axis, y axis, normal) of a sketch in SolidWorks model space, or None.
+    SolidWorks keeps model -> sketch as row vectors (sketch = model . rot + trans): the sketch
+    axes are rot's columns and its origin is -trans . rot^T."""
+    rot, tr = (f.plane or {}).get("rot"), (f.plane or {}).get("trans_mm")
+    if not rot or len(rot) < 9 or not tr:
+        return None
+    col = lambda j: [rot[j], rot[3 + j], rot[6 + j]]
+    o = [-sum(tr[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
+    return o, col(0), col(1), col(2)
+
+
+def _principal_offset(f: SWFeature) -> Optional[float]:
+    """The signed offset (mm) of a sketch's plane along its principal engine plane's normal,
+    when the sketch's axes are exactly that plane's (u, v, normal); else None (the sketch is
+    rebuilt on an exact point_normal datum instead)."""
+    principal = (f.plane or {}).get("principal")
+    fr = _frame(f)
+    if principal not in _PLANE_BASIS or fr is None:
+        return None
+    o, sx, sy, n = fr
+    for want, got in zip(_PLANE_BASIS[principal], (sx, sy, n)):
+        if any(abs(a - b) > 1e-6 for a, b in zip(want, _dir_T(got))):
+            return None
+    return sum(a * b for a, b in zip(_T(o), _PLANE_BASIS[principal][2]))
+
+
+def _sketch_point_engine(f: SWFeature, uv) -> list[float]:
+    """A sketch 2D point (mm) in engine world coordinates."""
+    o, sx, sy, _ = _frame(f)
+    return _T([o[i] + uv[0] * sx[i] + uv[1] * sy[i] for i in range(3)])
 
 
 def _dir_T(v):
@@ -204,13 +306,13 @@ def _sketch_ops(f: SWFeature, op_index: int,
     always ops[0]: an offset datum plane may be emitted first. Returns None if unsupported."""
     plane = f.plane or {}
     principal = plane.get("principal")
-    sel_type = plane.get("sel_type")
     refs: dict[str, Any] = {}
     pre_ops: list[dict] = []
 
     entities = [_entity_dict(e) for e in f.entities]
     turn = 0.0
-    if principal not in _PRINCIPAL_PLANE:
+    offset = _principal_offset(f)
+    if offset is None:
         tilted = _tilted_plane(f)
         if tilted is None:
             unsupported.append(SWUnsupported(
@@ -221,16 +323,15 @@ def _sketch_ops(f: SWFeature, op_index: int,
         pre_ops.append({
             "op": "add_feature",
             "feature": {"type": "plane", "name": f"{f.sw_name}_Plane",
-                        "params": {"method": "point_normal"},
-                        "refs": {"origin": origin, "normal": normal}}})
+                        "params": {"method": "point_normal", "origin": origin,
+                                   "normal": normal}}})
         refs["plane"] = {"kind": "datum", "feature": f"${op_index}"}
         entities = [_turn_entity(e, turn) for e in entities]
-    elif sel_type == 2:  # on a model face
-        side = _FACE_SIDE[principal][0]
-        refs["plane"] = {"of": "face", "side": side}
-    else:              # on a datum plane (principal, possibly offset)
-        off = _plane_offset(f)
-        if off > 1e-6:
+    else:
+        # On its principal plane, or an exact offset datum of it (also for a sketch on a model
+        # face: the datum is where the face was when the sketch was made).
+        off = round(offset, 9)
+        if abs(off) > 1e-6:
             # Rebuild the SolidWorks offset RefPlane as a real datum, then sketch on it.
             pre_ops.append({
                 "op": "add_feature",
@@ -314,21 +415,28 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
     unsupported: list[SWUnsupported] = []
     # op index of the sketch feature, by SolidWorks sketch name, for profile/section references.
     sketch_op_index: dict[str, int] = {}
-    # op index of EVERY reconstructed feature's primary op, for pattern/mirror seed references.
-    feature_op_index: dict[str, int] = {}
+    # The op indices EVERY reconstructed feature became (one SolidWorks feature can become
+    # several engine features), for pattern/mirror seed references.
+    feature_ops: dict[str, list[int]] = {}
 
-    def _record(name):
-        feature_op_index[name] = len(ops) - 1
+    def _record(name, count=1):
+        feature_ops[name] = list(range(len(ops) - count, len(ops)))
 
     def _seed_refs(seed_names):
         """Engine FeatList refs ($-ops) for a pattern/mirror's seed feature names; None if any
         seed wasn't reconstructed."""
-        out = []
-        for nm in seed_names:
-            if nm not in feature_op_index:
-                return None
-            out.append(f"${feature_op_index[nm]}")
-        return out
+        if any(nm not in feature_ops for nm in seed_names):
+            return None
+        # In history order: a copied cut must come after the copied boss it cuts.
+        return [f"${i}" for i in sorted(i for nm in seed_names for i in feature_ops[nm])]
+
+    def _per_seed(typ, name, params, refs, seeds):
+        """One engine feature per seed: the engine's pattern and mirror copy a single seed."""
+        for k, seed in enumerate(seeds):
+            ops.append({"op": "add_feature",
+                        "feature": {"type": typ, "name": name if k == 0 else f"{name} ({k + 1})",
+                                    "params": params, "refs": {**refs, "features": [seed]}}})
+        _record(name, len(seeds))
 
     for f in part.features:
         if f.kind == "sketch":
@@ -338,7 +446,7 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                 continue
             sk_ops, sketch_local = result
             sketch_op_index[f.sw_name] = base + sketch_local
-            feature_op_index[f.sw_name] = base + sketch_local
+            feature_ops[f.sw_name] = [base + sketch_local]
             ops += sk_ops
 
         elif f.kind in ("extrude", "cut"):
@@ -355,16 +463,19 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             params: dict[str, Any] = {"mode": mode, "end": end}
             if "depth" in f.params:
                 params["depth"] = {"value": f.params["depth"], "expr": None}
+            if "start_offset" in f.params:
+                params["start"] = "offset"
+                params["start_offset"] = {"value": f.params["start_offset"], "expr": None}
             if end != "mid_plane":
                 # SolidWorks extrudes a boss along the sketch normal and a cut against it
                 # (into the part), ReverseDirection flipping either; the engine goes along the
                 # normal unless `flip`.
                 params["flip"] = bool(f.params.get("reversed")) != (mode == "cut")
-            region = {"kind": "region", "sketch": f"${sketch_op_index[src]}",
-                      "centroid": _region_centroid(part.by_name[src]), "hint_index": 0}
+            profile = [{"kind": "region", "sketch": f"${sketch_op_index[src]}", "centroid": c,
+                        "hint_index": 0} for c in _region_points(part.by_name[src])]
             ops.append({"op": "add_feature",
                         "feature": {"type": "extrude", "name": f.sw_name,
-                                    "params": params, "refs": {"profile": [region]}}})
+                                    "params": params, "refs": {"profile": profile}}})
             _record(f.sw_name)
 
         elif f.kind == "revolve":
@@ -378,13 +489,13 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             if axis is None:
                 continue
             ang = f.params.get("angle_deg", 360.0)
-            region = {"kind": "region", "sketch": f"${sketch_op_index[src]}",
-                      "centroid": _region_centroid(sketch), "hint_index": 0}
+            profile = [{"kind": "region", "sketch": f"${sketch_op_index[src]}", "centroid": c,
+                        "hint_index": 0} for c in _region_points(sketch)]
             ops.append({"op": "add_feature",
                         "feature": {"type": "revolve", "name": f.sw_name,
                                     "params": {"mode": f.params.get("mode", "boss"),
                                                "angle": {"value": ang, "expr": None}},
-                                    "refs": {"profile": [region], "axis": axis}}})
+                                    "refs": {"profile": profile, "axis": axis}}})
             _record(f.sw_name)
 
         elif f.kind == "loft":
@@ -450,15 +561,12 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             dir1 = {"kind": "axis", "axis": _T(f.params["dir1_model"])}
             params = {"count1": f.params["count1"],
                       "spacing1": {"value": f.params["spacing1"], "expr": None}}
-            refs = {"dir1": dir1, "features": seeds}
+            refs = {"dir1": dir1}
             if f.params.get("count2"):
                 params["count2"] = f.params["count2"]
                 params["spacing2"] = {"value": f.params["spacing2"], "expr": None}
                 refs["dir2"] = {"kind": "axis", "axis": _T(f.params["dir2_model"])}
-            ops.append({"op": "add_feature",
-                        "feature": {"type": "linear_pattern", "name": f.sw_name,
-                                    "params": params, "refs": refs}})
-            _record(f.sw_name)
+            _per_seed("linear_pattern", f.sw_name, params, refs, seeds)
 
         elif f.kind == "circular_pattern":
             seeds = _seed_refs(f.params.get("seed_names", []))
@@ -466,15 +574,13 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                 unsupported.append(SWUnsupported(
                     f.sw_name, f.sw_type, "circular-pattern seed feature(s) not reconstructed"))
                 continue
+            if "axis_model" not in f.params:
+                continue  # already reported while reading it
             axis = {"kind": "axis", "axis": _T(f.params["axis_model"]),
                     "origin": _T(f.params["axis_origin_model"])}
             params = {"count": f.params["count"],
                       "angle": {"value": f.params.get("angle_deg", 360.0), "expr": None}}
-            ops.append({"op": "add_feature",
-                        "feature": {"type": "circular_pattern", "name": f.sw_name,
-                                    "params": params,
-                                    "refs": {"axis": axis, "features": seeds}}})
-            _record(f.sw_name)
+            _per_seed("circular_pattern", f.sw_name, params, {"axis": axis}, seeds)
 
         elif f.kind == "mirror":
             seeds = _seed_refs(f.params.get("seed_names", []))
@@ -484,17 +590,12 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                     f.sw_name, f.sw_type,
                     "mirror seed feature(s) or mirror plane not reconstructed"))
                 continue
-            ops.append({"op": "add_feature",
-                        "feature": {"type": "mirror", "name": f.sw_name, "params": {},
-                                    "refs": {"plane": plane, "features": seeds}}})
-            _record(f.sw_name)
+            _per_seed("mirror", f.sw_name, {}, {"plane": plane}, seeds)
 
         elif f.kind == "hole":
             groups = _hole_groups(f.params.get("holes") or [])
             if not groups:
-                unsupported.append(SWUnsupported(
-                    f.sw_name, f.sw_type, "no face of it is left in the part (later features "
-                    "removed it), so it is not rebuilt", severity="degraded"))
+                unsupported.append(SWUnsupported(f.sw_name, f.sw_type, "no holes measured"))
                 continue
             for k, (spec, entries) in enumerate(groups):
                 params = {key: ({"value": v, "expr": None} if isinstance(v, float) else v)
@@ -504,7 +605,7 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                     "type": "hole", "name": f.sw_name if k == 0 else f"{f.sw_name} ({k + 1})",
                     "params": params,
                     "refs": {"face": {"of": "face", "near": _T(entries[0]), "count": 1}}}})
-            _record(f.sw_name)
+            _record(f.sw_name, len(groups))
 
         elif f.kind in ("plane", "axis"):
             # Datum planes used only as sketch supports are folded into sketch offsets; emit nothing.
@@ -641,10 +742,9 @@ def _revolve_axis(sketch: SWFeature, unsupported: list[SWUnsupported],
                   feat: SWFeature) -> dict | None:
     """The revolve axis = the single construction centerline in the profile sketch, expressed as an
     explicit engine axis {axis:[dir], origin:[pt]}. Refuses if there isn't exactly one."""
-    principal = (sketch.plane or {}).get("principal")
-    if principal not in _PLANE_BASIS:
+    if _frame(sketch) is None:
         unsupported.append(SWUnsupported(feat.sw_name, feat.sw_type,
-                                         "revolve profile is on a non-principal plane"))
+                                         "revolve profile's sketch plane could not be read"))
         return None
     centerlines = [e for e in sketch.entities if e.construction and e.type == "line"]
     if len(centerlines) != 1:
@@ -654,10 +754,9 @@ def _revolve_axis(sketch: SWFeature, unsupported: list[SWUnsupported],
             f"{len(centerlines)} (axis from a model edge / reference axis not supported yet)"))
         return None
     cl = centerlines[0]
-    off = _plane_offset(sketch) if (sketch.plane or {}).get("sel_type") != 2 else 0.0
     p1, p2 = cl.data["p1"], cl.data["p2"]
-    direction = _to_engine_dir(principal, (p2[0] - p1[0], p2[1] - p1[1]))
-    origin = _to_engine_3d(principal, p1, off)
+    origin = _sketch_point_engine(sketch, p1)
+    direction = [b - a for a, b in zip(origin, _sketch_point_engine(sketch, p2))]
     return {"kind": "axis", "axis": [round(x, 6) for x in direction],
             "origin": [round(x, 6) for x in origin]}
 

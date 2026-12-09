@@ -129,9 +129,10 @@ def parameters(region: bytes) -> dict[str, float | int]:
             continue
         d = struct.unpack_from("<d", region, v)[0]
         i = struct.unpack_from("<i", region, v)[0]
-        # A count is a u32; read as an f64 it is a denormal-sized number (or zero).
+        # A count is a u32; read as an f64 it is a denormal-sized number (or zero), or, when
+        # the bytes after it are not zero, one no SI dimension comes near (older files).
         if (region[v + 4:v + 9] == b"\x00" * 5 and region[v + 9] != 0) or \
-                (abs(d) < 1e-30 and 0 <= i < 1_000_000):
+                ((abs(d) < 1e-30 or not abs(d) < 1e12) and 0 <= i < 1_000_000):
             out[name] = i
         else:
             out[name] = d
@@ -535,6 +536,11 @@ _FOLDER_TYPES = {"Folder", "Planes", "Axes", "Sketches", "Curves", "Attribute-De
 _COSMETIC_TYPES = {"Hole Thread", "Cosmetic Thread", "Sketch Picture", "Decal"}
 
 
+# Features whose result shows as faces of the body (their FACE_ID records).
+_FACE_MAKING_KINDS = {"extrude", "cut", "revolve", "fillet", "chamfer", "hole",
+                      "linear_pattern", "circular_pattern", "mirror"}
+
+
 def _kind_of(k: C.KwNode) -> tuple[str, Optional[str]]:
     t = (k.tag, k.type)
     if t in _KW_KIND:
@@ -579,6 +585,12 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
         if kind is None:
             part.unsupported.append(SWUnsupported(
                 k.name, sw_type, f"SolidWorks feature type {sw_type!r} is not read natively yet"))
+            continue
+        if geo is not None and kind in _FACE_MAKING_KINDS and not geo._made_by(k.id):
+            # Suppressed, or every face it made was removed later: nothing of it to rebuild.
+            part.unsupported.append(SWUnsupported(
+                k.name, sw_type, "it left no face in the part (suppressed, or removed by later "
+                "features), so it is not rebuilt", severity="degraded"))
             continue
         try:
             f = _extract(kind, sw_type, rec, region, part, geo, tags)
@@ -636,17 +648,31 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
     if geo is None or sketch is None or not sketch.plane:
         return problem
     rot, trans = sketch.plane["rot"], sketch.plane["trans_mm"]
+    origin = [-sum(trans[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
+    # Boss or cut from the body itself (FeatureManager types and names are not reliable).
+    removes = geo.removes_material(rec.kw.id, origin, [rot[2], rot[5], rot[8]])
+    if removes is not None:
+        f.kind = "cut" if removes else "extrude"
     # A boss grows along the sketch normal by default, a cut goes against it (into the part).
     sense = -1.0 if f.kind == "cut" else 1.0
     n = [sense * rot[2], sense * rot[5], sense * rot[8]]
-    origin = [-sum(trans[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
     caps = geo.cap_offsets(rec.kw.id, origin, n)
     tol = 1e-3
     if depth and 0 in caps and 1 in caps and abs(abs(caps[0]) - depth / 2) < tol             and abs(abs(caps[1]) - depth / 2) < tol and caps[0] * caps[1] < 0:
         f.params["end"] = "mid_plane"
         return problem
     if 1 in caps:
-        f.params["reversed"] = caps[1] < 0
+        t0 = caps.get(0)
+        if t0 is not None and abs(caps[1] - t0) > tol:
+            way = 1.0 if caps[1] > t0 else -1.0
+            start = t0 * way
+        else:
+            way = 1.0 if caps[1] >= 0 else -1.0
+            start = abs(caps[1]) - depth if depth else 0.0
+        f.params["reversed"] = way < 0
+        # SolidWorks' "From: Offset": the extrusion starts off its sketch plane.
+        if abs(start) > tol:
+            f.params["start_offset"] = round(start, 6)
     else:
         side = geo.side_offset(rec.kw.id, origin, n)
         if side is not None:
@@ -763,13 +789,14 @@ def _mirror(f, rec, params, geo, sketch) -> Optional[str]:
     if geo is None:
         return "mirror plane needs the part's body provenance"
     f.params["seed_names"] = geo.seed_names(rec.kw.id)
-    inst = geo.instances(rec.kw.id)
-    nrm = _sub(inst.get(1), inst.get(0))
-    if not f.params["seed_names"] or nrm is None:
+    plane = geo.mirror_plane(rec.kw.id)
+    if not f.params["seed_names"] or plane is None:
         return "mirror seeds unreadable (body mirror not supported yet)"
-    principal = _principal_from_model_normal(nrm)
+    principal = _principal_from_model_normal(plane[0])
     if not principal:
         return "mirror plane is not a principal plane (tilted/face mirror unsupported yet)"
+    if abs(plane[1]) > 1e-4:
+        return f"mirror plane is offset {plane[1]:.4g} mm from the {principal} plane (unsupported yet)"
     f.params["plane_principal"] = principal
     return None
 
@@ -778,9 +805,6 @@ def _hole_wizard(f, rec, params, geo, sketch) -> Optional[str]:
     """A Hole Wizard feature's holes, measured from the faces it cut (see Geometry.holes)."""
     if geo is None:
         return "hole wizard holes need the part's body provenance"
-    if not geo._made_by(rec.kw.id):
-        f.params["holes"] = []     # later features cut every face it made: nothing to rebuild
-        return None
     f.params["holes"] = geo.holes(rec.kw.id)
     if not f.params["holes"]:
         return "could not measure the hole wizard's holes (non-drilled hole type)"
@@ -890,7 +914,7 @@ class Geometry:
             for fid in e.get("faces") or []:
                 self.edges_of.setdefault(fid, []).append(e)
 
-    def face_point(self, face: dict):
+    def face_point(self, face: dict, on_axis: bool = True):
         """A point of a face from exact geometry, so a pattern copy's point is the seed's point
         moved rigidly: the mean of its edge points (as the COM extractor measures a face); for a
         face around an axis, the axis point at their mean height (a closed edge's point depends
@@ -901,6 +925,8 @@ class Geometry:
             return face.get("sample_mm")
         m = _mean(pts)
         s = face["surface"]
+        if not on_axis:
+            return m
         if s.get("type") == "sphere":
             return s["origin"]
         if s.get("type") in ("cylinder", "cone", "torus") and s.get("axis"):
@@ -931,17 +957,51 @@ class Geometry:
             supports = [self.faces[n] for n in f.get("neighbours", [])
                         if n in self.faces and self._feature_of(self.faces[n]) != feature_id]
             if len(supports) > 2:
+                # Faces of features made later (higher ids) only trim this blend.
+                supports = [g for g in supports
+                            if (self._feature_of(g) or 0) < feature_id] or supports
+            if len(supports) > 2:
                 supports = [g for g in supports if not self._ends_on(f, g)]
-            start = self.face_point(f)
+            start = self.face_point(f, on_axis=False)
             if len(supports) != 2 or start is None:
                 continue
             p = self._meet(supports[0]["surface"], supports[1]["surface"], start)
             if p is None:
                 continue
             p = self._edge_middle(f, supports, p)
+            if len(f.get("neighbours", [])) == 2:
+                p = self._off_seam(p, supports)
             seen.add(key)
             out.append([round(c, 6) for c in p])
         return out
+
+    @staticmethod
+    def _off_seam(p, supports: list[dict]):
+        """A blend round a closed ring edge (its face meets only its two supports) about an
+        axis both supports share: the point turned 0.3 rad about that axis, off the quadrant
+        points where a rebuilt revolved face's seam edge tends to lie."""
+        axis = next(((g["surface"]["axis"], g["surface"]["origin"]) for g in supports
+                     if g["surface"].get("type") in ("cylinder", "cone", "torus")
+                     and g["surface"].get("axis")), None)
+        if axis is None:
+            return p
+        a, o = _unit(axis[0]), axis[1]
+        for g in supports:
+            s = g["surface"]
+            if s.get("type") == "plane":
+                if abs(abs(_dot(s["normal"], a)) - 1) > 1e-6:
+                    return p
+            elif s.get("type") in ("cylinder", "cone", "torus") and s.get("axis"):
+                if abs(abs(_dot(_unit(s["axis"]), a)) - 1) > 1e-6 or                         _line_dist(o, a, s["origin"]) > 1e-6:
+                    return p
+            else:
+                return p
+        w = _sub(p, o)
+        h = _dot(w, a)
+        r = [w[i] - h * a[i] for i in range(3)]
+        c, sn = math.cos(0.3), math.sin(0.3)
+        t = _cross(a, r)
+        return [o[i] + h * a[i] + c * r[i] + sn * t[i] for i in range(3)]
 
     @staticmethod
     def _ends_on(face: dict, other: dict) -> bool:
@@ -990,10 +1050,28 @@ class Geometry:
             s = f["surface"]
             if s.get("type") != "plane" or abs(abs(_dot(s["normal"], n)) - 1) > 1e-6:
                 continue
-            for r in f.get("records") or []:
+            for r in (f.get("records") or [])[:1]:  # its own face, not a pattern/mirror copy
                 if r["feature"] == feature_id and r["tag"] == 40 and r["index"]                         and r["index"][0] in (0, 1):
                     out.setdefault(r["index"][0], _dot(_sub(s["origin"], origin), n))
         return out
+
+    def removes_material(self, feature_id: int, origin, axis) -> Optional[bool]:
+        """Whether an extrusion cut (True) or added (False) material, from a cap away from its
+        sketch plane: a boss's cap faces away from the plane, a cut's floor faces back at it.
+        None when no such cap survives."""
+        for f in self.faces.values():
+            s = f["surface"]
+            if s.get("type") != "plane" or abs(abs(_dot(s["normal"], axis)) - 1) > 1e-6:
+                continue
+            if not any(r["feature"] == feature_id and r["tag"] == 40
+                       for r in (f.get("records") or [])[:1]):
+                continue
+            t = _dot(_sub(s["origin"], origin), axis)
+            if abs(t) < 1e-6:
+                continue
+            out = _dot(s["normal"], axis) * (1 if f.get("sameSense", True) else -1)
+            return out * t < 0
+        return None
 
     def side_offset(self, feature_id: int, origin, n) -> Optional[float]:
         pts = [p for p in (self.face_point(f) for f in self._made_by(feature_id)) if p]
@@ -1137,6 +1215,52 @@ class Geometry:
     def seed_names(self, feature_id: int) -> list[str]:
         return [self.names.get(i, str(i)) for i in self.seed_names_ids(feature_id)]
 
+    def mirror_plane(self, feature_id: int):
+        """(unit normal, offset) of a mirror's plane (n . x = offset), voted over each copy face
+        and the seed face it copies: their points differ along the normal, the midpoint lies on
+        the plane. Pairs a later feature trimmed differently are outvoted."""
+        votes: dict = {}
+        for f in self._made_by(feature_id):
+            if len(f["records"]) < 2:
+                continue
+            seed_rec = f["records"][1]
+            p = self.face_point(f)
+            for g in self.faces.values():
+                r = (g.get("records") or [None])[0]
+                if (not r or r["feature"] != seed_rec["feature"]
+                        or r["index"][:1] != seed_rec["index"][:1]
+                        or g["surface"].get("type") != f["surface"].get("type")):
+                    continue
+                fs, gs = f["surface"], g["surface"]
+                if fs.get("type") == "plane":
+                    # Reflection turns the seed's normal into the copy's: their difference is
+                    # the mirror normal; the seed origin's image lies on the copy plane.
+                    d = _unit(_sub(gs["normal"], fs["normal"]))
+                    if d is None:
+                        continue
+                    if max(d, key=abs) < 0:
+                        d = [-c for c in d]
+                    x = gs["origin"]
+                    nd = _dot(fs["normal"], d)
+                    if abs(nd) < 1e-9:
+                        continue
+                    off = _dot(d, x) - (_dot(fs["normal"], x) - _dot(fs["normal"], fs["origin"]))                         / (2 * nd)
+                else:
+                    q = self.face_point(g)
+                    d = _unit(_sub(p, q)) if p and q else None
+                    if d is None:
+                        continue
+                    # One sign per normal: its largest component positive.
+                    if max(d, key=abs) < 0:
+                        d = [-c for c in d]
+                    off = _dot(d, _mean([p, q]))
+                key = (tuple(round(c, 4) for c in d), round(off, 3))
+                votes[key] = votes.get(key, 0) + 1
+        if not votes:
+            return None
+        (d, off), _ = max(votes.items(), key=lambda kv: kv[1])
+        return list(d), off
+
     def instances(self, feature_id: int) -> dict[int, list[float]]:
         """{instance: centroid of its faces' sample points}; 0 is the seed. A pattern's copy
         faces carry the pattern's record (index = instance) over the seed face's record."""
@@ -1150,10 +1274,17 @@ class Geometry:
             k = idx[0] if idx else 1
             groups.setdefault(k, []).append(p)
             seed_keys.add((f["records"][1]["feature"], tuple(f["records"][1]["index"][:2])))
-        seeds = [self.face_point(f) for f in self.faces.values()
-                 if f.get("records")
-                 and (f["records"][0]["feature"], tuple(f["records"][0]["index"][:2])) in seed_keys]
-        seeds = [p for p in seeds if p is not None]
+        def seed_points(n):
+            pts = [self.face_point(f) for f in self.faces.values()
+                   if f.get("records") and (f["records"][0]["feature"],
+                                            tuple(f["records"][0]["index"][:n])) in keys]
+            return [p for p in pts if p is not None]
+        keys = seed_keys
+        seeds = seed_points(2)
+        if not seeds:
+            # Older files number each face copy apart (index[1]): match the seed's first index.
+            keys = {(fid, idx[:1]) for fid, idx in seed_keys}
+            seeds = seed_points(1)
         out = {k: _mean(v) for k, v in groups.items()}
         if seeds:
             out[0] = _mean(seeds)

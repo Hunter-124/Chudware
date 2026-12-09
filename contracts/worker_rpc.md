@@ -2938,7 +2938,10 @@ routes `omp_*`, not `chudcode_*`. Current registered runtime methods are
 `omp_logout_accounts`, `omp_logout`, `omp_login`, `omp_models_list`,
 `omp_session_stats`, `omp_export_session`, `omp_branch_session`,
 `omp_rewind_session`, `omp_close_session`, `omp_apply_compaction_policy`,
-`omp_set_auto_compaction`, `omp_set_auto_retry` and `omp_tool_state`.
+`omp_set_auto_compaction`, `omp_set_auto_retry`, `omp_tool_state` and
+`omp_test_connection`. `omp_test_connection` takes no params, runs one short tool-free
+completion on the default chat model, and returns `{ok:true, reply}` or `{ok:false, reason}`
+with the provider's own error.
 `omp_rewind_session` accepts `{session_id, user_text, occurrence, session_file?,
 workspace_dir?}` and returns `omp_session_id` and `omp_session_file` on success.
 The authoritative control endpoint is returned by `worker_control_info`; do not
@@ -3566,7 +3569,8 @@ usage rings empty.
 **Routing (desktop daemon, `WorkerBridge::isServiceMethod`).** These go to the service worker
 and never to a turn worker; the agent and general lanes are untouched by them:
 - exact: `omp_provider_list`, `omp_auth_state`, `omp_models_list`, `omp_logout_accounts`,
-  `omp_logout`, `omp_login`, `omp_set_key`, `omp_remove_key`, `ai_roles_get`, `ai_roles_set`;
+  `omp_logout`, `omp_login`, `omp_set_key`, `omp_remove_key`, `omp_test_connection`, `ai_roles_get`,
+  `ai_roles_set`;
 - prefixes: `subscription_*` (the whole family: its live login progress is in-process state, so it
   is never split across workers) and `skills_*`.
 

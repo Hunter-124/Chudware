@@ -2510,6 +2510,35 @@ def _sanitize_model(item: Any) -> dict[str, Any] | None:
     return result
 
 
+_CONNECTION_TEST_PROMPT = "Reply with exactly these words: Copilot is ready."
+_CONNECTION_TEST_TIMEOUT_SECONDS = 90.0
+
+
+def _omp_test_connection(params: dict, _emit: Callable) -> dict:
+    """One short tool-free completion on the default chat model, as a setup check.
+
+    It goes through the same runtime, credentials and model selection as a chat turn,
+    so a failure names the provider's own reason instead of an empty answer.
+    """
+    if params:
+        return {"ok": False, "reason": "omp_test_connection takes no params"}
+    if in_cell():
+        return _cell_credential_refusal()
+    try:
+        reply = get_default_omp_host().complete_text(
+            "You are checking that an AI connection works. Answer in one short line.",
+            _CONNECTION_TEST_PROMPT, timeout=_CONNECTION_TEST_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - worker methods return clean refusals
+        refusal = _cell_refusal(exc)
+        if refusal is not None:
+            return refusal
+        return {"ok": False, "reason": str(exc).strip() or type(exc).__name__}
+    reply = reply.strip() if isinstance(reply, str) else ""
+    if not reply:
+        return {"ok": False, "reason": "The model returned an empty reply."}
+    return {"ok": True, "reply": reply[:500]}
+
+
 def _omp_models_list(params: dict, _emit: Callable) -> dict:
     if set(params) - {"providerId"}:
         return {"ok": False, "reason": "omp_models_list has unknown params"}
@@ -3909,6 +3938,7 @@ ADMIN_METHODS: dict[str, Callable] = {
     "omp_logout": _omp_logout,
     "omp_login": _omp_login,
     "omp_models_list": _omp_models_list,
+    "omp_test_connection": _omp_test_connection,
     "omp_session_stats": _omp_session_stats,
     "omp_export_session": _omp_export_session,
     "omp_branch_session": _omp_branch_session,

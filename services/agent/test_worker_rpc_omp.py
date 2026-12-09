@@ -2024,3 +2024,30 @@ def test_turn_and_resumed_conversation_bind_selected_root_on_host_threads(
          "render": str(root / "figures" / "output.png"), "save": str(root)}
         for root in (projects[0], projects[1], projects[0])
     ]
+
+
+def test_connection_test_reports_the_reply_or_the_runtime_reason(monkeypatch):
+    calls = []
+
+    class Host:
+        def __init__(self, outcome):
+            self.outcome = outcome
+
+        def complete_text(self, system, prompt, **kwargs):
+            calls.append((system, prompt, kwargs))
+            if isinstance(self.outcome, Exception):
+                raise self.outcome
+            return self.outcome
+
+    handler = worker_rpc.ADMIN_METHODS["omp_test_connection"]
+    monkeypatch.setattr(worker_rpc, "get_default_omp_host", lambda: Host("  Copilot is ready.\n"))
+    assert handler({}, lambda *_: None) == {"ok": True, "reply": "Copilot is ready."}
+    assert calls[0][2]["timeout"] > 0
+
+    monkeypatch.setattr(worker_rpc, "get_default_omp_host",
+                        lambda: Host(RuntimeError("401 invalid x-api-key")))
+    assert handler({}, lambda *_: None) == {"ok": False, "reason": "401 invalid x-api-key"}
+
+    monkeypatch.setattr(worker_rpc, "get_default_omp_host", lambda: Host(""))
+    assert handler({}, lambda *_: None)["ok"] is False
+    assert handler({"providerId": "anthropic"}, lambda *_: None)["ok"] is False

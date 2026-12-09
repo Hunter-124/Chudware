@@ -22538,7 +22538,7 @@ void ScenarioRunner::tick(AppState& st) {
     simInteractiveTick(st);
 }
 
-// First-run onboarding visual proof. Each step is forced through the public scenario seam, so a
+// First-run onboarding visual proof. The wizard is forced open through the public scenario seam, so a
 // developer's existing onboarding.completed_version can never turn this into a false-positive
 // capture of the normal workspace.
 void ScenarioRunner::runOnboarding(AppState& st) {
@@ -22559,25 +22559,19 @@ void ScenarioRunner::runOnboarding(AppState& st) {
     if (!obCapture.empty()) return;
     if (obSettle > 0) {
         // Reassert while settling. The first popup submission can coincide with startup popup
-        // bookkeeping; repeatedly forcing the same step guarantees capture never races that frame.
-        forceOnboardingForScenario(std::clamp((obPhase - 1) / 2, 0, 2));
+        // bookkeeping; repeatedly forcing the wizard open guarantees capture never races that frame.
+        forceOnboardingForScenario();
         --obSettle;
         return;
     }
-
-    static const char* kNames[] = {
-        "onboarding_01_power.png",
-        "onboarding_02_test.png",
-        "onboarding_03_workspace.png",
-    };
-    const int step = obPhase / 2;
-    if (step < static_cast<int>(std::size(kNames))) {
-        if ((obPhase % 2) == 0) {
-            forceOnboardingForScenario(step);
-            obSettle = 8;
-        } else {
-            obCapture = obSavePath + "/" + kNames[step];
-        }
+    if (obPhase == 0) {
+        forceOnboardingForScenario();
+        obSettle = 8;
+        ++obPhase;
+        return;
+    }
+    if (obPhase == 1) {
+        obCapture = obSavePath + "/onboarding_01_setup.png";
         ++obPhase;
         return;
     }
@@ -24009,13 +24003,13 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
         return apDone ? FrameAction::Break : FrameAction::Continue;
     }
 
-    // onboarding scenario: one capture per wizard step. The final workspace step is mirrored to
-    // --ui-screenshot; all four remain in scratch/onboarding_shots for visual inspection.
+    // onboarding scenario: the single setup page is captured to scratch/onboarding_shots and
+    // mirrored to --ui-screenshot.
     if (obWant) {
         ++st.frame;
         if (!obCapture.empty()) {
             const char* mirror =
-                obCapture.find("onboarding_03_workspace") != std::string::npos
+                obCapture.find("onboarding_01_setup") != std::string::npos
                     ? screenshotPath
                     : nullptr;
             writeBackbufferPng(obCapture.c_str(), dw, dh, mirror);

@@ -1,4 +1,4 @@
-// First-run guided setup for copilot credentials, live test, and starting workspace.
+// First-run setup: optional copilot sign-in with an automatic connection check.
 #pragma once
 
 struct AppState;
@@ -13,14 +13,14 @@ void drawOnboarding(AppState& state, bool appBusy);
 
 // Locked read-merge-write through updateConfigJson. Kept public so the screenshot scenario can
 // exercise the exact production persistence path against an isolated config root.
-bool persistOnboardingCompletion(const char* startingWorkspace = nullptr);
+bool persistOnboardingCompletion();
 
 // The config-corruption warning drain shares the writer's mutex; do not drain it on the
 // frame thread while an interactive onboarding completion write is in flight.
 bool onboardingCompletionWritePending();
 
-// Screenshot-harness control: explicitly opens the wizard at one of its three steps, bypassing
-// ambient config state without changing or faking provider state.
-void forceOnboardingForScenario(int step);
+// Screenshot-harness control: explicitly opens the wizard, bypassing ambient config state
+// without changing or faking provider state.
+void forceOnboardingForScenario();
 
 }  // namespace ui

@@ -2149,6 +2149,11 @@
     "right": "write",
     "scope": "actor"
   },
+  "omp_test_connection": {
+    "cell": "refuse",
+    "right": "write",
+    "scope": "actor"
+  },
   "omp_tool_state": {
     "cell": "allow",
     "right": "read",

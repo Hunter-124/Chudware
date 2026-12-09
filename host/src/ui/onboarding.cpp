@@ -30,17 +30,19 @@ struct WizardState {
     bool requestOpen = false;
     bool open = false;
     int completedVersion = 0;
-    int step = 0;
-    int chosenWorkspace = -1;
     char key[256] = "";
     int keyProvider = 0;
     bool keyBusy = false;
     bool keyError = false;
     std::string keyStatus;
     unsigned long long keyGeneration = 0;
+    // The connection check runs by itself after a sign-in or key save; testPending waits out
+    // a busy app, testedProvider keeps one sign-in from being checked on every frame.
+    bool testPending = false;
     bool testBusy = false;
     bool testError = false;
     std::string testReply;
+    std::string testedProvider;
     unsigned long long testGeneration = 0;
 };
 
@@ -64,20 +66,18 @@ void warnCompletionSaveFailed(AppState& st) {
     st.addLog(std::string("[warn] ") + message);
 }
 
-void queueCompletion(AppState& st, const char* workspace) {
+void queueCompletion(AppState& st) {
     auto& writes = completionWrites();
     const std::shared_future<bool> previous = writes.empty() ? std::shared_future<bool>{}
                                                              : writes.back();
     try {
-        const std::string selectedWorkspace = workspace ? workspace : "";
         // Reserve before launching, so an allocation failure cannot destroy and wait on
         // a just-launched future on the GUI thread.
         if (writes.size() == writes.capacity())
             writes.reserve(std::max(std::size_t{1}, writes.capacity() * 2));
-        writes.push_back(std::async(std::launch::async, [previous, selectedWorkspace] {
+        writes.push_back(std::async(std::launch::async, [previous] {
             if (previous.valid()) previous.wait();
-            return persistOnboardingCompletion(selectedWorkspace.empty()
-                                                    ? nullptr : selectedWorkspace.c_str());
+            return persistOnboardingCompletion();
         }).share());
         s_completionPending = true;
     } catch (...) {
@@ -107,10 +107,6 @@ void pollCompletion(AppState& st) {
 
 void finishWizard(AppState& st);
 
-// Steps: 0 = power the copilot, 1 = live test, 2 = starting workspace.
-constexpr int kStepCount = 3;
-constexpr int kLastStep = kStepCount - 1;
-
 struct KeyProvider {
     const char* label;
     const char* id;
@@ -137,29 +133,6 @@ constexpr OAuthProvider kOAuthProviders[] = {
     {"xAI", "xai-oauth"},
     {"Cursor", "cursor"},
     {"Kimi Code", "kimi-code"},
-};
-
-struct WorkspaceChoice {
-    const char* label;
-    const char* detail;
-    const char* configName;
-    AppState::Workspace workspace;
-};
-
-constexpr WorkspaceChoice kWorkspaces[] = {
-    {"Model", "Parametric parts & assemblies", "model", AppState::Workspace::Model},
-    {"Drawing", "Production drawings & sheets", "drawing", AppState::Workspace::Drawing},
-    {"Simulate", "Structural, thermal, flow, piping, hydraulics, topology",
-     "simulate", AppState::Workspace::Simulate},
-    {"Electronics", "Schematics & PCB layout", "electronics", AppState::Workspace::Electronics},
-    {"Manufacture", "CAM setup, toolpaths & shop", "manufacture", AppState::Workspace::Manufacture},
-    {"PLM", "Projects, BOMs & revisions", "plm", AppState::Workspace::PLM},
-    {"Parts Library", "Reusable components & suppliers", "parts_library",
-     AppState::Workspace::PartsLibrary},
-    {"AI", "Copilot command center", "ai", AppState::Workspace::AI},
-    {"Reverse Engineering", "Scans, meshes & reconstruction",
-     "reverse_engineering", AppState::Workspace::ReverseEng},
-    {"Firmware", "Build, emulate & inspect firmware", "firmware", AppState::Workspace::Firmware},
 };
 
 std::string jsonString(const nlohmann::json& value, const char* key) {
@@ -241,7 +214,8 @@ void beginKeySave(AppState& st) {
             return;
         }
         s_wizard.keyError = false;
-        s_wizard.keyStatus = "Key saved. Provider access is verified when used.";
+        s_wizard.keyStatus = "Key saved.";
+        s_wizard.testPending = true;
         std::memset(s_wizard.key, 0, sizeof(s_wizard.key));
     }, 20000);
 }
@@ -249,14 +223,14 @@ void beginKeySave(AppState& st) {
 void drawPowerStep(AppState& st) {
     const ExternalProviderSignInStatus oauth = pollExternalProviderSignIn(st);
 
-    ImGui::TextUnformatted("Start modeling locally");
-    dimWrapped("Local CAD needs no account, API key, or internet connection.");
-    if (kit::primaryButton("Start without an account", true, nullptr,
-                           ImVec2(-1, 42.0f * uiScale))) {
-        s_wizard.chosenWorkspace = 0;  // Model workspace
-        finishWizard(st);
-        return;
+    if (oauth.connected && oauth.provider != s_wizard.testedProvider) {
+        s_wizard.testedProvider = oauth.provider;
+        s_wizard.testPending = true;
     }
+
+    ImGui::TextUnformatted("Start modeling locally");
+    dimWrapped("Local CAD needs no account, API key, or internet connection. "
+               "Select Start modeling below whenever you are ready.");
     ImGui::Dummy(ImVec2(0, 8.0f * uiScale));
     ImGui::Separator();
     ImGui::TextUnformatted("Optional: set up Copilot");
@@ -346,131 +320,63 @@ void drawPowerStep(AppState& st) {
     endCard();
 }
 
-void beginRealTest(AppState& st) {
+void beginConnectionTest(AppState& st) {
     if (s_wizard.testBusy) return;
+    s_wizard.testPending = false;
     s_wizard.testBusy = true;
     s_wizard.testError = false;
     s_wizard.testReply.clear();
     const auto generation = ++s_wizard.testGeneration;
-    nlohmann::json params = {
-        {"question", "Reply with exactly five words: Copilot is ready to help."},
-        {"doc_id", ""},
-        {"options", {{"mode", "ask"}, {"advisor", false}, {"max_output_tokens", 32}}},
-    };
-    st.rpc.call("agent_ask_v2", std::move(params), [generation](const core::RpcResult& r) {
+    // One short tool-free completion through the same runtime, credentials and default model
+    // as a chat turn, so a failure carries the provider's own reason.
+    st.rpc.call("omp_test_connection", nlohmann::json::object(),
+                [generation](const core::RpcResult& r) {
         if (generation != s_wizard.testGeneration) return;
         s_wizard.testBusy = false;
-        if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
-            s_wizard.testError = true;
-            s_wizard.testReply = rpcError(r, "The provider did not return a completion.");
-            return;
-        }
-        s_wizard.testReply = jsonString(r.result, "answer");
-        if (s_wizard.testReply.empty()) {
-            s_wizard.testError = true;
-            s_wizard.testReply = "The provider returned an empty reply.";
-        }
-    }, 300000);
+        const bool ok = r.ok && r.result.is_object() && r.result.value("ok", false);
+        s_wizard.testReply = ok ? jsonString(r.result, "reply")
+                                : rpcError(r, "The connection check did not complete.");
+        s_wizard.testError = !ok || s_wizard.testReply.empty();
+        if (s_wizard.testReply.empty()) s_wizard.testReply = "The model returned an empty reply.";
+    }, 120000);
 }
 
-void drawTestStep(AppState& st, bool appBusy) {
-    ImGui::TextUnformatted("Test it");
-    dimWrapped("Check your AI connection with a short message. Your provider's reply appears below.");
-    ImGui::Dummy(ImVec2(0, 10.0f * uiScale));
-    const bool testBlocked = appBusy || s_wizard.testBusy;
-    if (kit::primaryButton(s_wizard.testBusy ? "Waiting for the provider\xe2\x80\xa6###run_test"
-                                             : "Test copilot connection###run_test",
-                           !testBlocked,
-                           s_wizard.testBusy ? "A test request is already in flight."
-                                             : "Chudware is busy; try again in a moment.",
-                           ImVec2(-1, 42.0f * uiScale)) &&
-        !testBlocked)
-        beginRealTest(st);
-    ImGui::Dummy(ImVec2(0, 10.0f * uiScale));
-    if (!s_wizard.testReply.empty()) {
-        if (beginCard("##onboarding_test_reply")) {
-            ImGui::PushStyleColor(ImGuiCol_Text,
-                                  Palette::toU32(s_wizard.testError ? palette.statusErr : palette.statusOk));
-            ImGui::TextUnformatted(s_wizard.testError ? "Provider error" : "Copilot replied");
+void drawConnectionCheck(AppState& st, bool appBusy) {
+    if (s_wizard.testPending && !appBusy) beginConnectionTest(st);
+    if (!s_wizard.testBusy && !s_wizard.testPending && s_wizard.testReply.empty()) return;
+    ImGui::Dummy(ImVec2(0, 6.0f * uiScale));
+    if (beginCard("##onboarding_test_reply")) {
+        if (s_wizard.testBusy || s_wizard.testPending) {
+            ImGui::TextUnformatted("Checking the connection");
+            dimWrapped("Sending a short message to your default model\xe2\x80\xa6");
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, Palette::toU32(s_wizard.testError ? palette.statusErr
+                                                                                 : palette.statusOk));
+            ImGui::TextUnformatted(s_wizard.testError ? "Copilot could not reach the model"
+                                                      : "Copilot is ready");
             ImGui::PopStyleColor();
             ImGui::Separator();
             ImGui::TextWrapped("%s", s_wizard.testReply.c_str());
+            if (s_wizard.testError && kit::secondaryButton("Check again"))
+                s_wizard.testPending = true;
         }
-        endCard();
-    } else {
-        dimWrapped("No test has been run yet.");
     }
+    endCard();
 }
 
-void drawWorkspaceStep() {
-    ImGui::TextUnformatted("Pick a starting workspace");
-    kit::pushDensity(kit::Density::Roomy);
-    kit::dimText(
-        "Choose where Chudware should take you when setup finishes. You can switch workspaces at any time.");
-    kit::gapRow();
-
-    char workspaceCount[32];
-    std::snprintf(workspaceCount, sizeof(workspaceCount), "%zu workspaces",
-                  std::size(kWorkspaces));
-    kit::sectionHeader("Choose one", nullptr, workspaceCount, -1, /*first=*/true);
-
-    // Keep two balanced columns while both lines can remain intact. On narrower windows the
-    // cards become one scrollable column rather than clipping a capability label or destination.
-    // Selection reads from the row's selected glow, so no trailing meta text competes with the
-    // capability line for width.
-    float widestText = 0.0f;
-    for (const WorkspaceChoice& choice : kWorkspaces) {
-        widestText = std::max(widestText, ImGui::CalcTextSize(choice.label).x);
-        widestText = std::max(widestText, ImGui::CalcTextSize(choice.detail).x);
-    }
-    const float minimumCardW = kit::padX() * 2.0f + widestText;
-    const float availableW = ImGui::GetContentRegionAvail().x;
-    const int columns =
-        availableW >= minimumCardW * 2.0f + kit::rowGap() ? 2 : 1;
-
-    const ImGuiTableFlags tableFlags =
-        ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX |
-        ImGuiTableFlags_NoSavedSettings;
-    const float cellGap = kit::rowGap() * 0.5f;
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(cellGap, cellGap));
-    if (ImGui::BeginTable("##onboarding_workspaces", columns, tableFlags)) {
-        for (int i = 0; i < static_cast<int>(std::size(kWorkspaces)); ++i) {
-            ImGui::TableNextColumn();
-            const bool selected = s_wizard.chosenWorkspace == i;
-            kit::RowStyle style;
-            // Text-first destination rows avoid mixing rendered part thumbnails with outline
-            // file/workspace glyphs; the label and capability line carry the choice consistently.
-            style.secondary = kWorkspaces[i].detail;
-            style.tooltip = kWorkspaces[i].detail;
-            style.selected = selected;
-            if (kit::row(kWorkspaces[i].configName, kWorkspaces[i].label, style))
-                s_wizard.chosenWorkspace = i;
-        }
-        ImGui::EndTable();
-    }
-    ImGui::PopStyleVar();
-    kit::popDensity();
-}
-
-bool queueOnboardingCompletion(const char* startingWorkspace) {
-    const std::string workspace = startingWorkspace ? startingWorkspace : "";
-    return updateConfigJson([&workspace](nlohmann::json& config) {
+bool queueOnboardingCompletion() {
+    return updateConfigJson([](nlohmann::json& config) {
         nlohmann::json onboarding = nlohmann::json::object();
         const auto existing = config.find("onboarding");
         if (existing != config.end() && existing->is_object()) onboarding = *existing;
         onboarding["completed_version"] = kOnboardingVersion;
-        if (!workspace.empty()) onboarding["starting_workspace"] = workspace;
         config["onboarding"] = std::move(onboarding);
     });
 }
 
 void finishWizard(AppState& st) {
-    const char* workspace = s_wizard.chosenWorkspace >= 0
-                                ? kWorkspaces[s_wizard.chosenWorkspace].configName
-                                : nullptr;
-    queueCompletion(st, workspace);
-    if (s_wizard.chosenWorkspace >= 0)
-        st.activeWorkspace = kWorkspaces[s_wizard.chosenWorkspace].workspace;
+    queueCompletion(st);
+    st.activeWorkspace = AppState::Workspace::Model;
     s_wizard.completedVersion = kOnboardingVersion;  // Session only until the write succeeds.
     s_wizard.open = false;
     s_wizard.requestOpen = false;
@@ -480,40 +386,26 @@ void finishWizard(AppState& st) {
 
 void drawFooter(AppState& st) {
     ImGui::Separator();
-    if (s_wizard.step > 0 && kit::secondaryButton("Back")) --s_wizard.step;
-    if (s_wizard.step > 0) ImGui::SameLine();
-    const char* skip = s_wizard.step == kLastStep ? "Skip and finish" : "Skip this step";
-    if (kit::secondaryButton(skip)) {
-        if (s_wizard.step < kLastStep) ++s_wizard.step;
-        else finishWizard(st);
-    }
-    ImGui::SameLine();
-    const float continueWidth = 150.0f * uiScale;
+    const float buttonWidth = 170.0f * uiScale;
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
-                                  ImGui::GetWindowContentRegionMax().x - continueWidth));
-    const char* next = s_wizard.step == kLastStep ? "Start here" : "Continue";
-    const bool canContinue = s_wizard.step != kLastStep || s_wizard.chosenWorkspace >= 0;
-    if (kit::primaryButton(next, canContinue, "Choose a workspace, or select Skip and finish.",
-                           ImVec2(continueWidth, 0))) {
-        if (s_wizard.step < kLastStep) ++s_wizard.step;
-        else finishWizard(st);
-    }
+                                  ImGui::GetWindowContentRegionMax().x - buttonWidth));
+    if (kit::primaryButton("Start modeling", true, nullptr, ImVec2(buttonWidth, 0)))
+        finishWizard(st);
 }
 
 }  // namespace
 
-bool persistOnboardingCompletion(const char* startingWorkspace) {
-    return queueOnboardingCompletion(startingWorkspace) && flushConfigWrites();
+bool persistOnboardingCompletion() {
+    return queueOnboardingCompletion() && flushConfigWrites();
 }
 
 bool onboardingCompletionWritePending() {
     return s_completionPending;
 }
 
-void forceOnboardingForScenario(int step) {
+void forceOnboardingForScenario() {
     s_wizard.requestOpen = true;
     s_wizard.open = true;
-    s_wizard.step = std::clamp(step, 0, kLastStep);
 }
 
 void drawOnboarding(AppState& st, bool appBusy) {
@@ -544,8 +436,7 @@ void drawOnboarding(AppState& st, bool appBusy) {
 
     const float sc = uiScale;
     ImGuiViewport* viewport = ImGui::GetMainViewport();
-    // Wide enough for the workspace step's two columns with every capability line intact.
-    const float width = std::min(1000.0f * sc, viewport->WorkSize.x - 40.0f * sc);
+    const float width = std::min(760.0f * sc, viewport->WorkSize.x - 40.0f * sc);
     const float height = std::min(690.0f * sc, viewport->WorkSize.y - 40.0f * sc);
     ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -554,21 +445,12 @@ void drawOnboarding(AppState& st, bool appBusy) {
         return;
     }
 
-    ImGui::PushStyleColor(ImGuiCol_Text, Palette::toU32(palette.accent));
-    ImGui::Text("Optional setup - step %d of %d", s_wizard.step + 1, kStepCount);
-    ImGui::PopStyleColor();
-    ImGui::SameLine();
-    ImGui::ProgressBar((s_wizard.step + 1) / static_cast<float>(kStepCount), ImVec2(-1, 0), "");
-    ImGui::Dummy(ImVec2(0, 8.0f * sc));
 
     const float footerReserve = 64.0f * sc;
     ImGui::BeginChild("##onboarding_body", ImVec2(0, -footerReserve),
                       ImGuiChildFlags_AlwaysUseWindowPadding);
-    switch (s_wizard.step) {
-        case 0: drawPowerStep(st); break;
-        case 1: drawTestStep(st, appBusy); break;
-        default: drawWorkspaceStep(); break;
-    }
+    drawPowerStep(st);
+    if (s_wizard.open) drawConnectionCheck(st, appBusy);
     ImGui::EndChild();
     if (s_wizard.open) drawFooter(st);
     ImGui::EndPopup();

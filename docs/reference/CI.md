@@ -1,6 +1,8 @@
 # Continuous integration
 
-All workflows live in `.github/workflows/` and run on GitHub-hosted runners.
+All workflows live in `.github/workflows/` and run on GitHub-hosted runners, except
+the `linux`, `windows-sidecars` and `windows` jobs of `release.yml` (see
+[Release build machines](#release-build-machines)).
 Heavy native Linux jobs run in a `fedora:44` container because the core needs
 OCCT 7.9.x, which Fedora packages as `opencascade-devel`;
 `.github/scripts/install-fedora-deps.sh` lists their system packages. The
@@ -148,10 +150,25 @@ On Windows, use `windows-occt` from a Visual Studio x64 developer prompt after
 and use `macos-arm64`. CI runs native-platform tests on its GitHub Actions runners;
 local isolated suite runs use testbox.
 
-No workflow builds Windows with LTO: the MSVC link-time-optimized build of the
-engine and its tests takes more than five hours on a hosted runner, and a hosted
-job may run six. `release.yml` compiles the two Windows Python sidecars in
-their own parallel jobs for the same reason, and the Windows job stages them.
+The gates build Windows without LTO; only `release.yml` links the Windows engine
+with LTO, on the owner's build machine. `release.yml` compiles the two Windows
+Python sidecars as their own jobs, and the Windows job stages them.
+
+## Release build machines
+
+The release builds run on the owner's own machines rather than GitHub's:
+`hunter-pc` (Fedora, runner label `chudware-linux`, user `chudci`, rootless podman for
+the `fedora:44` container) and `yakub-pc` (Windows, label `chudware-windows`, a
+Windows service). Every pull-request and gate job stays on GitHub-hosted runners.
+
+The repository is public, and a fork's pull request runs its own copy of the workflow
+files, so it could name these labels. Each runner therefore runs a job-started hook
+(`ACTIONS_RUNNER_HOOK_JOB_STARTED`; `/usr/local/libexec/chudware-runner-gate.sh` and
+`C:\Program Files\chudware-runner\gate.ps1`, writable only by root/administrators)
+that fails every job unless the repository is `Hunter-124/Chudware`, the event is
+`push` or `workflow_dispatch`, the ref is `master` or a `v*` tag and the actor is
+`Hunter-124`. GitHub's own setting additionally holds every outside contributor's
+workflow run for approval.
 
 Eigen is consumed as pinned headers through `Eigen3::Eigen`, without configuring
 its unused BLAS/LAPACK implementations. This avoids probing an unrelated MinGW

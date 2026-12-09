@@ -122,7 +122,7 @@ configured maintainer procedure, not a claim that public installers are availabl
 
 1. Make sure the commit is green: `fast-gate`, `linux-gate` and `windows-gate`,
    and `macos-build` if the release should include macOS. The release jobs
-   rebuild at the release version (with LTO on Linux and macOS) and package
+   rebuild at the release version (with LTO) and package
    only after every core and host CTest passes, the same tests those workflows
    run. To rehearse the whole pipeline, push a prerelease tag (step 2), which
    the updater never offers to users.
@@ -158,8 +158,8 @@ run again.
 
 | Job | Runner | Assets |
 |---|---|---|
-| `linux` | `ubuntu-24.04`, `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `chudware_<v>_amd64.deb`, `chudware-<v>-1.x86_64.rpm` |
-| `windows` | `windows-2025` | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
+| `linux` | `hunter-pc` (self-hosted, `chudware-linux`), `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `chudware_<v>_amd64.deb`, `chudware-<v>-1.x86_64.rpm` |
+| `windows` | `yakub-pc` (self-hosted, `chudware-windows`) | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
 | `macos` (skipped unless the repository variable `CHUDWARE_RELEASE_MACOS` is `true`; the macOS build is untested) | `macos-15` (Apple silicon) | `Chudware-<v>-macos-arm64.zip` |
 | `publish` | `ubuntu-24.04` | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
 

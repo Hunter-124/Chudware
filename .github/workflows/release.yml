@@ -103,18 +103,14 @@ jobs:
   linux:
     name: Linux x86_64
     needs: plan
-    runs-on: ubuntu-24.04
+    # The owner's own Linux build machine (hunter-pc). Its runner refuses every job that is
+    # not the owner's push or tag (docs/reference/CI.md), and runs containers rootless.
+    runs-on: [self-hosted, chudware-linux]
     container:
       image: fedora:44
       # Docker gives /dev/shm 64 MB; the engine and its tests hand geometry over
       # POSIX shared memory and die with SIGBUS once that fills.
       options: --init --shm-size=4g
-      # Large preinstalled host SDKs this job never uses; mounted only so the
-      # first step can delete them and free disk space for the build.
-      volumes:
-        - /usr/local/lib/android:/host/android
-        - /usr/share/dotnet:/host/dotnet
-        - /opt/ghc:/host/ghc
     timeout-minutes: 330
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -130,9 +126,6 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Free disk space on the host
-        run: rm -rf /host/android/* /host/dotnet/* /host/ghc/*
-
       - name: Install git
         run: dnf -y install git
 
@@ -333,13 +326,14 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # The two Python sidecars are compiled by Nuitka, which takes hours each on a
-  # hosted runner. They need only the source tree, so each gets its own job
-  # instead of sharing the 360-minute limit with the engine build.
+  # The two Python sidecars are compiled by Nuitka. They need only the source tree,
+  # so each is its own job and its artifact feeds the Windows job.
+  # Windows jobs run on the owner's own Windows build machine (yakub-pc), behind the
+  # same owner-only runner gate as Linux (docs/reference/CI.md).
   windows-sidecars:
     name: Windows sidecar (${{ matrix.sidecar }})
     needs: plan
-    runs-on: windows-2025
+    runs-on: [self-hosted, chudware-windows]
     timeout-minutes: 350
     strategy:
       fail-fast: true
@@ -399,8 +393,8 @@ jobs:
   windows:
     name: Windows x86_64
     needs: [plan, windows-sidecars]
-    runs-on: windows-2025
-    timeout-minutes: 240
+    runs-on: [self-hosted, chudware-windows]
+    timeout-minutes: 600
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
     env:
@@ -501,11 +495,9 @@ jobs:
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\setup_windows_links.ps1
           $protected = "$env:HOST_BUILD_DIR/generated/protected-assets"
           & $env:CHUDWARE_RELEASE_PYTHON packaging\embed_protected_assets.py --source-root . --output-dir $protected
-          # No LTO on Windows: the MSVC link-time-optimized build of the engine and its
-          # tests takes more than five hours on a hosted runner, which leaves no room
-          # inside the 360-minute job limit to test and package it.
           $releaseFlags = @(
             '-DCHUDWARE_DEVELOPER_BUILD=OFF',
+            '-DCHUDWARE_LTO=ON',
             "-DCHUDWARE_VERSION_OVERRIDE=$env:RELEASE_VERSION"
           )
           cmake --preset $env:CORE_PRESET @releaseFlags

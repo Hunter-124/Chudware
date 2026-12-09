@@ -158,8 +158,11 @@ Python sidecars as their own jobs, and the Windows job stages them.
 
 The release builds run on the owner's own machines rather than GitHub's:
 `hunter-pc` (Fedora, runner label `chudware-linux`, user `chudci`, rootless podman for
-the `fedora:44` container) and `yakub-pc` (Windows, label `chudware-windows`, a
-Windows service). Every pull-request and gate job stays on GitHub-hosted runners.
+the `fedora:44` container, run `--privileged` so the SCAD tests' bubblewrap can mount
+`/proc`) and `yakub-pc` (Windows, label `chudware-windows`, a Windows service running as
+the standard local user `chudci`, hidden from the sign-in screen). The Windows service
+must not run as LocalSystem: its profile sits under `C:\Windows`, which the firmware
+private-storage check refuses, and the SCAD AppContainer sandbox fails under it. Every pull-request and gate job stays on GitHub-hosted runners.
 The runner always mounts `/var/run/docker.sock` into job containers, so `hunter-pc`
 links `/run/docker.sock` to `chudci`'s podman socket
 (`/etc/tmpfiles.d/chudware-runner-docker-sock.conf`), and its `_work` directory carries

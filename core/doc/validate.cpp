@@ -2554,7 +2554,7 @@ const std::map<string, KeySet> FEATURE_PARAM_KEYS = {
     {"extrude", {"mode", "merge", "end", "depth", "mid_plane", "dir", "flip",
                  "thin", "thin_thickness", "thin_side", "draft", "draft_outward",
                  "start", "start_offset", "offset", "end_offset", "end2", "depth2",
-                 "offset2", "end2_offset", "body"}},
+                 "offset2", "end2_offset", "body", "one_sided"}},
     {"revolve", {"mode", "merge", "angle", "axis_pt", "axis_dir", "thin", "thin_thickness",
                  "thin_side", "end", "flip", "dir2", "angle2", "body"}},
     {"sweep", {"mode", "merge", "orientation", "twist_turns", "twist_degrees", "body"}},

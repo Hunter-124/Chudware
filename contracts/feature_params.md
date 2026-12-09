@@ -1034,3 +1034,9 @@ Amends the SolidWorks / Parasolid import lanes above for `.sldprt` on the native
   means flat) of a drill-point cone below a **blind** hole's bore, apex on the axis, as
   SolidWorks' Hole Wizard cuts (118° by default). `depth` stays the bore's (shoulder) depth.
   Given with any other `end`, the hole fails: `"hole: tip_angle applies to blind holes only"`.
+
+## `extrude` — one-sided through-all (append-only, 2026-12-09)
+
+- `one_sided: bool` (false): with `end: "through_all"` and an existing body, the extrusion
+  spans the body along its direction only (`flip` reverses it), as SolidWorks' Through All
+  does. The default still spans both ways from the sketch plane. Other `end` values ignore it.

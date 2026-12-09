@@ -471,6 +471,8 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                 # (into the part), ReverseDirection flipping either; the engine goes along the
                 # normal unless `flip`.
                 params["flip"] = bool(f.params.get("reversed")) != (mode == "cut")
+            if end == "through_all":
+                params["one_sided"] = True   # SolidWorks' Through All goes one way
             profile = [{"kind": "region", "sketch": f"${sketch_op_index[src]}", "centroid": c,
                         "hint_index": 0} for c in _region_points(part.by_name[src])]
             ops.append({"op": "add_feature",

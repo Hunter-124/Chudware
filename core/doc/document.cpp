@@ -5644,7 +5644,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         if (!(diag > 0.0))
                             throw std::runtime_error("extrude through_all: body has no extent");
                         depth = diag * 2.2;   // span the whole body...
-                        mid_plane = true;     // ...both directions from the sketch plane
+                        // ...both directions from the sketch plane, or only along `dir` with
+                        // one_sided (SolidWorks' Through All; "Through All - Both" is both).
+                        mid_plane = !feat.value("one_sided", false);
                     } else {
                         // No prior body: bbox fallback (extrude.py through_all branch) —
                         // blind extrude of 1.05 * (2 * profile bbox diag), one direction.

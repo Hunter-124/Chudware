@@ -12,6 +12,19 @@
   .dl-card > p { color: var(--muted); font-size: var(--step--1); }
   .dl-card .text-link { margin-top: auto; font-size: var(--step--1); }
   .dl-sysnote { margin-top: var(--s5); font-size: var(--step--1); }
+
+  .dl-pick { display: grid; justify-items: start; gap: var(--s3); margin-top: var(--s6); max-width: var(--measure); }
+  .dl-pick[hidden] { display: none; }
+  .dl-button .icon { width: 1.25em; height: 1.25em; }
+  .dl-lead { color: var(--text); font-size: var(--step-1); font-weight: 650; }
+  .dl-meta { color: var(--muted); font-size: var(--step--1); }
+  .dl-help, .dl-others { color: var(--muted); font-size: var(--step--1); line-height: 1.55; }
+  .dl-help strong { color: var(--text); }
+  .dl-switch { margin-top: var(--s6); color: var(--muted); font-size: var(--step--1); }
+  .dl-all-title { margin-bottom: var(--s5); }
+  .dl-all-title span { color: var(--muted); font-size: var(--step--1); font-weight: 500; }
+  .dl-files { display: grid; gap: var(--s2); margin: 0; padding: 0; list-style: none; font-size: var(--step--1); }
+  .dl-files span { color: var(--muted); }
 }
 
 @layer responsive {

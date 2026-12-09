@@ -94,14 +94,14 @@ const active = (href: string) => href === '/' ? path === '/' : path.startsWith(h
           {nav.map((item) => <a class="tap" href={item.href} aria-current={active(item.href) ? 'page' : undefined}>{item.label}</a>)}
         </nav>
         <div class="header-actions">
-          <a class="button button-small button-secondary" href="/download/">Get started</a>
+          <a class="button button-small button-secondary" href="/download/">Download</a>
           <a class="button button-small button-live" href="https://app.chudware.com/"><span class="live-dot" aria-hidden="true"></span>Live demo</a>
         </div>
         <details class="mobile-nav">
           <summary class="tap"><Icon name="menu" /><span>Menu</span></summary>
           <nav aria-label="Mobile primary">
             {nav.map((item) => <a class="tap" href={item.href} aria-current={active(item.href) ? 'page' : undefined}>{item.label}</a>)}
-            <a class="tap" href="/download/">Get started</a>
+            <a class="tap" href="/download/">Download</a>
             <a class="tap mobile-download" href="https://app.chudware.com/">Launch the live demo</a>
           </nav>
         </details>
@@ -120,7 +120,7 @@ const active = (href: string) => href === '/' ? path === '/' : path.startsWith(h
         </nav>
         <nav aria-label="Explore links">
           <strong>Explore</strong>
-          <a class="tap" href="/product/">Overview</a><a class="tap" href="/gallery/">Gallery</a><a class="tap" href="/download/">Get started</a><a class="tap" href="/docs/">Docs</a><a class="tap" href="/faq/">FAQ</a><a class="tap" href="/changelog/">Changelog</a>
+          <a class="tap" href="/product/">Overview</a><a class="tap" href="/gallery/">Gallery</a><a class="tap" href="/download/">Download</a><a class="tap" href="/docs/">Docs</a><a class="tap" href="/faq/">FAQ</a><a class="tap" href="/changelog/">Changelog</a>
         </nav>
         <nav aria-label="Project links">
           <strong>Project</strong>

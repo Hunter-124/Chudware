@@ -4,30 +4,61 @@ import Icon from '../components/Icon.astro';
 import '../styles/download.css';
 
 const REPO = 'https://github.com/Hunter-124/Chudware';
-const LATEST = `${REPO}/releases/latest`;
+const DEMO = 'https://app.chudware.com/';
+// /dl/<file> always redirects to that file of the latest release (functions/dl/[asset].js).
 ---
-<BaseLayout title="Get Chudware" description="Download Chudware for Windows or Linux, free and MIT licensed, or build it from the public source.">
-  <header class="page-hero">
+<BaseLayout title="Download Chudware" description="Download Chudware for Windows or Linux. Free and MIT licensed, no account or license key.">
+  <header class="page-hero dl-hero">
     <div class="wrap">
-      <p class="eyebrow">Desktop and source</p>
+      <p class="eyebrow">Free and open source</p>
       <h1>Download Chudware.</h1>
-      <p class="lede">Installers for Windows and Linux are on the <a class="text-link" href={LATEST}>latest GitHub release</a>. Chudware is MIT licensed with no license key; you can also build it from the <a class="text-link" href={REPO}>public source repository</a>.</p>
-      <div class="actions"><a class="button" href={LATEST}>Download the latest release <span aria-hidden="true">→</span></a></div>
-      <p class="lede">To try it without building anything, open the <a class="text-link" href="https://app.chudware.com/">free public demo</a> in your browser. No install and no account; your workspace is saved for the same browser.</p>
-      <div class="actions"><a class="button button-demo" href="https://app.chudware.com/"><span class="live-dot" aria-hidden="true"></span>Launch the live demo <span aria-hidden="true">→</span></a></div>
+
+      <!-- One block per platform. Windows shows by default (and without JavaScript); the
+           script below shows the block for the visitor's operating system instead. -->
+      <div class="dl-pick" data-os="windows">
+        <a class="button button-demo dl-button" href="/dl/windows"><Icon name="windows" />Download for Windows</a>
+        <p class="dl-meta">Windows 10 and 11, 64-bit<span data-dl-size="windows"></span><span data-dl-version></span></p>
+        <p class="dl-help">When Windows says <q>Windows protected your PC</q>, click <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not code-signed yet. <a class="text-link" href="/docs/install-windows/">Installing on Windows</a></p>
+        <p class="dl-others">Also: <a class="text-link" href="/dl/windows-msi">.msi for IT deployment</a></p>
+      </div>
+
+      <div class="dl-pick" data-os="linux" hidden>
+        <a class="button button-demo dl-button" href="/dl/linux-deb" data-linux-primary><Icon name="linux" /><span data-linux-label>Download for Ubuntu and Debian</span></a>
+        <p class="dl-meta">64-bit <span data-linux-format>.deb package</span><span data-dl-size="linux-deb" data-linux-size></span><span data-dl-version></span></p>
+        <p class="dl-help">Open the downloaded file to install it with your software center. <a class="text-link" href="/docs/install-linux/">Installing on Linux</a></p>
+        <p class="dl-others">Other Linux: <a class="text-link" href="/dl/linux-deb" data-linux-alt="deb">Ubuntu and Debian (.deb)</a> · <a class="text-link" href="/dl/linux-rpm" data-linux-alt="rpm">Fedora and openSUSE (.rpm)</a> · <a class="text-link" href="/dl/linux-appimage">Any distribution (AppImage)</a></p>
+      </div>
+
+      <div class="dl-pick" data-os="mac" hidden>
+        <p class="dl-lead">Chudware is not available for Mac yet.</p>
+        <a class="button button-demo dl-button" href={DEMO}><span class="live-dot" aria-hidden="true"></span>Try it in your browser instead</a>
+        <p class="dl-help">The browser demo needs no install and no account. Windows and Linux downloads are listed below.</p>
+      </div>
+
+      <div class="dl-pick" data-os="device" hidden>
+        <p class="dl-lead">Chudware is a desktop app for Windows and Linux.</p>
+        <a class="button button-demo dl-button" href={DEMO}><span class="live-dot" aria-hidden="true"></span>Try it in your browser</a>
+        <p class="dl-help">Open this page on a Windows or Linux computer to download it. All downloads are listed below.</p>
+      </div>
+
+      <p class="dl-switch"><a class="text-link" href="#all-downloads">Other platforms and files</a> · <a class="text-link" href={DEMO}>Try the browser demo</a></p>
     </div>
   </header>
 
-  <section class="section">
+  <section class="section" id="all-downloads" aria-labelledby="dl-all-title">
     <div class="wrap">
+      <h2 id="dl-all-title" class="dl-all-title">All downloads<span data-dl-version></span></h2>
       <div class="dl-grid">
         <article class="panel dl-card">
           <header class="dl-card-head">
             <span class="dl-mark" aria-hidden="true"><Icon name="windows" /></span>
             <h3>Windows</h3>
           </header>
-          <p>Windows 10 and 11, x86-64: <code>Chudware-Setup-&lt;version&gt;-x86_64.exe</code>, or the <code>.msi</code> for managed deployment.</p>
-          <a class="text-link" href={LATEST}>Download for Windows <Icon name="arrow-right" /></a>
+          <p>Windows 10 and 11, 64-bit.</p>
+          <ul class="dl-files">
+            <li><a class="text-link" href="/dl/windows">Installer (.exe)</a><span data-dl-size="windows"></span></li>
+            <li><a class="text-link" href="/dl/windows-msi">MSI, for IT deployment</a><span data-dl-size="windows-msi"></span></li>
+          </ul>
           <a class="text-link" href="/docs/install-windows/">Windows setup notes <Icon name="arrow-right" /></a>
         </article>
         <article class="panel dl-card">
@@ -35,8 +66,12 @@ const LATEST = `${REPO}/releases/latest`;
             <span class="dl-mark" aria-hidden="true"><Icon name="linux" /></span>
             <h3>Linux</h3>
           </header>
-          <p>x86-64: AppImage, <code>.deb</code> and <code>.rpm</code>. Use a <code>.deb</code> or <code>.rpm</code> to connect external AI clients.</p>
-          <a class="text-link" href={LATEST}>Download for Linux <Icon name="arrow-right" /></a>
+          <p>64-bit. Pick the .deb or .rpm to connect AI clients such as Claude Code from Settings → AI.</p>
+          <ul class="dl-files">
+            <li><a class="text-link" href="/dl/linux-deb">Ubuntu and Debian (.deb)</a><span data-dl-size="linux-deb"></span></li>
+            <li><a class="text-link" href="/dl/linux-rpm">Fedora and openSUSE (.rpm)</a><span data-dl-size="linux-rpm"></span></li>
+            <li><a class="text-link" href="/dl/linux-appimage">Any distribution (AppImage)</a><span data-dl-size="linux-appimage"></span></li>
+          </ul>
           <a class="text-link" href="/docs/install-linux/">Linux setup notes <Icon name="arrow-right" /></a>
         </article>
         <article class="panel dl-card">
@@ -44,11 +79,14 @@ const LATEST = `${REPO}/releases/latest`;
             <span class="dl-mark" aria-hidden="true"><Icon name="apple" /></span>
             <h3>macOS</h3>
           </header>
-          <p>No macOS build is published yet; the macOS app has not been tested on a Mac. Build from source.</p>
+          <p>Not available yet: the Mac app has not been tested on a Mac. Use the browser demo, or build it from source.</p>
+          <ul class="dl-files">
+            <li><a class="text-link" href={DEMO}>Browser demo</a></li>
+          </ul>
           <a class="text-link" href="/docs/install-macos/">macOS setup notes <Icon name="arrow-right" /></a>
         </article>
       </div>
-      <p class="supporting-copy dl-sysnote">Desktop builds need hardware-accelerated 3D graphics.</p>
+      <p class="supporting-copy dl-sysnote">Desktop builds need hardware-accelerated 3D graphics. Every file is also on the <a class="text-link" href={`${REPO}/releases/latest`} data-dl-page>GitHub release page</a>, with its SHA-256 checksum.</p>
     </div>
   </section>
 
@@ -57,7 +95,7 @@ const LATEST = `${REPO}/releases/latest`;
       <header class="section-heading">
         <p class="eyebrow">Verify and update</p>
         <h2 id="dl-verify-title">Check the file before you run it.</h2>
-        <p class="lede">GitHub shows a SHA-256 digest beside each release asset. Compare it with <code>sha256sum</code> on Linux, <code>shasum -a 256</code> on macOS, or <code>Get-FileHash</code> in PowerShell.</p>
+        <p class="lede">GitHub shows a SHA-256 digest beside each release asset. Compare it with <code>sha256sum</code> on Linux or <code>Get-FileHash</code> in PowerShell.</p>
       </header>
       <div class="note-panel">
         <p class="eyebrow">In-app updates</p>
@@ -71,7 +109,7 @@ const LATEST = `${REPO}/releases/latest`;
       <header class="section-heading">
         <p class="eyebrow">Build from source</p>
         <h2 id="dl-source-title">Free software, built on your own machine.</h2>
-        <p class="lede">Chudware's MIT License permits use, modification, and redistribution; third-party components retain their own terms. The public repository README documents native build prerequisites and commands. Supported desktop SDK and native runtime dependencies are pinned release assets in this same repository, not a private companion repository.</p>
+        <p class="lede">Chudware's MIT License permits use, modification, and redistribution; third-party components retain their own terms. The public repository README documents native build prerequisites and commands.</p>
       </header>
       <div class="note-panel">
         <p class="eyebrow">Source code</p>
@@ -81,4 +119,50 @@ const LATEST = `${REPO}/releases/latest`;
     </div>
   </section>
 
+  <script>
+    // Show the download for the visitor's operating system. Windows is the default,
+    // so a visitor without JavaScript (or one we cannot identify) still gets a file.
+    function detectOs(): string {
+      const ua = navigator.userAgent;
+      const hints = (navigator as Navigator & { userAgentData?: { platform?: string; mobile?: boolean } }).userAgentData;
+      const platform = `${hints?.platform ?? ''} ${navigator.platform ?? ''}`;
+      if (hints?.mobile || /Android|iPhone|iPad|iPod|CrOS/i.test(ua)) return 'device';
+      // iPadOS reports itself as a Mac; a touch screen gives it away.
+      if (/Mac/i.test(platform) || /Macintosh/.test(ua)) return navigator.maxTouchPoints > 1 ? 'device' : 'mac';
+      if (/Linux|X11/i.test(platform) || /Linux|X11/.test(ua)) return 'linux';
+      return 'windows';
+    }
+
+    const os = detectOs();
+    for (const block of document.querySelectorAll<HTMLElement>('.dl-pick')) {
+      block.hidden = block.dataset.os !== os;
+    }
+
+    // Fedora-family browsers usually name the distribution; offer the .rpm first there.
+    if (os === 'linux' && /Fedora|Red Hat|CentOS|SUSE/i.test(navigator.userAgent)) {
+      const primary = document.querySelector<HTMLAnchorElement>('[data-linux-primary]');
+      if (primary) primary.href = '/dl/linux-rpm';
+      const label = document.querySelector('[data-linux-label]');
+      if (label) label.textContent = 'Download for Fedora and openSUSE';
+      const format = document.querySelector('[data-linux-format]');
+      if (format) format.textContent = '.rpm package';
+      document.querySelector('[data-linux-size]')?.setAttribute('data-dl-size', 'linux-rpm');
+    }
+
+    // Fill in the version and file sizes. The links work without this.
+    interface Release { version: string; page: string; files: Record<string, { size: number }> }
+    fetch('/dl/latest.json')
+      .then((response) => (response.ok ? (response.json() as Promise<Release>) : null))
+      .then((release) => {
+        if (!release) return;
+        for (const el of document.querySelectorAll('[data-dl-version]')) el.textContent = ` · Version ${release.version}`;
+        for (const el of document.querySelectorAll<HTMLElement>('[data-dl-size]')) {
+          const file = release.files[el.dataset.dlSize ?? ''];
+          if (file) el.textContent = ` · ${Math.round(file.size / 1048576)} MB`;
+        }
+        const page = document.querySelector<HTMLAnchorElement>('[data-dl-page]');
+        if (page && release.page) page.href = release.page;
+      })
+      .catch(() => {});
+  </script>
 </BaseLayout>

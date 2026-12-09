@@ -2185,7 +2185,7 @@ struct AppState {
 };
 
 // Select one active project folder for PLM, Explorer, and the built-in agent.
-// Persists the folder + recent-project list, lands on the Project Hub,
-// invalidates its caches, and records outside edits best-effort. Empty is a
+// Persists the folder + recent-project list and invalidates the PLM caches; the
+// active workspace is unchanged. Empty is a
 // cancelled-dialog no-op.
 void setActiveProjectDir(AppState& st, const std::string& absDir);

@@ -3486,7 +3486,8 @@ void setActiveProjectDir(AppState& st, const std::string& absDir) {
     st.workspaceDir = absDir;
     st.settings.workspaceDir = absDir;
     st.pushRecentProject(absDir);
-    st.activeWorkspace = AppState::Workspace::PLM;
+    // The active workspace is left alone: changing folders mid-task must not pull the user
+    // out of Modeling into the PLM hub.
     ui::plmInvalidate();         // drop PLM caches → refetch against the new dir
     // The PLM hub records outside changes once when it adopts this project.
     // Scheduling it here too repeats the full working-tree scan before loading.

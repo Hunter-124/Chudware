@@ -2149,7 +2149,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     // One active layout: table scans and text measurements only run when its inputs change.
     struct LayoutCache {
         int tab = -1, workspace = -1;
-        bool sketch = false, sketch3d = false, mobile = false;
+        bool sketch = false, sketch3d = false, mobile = false, relStrip = false;
         float scale = 0.0f, bodyW = 0.0f, fontSize = 0.0f;
         ImFont* font = nullptr;
         std::string study;
@@ -2160,11 +2160,12 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     const float chevronW = 22.0f * s;
     const float bodyW = (mobile ? vp->Size.x * 0.5f : vp->Size.x) - 8.0f * s;
     // Sketch relations strip (sketch_relations_strip.h) docks at the body's right end while a 2D
-    // sketch is edited; its width depends only on keys the layout cache already tracks.
-    const bool relStrip = !mobile && s_sketchActive && !s_sketch3dActive &&
-                          std::strcmp(actTabName, "Sketch") == 0;
-    const float relStripW = relStrip ? ui::sketchRelationsStripWidth() : 0.0f;
-    const float availW = bodyW - chevronW - relStripW;
+    // sketch is edited; its width depends only on keys the layout cache already tracks. It yields
+    // its width when keeping it would shrink the Draw tools to icon tiles (decided at rebuild).
+    const bool relStripWanted = !mobile && s_sketchActive && !s_sketch3dActive &&
+                                std::strcmp(actTabName, "Sketch") == 0;
+    const float relStripFullW = relStripWanted ? ui::sketchRelationsStripWidth() : 0.0f;
+    float availW = bodyW - chevronW - relStripFullW;
     const std::string& study = s_commandContext.selectedStudyType;
     const bool rebuildLayout = layout.tab != activeTab || layout.workspace != s_workspace ||
         layout.sketch != s_sketchActive || layout.sketch3d != s_sketch3dActive ||
@@ -2255,6 +2256,25 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
 
     float totalW = 0.0f;
     for (float w : natW) totalW += w;
+
+    // The Draw tools outrank the relations strip: if Draw would degrade with the strip docked
+    // (every group right of it already small) but stays big without it, drop the strip.
+    layout.relStrip = relStripWanted;
+    if (relStripWanted && totalW > availW) {
+        int drawGi = -1;
+        for (int gi = 0; gi < (int)groups.size(); ++gi)
+            if (groups[gi].label && std::strcmp(groups[gi].label, "Draw") == 0) { drawGi = gi; break; }
+        if (drawGi >= 0) {
+            float need = 0.0f;
+            for (int gi = 0; gi < (int)groups.size(); ++gi)
+                need += gi <= drawGi ? natW[gi]
+                                     : ImMin(natW[gi], ribbon_groupNaturalW(groups[gi], COL_SMALL));
+            if (need > availW && need <= availW + relStripFullW) {
+                layout.relStrip = false;
+                availW += relStripFullW;
+            }
+        }
+    }
 
     // Assign collapse levels: degrade rightmost groups first (SolidWorks priority order).
     // Pass 1: step rightmost groups from BIG -> SMALL
@@ -2784,6 +2804,8 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         }
     }
     (void)chevronW;
+    const bool relStrip = layout.relStrip;
+    const float relStripW = relStrip ? relStripFullW : 0.0f;
     if (relStrip) {
         const ImVec2 cwp = ImGui::GetWindowPos();
         ui::drawSketchRelationsStrip(ImVec2(cwp.x + bodyW - relStripW, cwp.y + ribbon_groupPadY()),

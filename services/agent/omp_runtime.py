@@ -29,7 +29,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 _LOG = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ UPDATE_INTERVAL_SECONDS = 6 * 60 * 60
 _UPDATE_TIMEOUT_SECONDS = 30 * 60
 _VERSION_TIMEOUT_SECONDS = 60
 _LOCK_STALE_SECONDS = 45 * 60
-_MANUAL_INSTALL = (
+MANUAL_INSTALL = (
     "Install Oh My Pi from https://omp.sh (Windows: irm https://omp.sh/install.ps1 | iex; "
     "macOS/Linux: curl -fsSL https://omp.sh/install | sh), or set CHUDWARE_OMP_BIN"
 )
@@ -201,25 +201,73 @@ def _progress(received: int, total: int) -> None:
 
 
 def status() -> dict[str, Any]:
-    """What the GUI shows: no network access, at most one ``omp --version``."""
+    """What the GUI shows: no network access, at most one ``omp --version``.
+
+    A background ``omp update`` of an install that already works reports ``ready`` with
+    ``updating: true``: the copilot need not wait for it.
+    """
     with _state_lock:
         current = dict(_status)
-    if current.get("state") in {"installing", "updating"}:
+    if current.get("state") == "installing":
         return current
     try:
         found = locate()
     except OmpRuntimeError as exc:
         return {"state": "failed", "error": str(exc)}
     if found is None:
+        if current.get("state") == "updating":
+            return current
         return {**current, "state": "failed" if current.get("state") == "failed" else "missing"}
     version = binary_version(found.path)
     ready = version is not None and version >= MIN_VERSION
-    result = {"state": "ready" if ready else "outdated", "path": found.path,
-              "source": found.source, "version": _format(version),
-              "required": _format(MIN_VERSION)}
-    if not ready and current.get("state") == "failed":
+    result: dict[str, Any] = {
+        "state": "ready" if ready else "outdated", "path": found.path, "source": found.source,
+        "version": _format(version), "required": _format(MIN_VERSION)}
+    if current.get("state") == "updating":
+        if ready:
+            result["updating"] = True
+        else:
+            result["state"] = "updating"
+    elif not ready and current.get("state") == "failed":
         result["error"] = current.get("error")
     return result
+
+
+def wait_until_usable(on_progress: Callable[[str], None] | None = None,
+                      *, poll_seconds: float = 0.5) -> dict[str, Any]:
+    """Install or update omp if needed and wait for it, reporting progress as text.
+
+    Returns the final :func:`status`; ``state`` is ``ready`` when omp can run. Used by
+    the setup calls (sign-in) so the user sees a first install instead of a long pause.
+    """
+    current = status()
+    if current["state"] == "ready":
+        return current
+    if current["state"] in {"missing", "outdated", "failed"}:
+        current = start_setup()
+    last = ""
+    while True:
+        with _state_lock:
+            busy = _worker is not None and _worker.is_alive()
+        current = status()
+        if current["state"] == "ready" or not busy:
+            return current
+        message = _progress_text(current)
+        if on_progress is not None and message != last:
+            on_progress(message)
+            last = message
+        time.sleep(poll_seconds)
+
+
+def _progress_text(current: Mapping[str, Any]) -> str:
+    if current.get("state") == "installing":
+        received, total = int(current.get("received") or 0), int(current.get("total") or 0)
+        amount = (f" {received * 100 // total}% of {total // (1 << 20)} MB" if total
+                  else f" {received // (1 << 20)} MB" if received else "")
+        return f"Installing the copilot runtime (Oh My Pi) from omp.sh…{amount}"
+    if current.get("state") in {"updating", "outdated"}:
+        return "Updating the copilot runtime (Oh My Pi)…"
+    return "Setting up the copilot runtime (Oh My Pi)…"
 
 
 # --------------------------------------------------------------------------- install
@@ -263,15 +311,20 @@ def _release(lock: Path | None) -> None:
             pass
 
 
+def _request(url: str) -> urllib.request.Request:
+    # The build service refuses urllib's default User-Agent (HTTP 403).
+    return urllib.request.Request(url, headers={"User-Agent": "Chudware"})
+
+
 def latest_build(target: str | None = None) -> dict[str, Any]:
     """The build service's latest stable omp for *target*: version, file name, sha256, URL."""
     target = target or host_target()
     url = f"{BUILD_SERVICE}/api/products/omp/latest/{target}?channel=stable"
     try:
-        with urllib.request.urlopen(url, timeout=60) as response:
+        with urllib.request.urlopen(_request(url), timeout=60) as response:
             answer = json.load(response)
     except (OSError, ValueError) as exc:
-        raise OmpRuntimeError(f"Could not reach omp's build service ({exc}). {_MANUAL_INSTALL}") from exc
+        raise OmpRuntimeError(f"Could not reach omp's build service ({exc}). {MANUAL_INSTALL}") from exc
     build, file = answer.get("build") or {}, answer.get("file") or {}
     sha256 = str(file.get("sha256") or "").lower()
     if not (build.get("version") and answer.get("download") and re.fullmatch(r"[0-9a-f]{64}", sha256)):
@@ -295,8 +348,7 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
     try:
         digest = hashlib.sha256()
         received = 0
-        request = urllib.request.Request(build["download"], headers={"User-Agent": "Chudware"})
-        with urllib.request.urlopen(request, timeout=60) as response, open(temporary, "wb") as out:
+        with urllib.request.urlopen(_request(build["download"]), timeout=60) as response, open(temporary, "wb") as out:
             total = int(response.headers.get("Content-Length") or build["size"] or 0)
             while chunk := response.read(1 << 20):
                 out.write(chunk)
@@ -312,7 +364,7 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
             raise OmpRuntimeError(f"The downloaded omp {build['version']} does not start on this machine")
         os.replace(temporary, destination)
     except (OSError, ValueError) as exc:
-        raise OmpRuntimeError(f"Could not install omp ({exc}). {_MANUAL_INSTALL}") from exc
+        raise OmpRuntimeError(f"Could not install omp ({exc}). {MANUAL_INSTALL}") from exc
     finally:
         try:
             os.unlink(temporary)
@@ -380,7 +432,7 @@ def ensure(*, install_missing: bool = True) -> str | None:
     if found is None:
         if not install_missing or not managed:
             if install_missing:
-                raise OmpRuntimeError(f"omp is not installed. {_MANUAL_INSTALL}")
+                raise OmpRuntimeError(f"omp is not installed. {MANUAL_INSTALL}")
             return None
         _run_exclusive("installing", lambda: install(on_progress=_progress))
         found = locate()
@@ -389,15 +441,17 @@ def ensure(*, install_missing: bool = True) -> str | None:
     version = binary_version(found.path)
     if version is None or version < MIN_VERSION:
         if found.pinned or not managed:
+            fix = (" Unset CHUDWARE_OMP_BIN to use (and keep updated) the official install, "
+                   "or point it at a newer omp." if found.pinned else "")
             raise OmpRuntimeError(
                 f"omp {_format(version)} at {found.path} is older than {_format(MIN_VERSION)}, "
-                "the oldest version this Chudware supports")
+                f"the oldest version this Chudware supports.{fix}")
         _run_exclusive("updating", lambda: _update_now(found.path))
         version = binary_version(found.path)
         if version is None or version < MIN_VERSION:
             raise OmpRuntimeError(
                 f"omp {_format(version)} at {found.path} could not be updated to "
-                f"{_format(MIN_VERSION)} or later; run `omp update` yourself. {_MANUAL_INSTALL}")
+                f"{_format(MIN_VERSION)} or later; run `omp update` yourself. {MANUAL_INSTALL}")
     elif managed and not found.pinned:
         update_in_background(found.path)
     return found.path
@@ -471,16 +525,37 @@ def _background_update(path: str) -> None:
 
 
 def start_setup() -> dict[str, Any]:
-    """Install or update omp on a background thread (the GUI's setup); returns status."""
+    """Install or update omp on a background thread (the GUI's setup); returns status.
+
+    The state is ``installing``/``updating`` from the moment this returns, so a caller
+    that polls never sees the pre-setup ``missing``/``outdated`` and stops early.
+    """
+    current = status()
+    needed = {"missing": "installing", "outdated": "updating", "failed": "installing"}.get(current["state"])
+    if needed is None or _in_cell():
+        return current
+    if needed == "installing" and current.get("path"):
+        needed = "updating"
+    with _state_lock:
+        if _worker is not None and _worker.is_alive():
+            return status()
+    _set_status(state=needed)
     _start_worker(_setup)
     return status()
 
 
 def _setup() -> None:
+    # start_setup marked the state up front; settle it here whatever ensure() did.
+    settled: dict[str, Any] = {"state": "idle"}
     try:
         ensure(install_missing=True)
     except OmpRuntimeError as exc:
         _LOG.warning("omp setup failed: %s", exc)
+        settled = {"state": "failed", "error": str(exc)}
+    with _state_lock:
+        if _status.get("state") in {"installing", "updating"}:
+            _status.clear()
+            _status.update(settled)
 
 
 def _start_worker(target: Callable[[], None]) -> None:

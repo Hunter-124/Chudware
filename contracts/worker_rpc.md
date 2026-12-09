@@ -3821,3 +3821,26 @@ fields on a two-reference result (chain results are unchanged):
   overlap, whereas `distance` stays the closest-point gap between the bounded elements.
   `parallel_points` runs from the closest point on one element perpendicular onto the
   other's plane, for display.
+
+## `omp_runtime_status`: the user's official omp (append-only, 2026-12-09)
+
+Chudware no longer ships an omp binary (`vendor/omp/OMP_ARTIFACT.lock` is gone); online turns
+run the user's official omp install, which `services/agent/omp_runtime.py` installs when
+missing and keeps current with omp's own `omp update`.
+
+- `omp_runtime_status` `{setup?: bool}` → `{ok:true, state, ...}`. `state` is `missing`,
+  `installing` (with `received`/`total` bytes), `updating`, `ready`, `outdated` or `failed`
+  (with `error` and `help`, the manual install instructions). `ready`/`outdated` carry
+  `version`, `required`, `path` and `source` (`env` for a `CHUDWARE_OMP_BIN` pin, `official`,
+  or `path`). `setup:true` also starts installing (missing) or updating (older than
+  `required`) on a background thread; poll without it. Unknown params are refused.
+- Routed like `omp_test_connection`: one non-cell services worker owns it (install progress
+  lives in that process), it never blocks interaction, and cells refuse it
+  (`cell_refused`); a cell's omp is the pinned `/opt/chudware/bin/omp`.
+- `omp_test_connection`, `omp_set_key` and `omp_login` first wait for omp to be usable
+  (installing or updating it as `setup:true` would); `omp_login` streams that wait as
+  `{kind:"progress", message}` events. When omp stays unusable they return `{ok:false,
+  code:"omp_unavailable", reason, help}`. A background `omp update` of an install that
+  already works reports `state:"ready"` with `updating:true` and does not delay them. The
+  onboarding page calls `omp_runtime_status {setup:true}` on open, so the download shows
+  while the user picks a provider.

@@ -1,0 +1,327 @@
+"""services.agent.omp_runtime: find, install and keep current the user's official omp.
+
+No test here touches the network or runs a real omp: the build service, the download
+and ``omp --version``/``omp update`` are replaced, and every path lives under tmp_path.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import time
+
+import pytest
+
+from services.agent import omp_runtime
+
+
+@pytest.fixture()
+def runtime(tmp_path, monkeypatch):
+    """Isolated install dir, state dir and PATH; no cell; fresh module state."""
+    install_dir = tmp_path / "official"
+    monkeypatch.setenv("PI_INSTALL_DIR", str(install_dir))
+    monkeypatch.delenv("CHUDWARE_OMP_BIN", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setattr(omp_runtime, "_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(omp_runtime, "_in_cell", lambda: False)
+    monkeypatch.setattr(omp_runtime, "_status", {"state": "idle"})
+    monkeypatch.setattr(omp_runtime, "_versions", {})
+    monkeypatch.setattr(omp_runtime, "_worker", None)
+    versions: dict[str, tuple[int, ...] | None] = {}
+    monkeypatch.setattr(omp_runtime, "binary_version", lambda path: versions.get(str(Path(path).resolve())))
+    return {"dir": install_dir, "versions": versions, "tmp": tmp_path}
+
+
+def _binary(path: Path, content: bytes = b"MZ compiled omp") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    path.chmod(0o755)
+    return path
+
+
+def test_locate_prefers_the_pin_then_the_official_install_then_path(runtime, monkeypatch):
+    assert omp_runtime.locate() is None
+    on_path = _binary(runtime["tmp"] / "empty-path" / omp_runtime.executable_name())
+    assert omp_runtime.locate() == omp_runtime.Located(str(on_path.resolve()), "path")
+    official = _binary(runtime["dir"] / omp_runtime.executable_name())
+    assert omp_runtime.locate() == omp_runtime.Located(str(official.resolve()), "official")
+    pinned = _binary(runtime["tmp"] / "pinned" / omp_runtime.executable_name())
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(pinned))
+    found = omp_runtime.locate()
+    assert found == omp_runtime.Located(str(pinned.resolve()), "env") and found.pinned
+
+
+def test_a_broken_pin_never_falls_back_and_scripts_are_not_binaries(runtime, monkeypatch):
+    _binary(runtime["dir"] / omp_runtime.executable_name())
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(runtime["tmp"] / "missing" / "omp"))
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="CHUDWARE_OMP_BIN"):
+        omp_runtime.locate()
+    shim = _binary(runtime["tmp"] / "shim" / "omp", b"#!/usr/bin/env bun\nimport './cli.ts'\n")
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(shim))
+    with pytest.raises(omp_runtime.OmpRuntimeError):
+        omp_runtime.locate()
+
+
+def test_version_parsing():
+    assert omp_runtime.parse_version("omp 19.4.9\n") == (19, 4, 9)
+    assert omp_runtime.parse_version("v20.0.1-beta") == (20, 0, 1)
+    assert omp_runtime.parse_version("") is None
+
+
+def test_ensure_installs_a_missing_omp_but_only_when_asked(runtime, monkeypatch):
+    installed = []
+
+    def install(*, on_progress=None):
+        installed.append(True)
+        on_progress(5, 10)
+        path = _binary(runtime["dir"] / omp_runtime.executable_name())
+        runtime["versions"][str(path.resolve())] = omp_runtime.MIN_VERSION
+        return str(path)
+
+    monkeypatch.setattr(omp_runtime, "install", install)
+    monkeypatch.setattr(omp_runtime, "update_in_background", lambda path: None)
+    assert omp_runtime.ensure(install_missing=False) is None and not installed
+    path = omp_runtime.ensure()
+    assert installed == [True] and Path(path) == (runtime["dir"] / omp_runtime.executable_name()).resolve()
+    assert omp_runtime.status()["state"] == "ready"
+    # The install lock is released for the next process.
+    assert not (runtime["tmp"] / "state" / "runtime.lock").exists()
+
+
+def test_a_cell_never_installs_or_updates(runtime, monkeypatch):
+    monkeypatch.setattr(omp_runtime, "_in_cell", lambda: True)
+    monkeypatch.setattr(omp_runtime, "install", lambda **_: pytest.fail("a cell installed omp"))
+    monkeypatch.setattr(omp_runtime, "update", lambda path: pytest.fail("a cell updated omp"))
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="not installed"):
+        omp_runtime.ensure()
+    path = _binary(runtime["dir"] / omp_runtime.executable_name())
+    runtime["versions"][str(path.resolve())] = (19, 0, 0)
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="older than"):
+        omp_runtime.ensure()
+    runtime["versions"][str(path.resolve())] = omp_runtime.MIN_VERSION
+    assert omp_runtime.ensure() == str(path.resolve())
+
+
+def test_an_old_pin_is_refused_with_the_fix_and_never_updated(runtime, monkeypatch):
+    pinned = _binary(runtime["tmp"] / "pinned" / omp_runtime.executable_name())
+    runtime["versions"][str(pinned.resolve())] = (18, 13, 3)
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(pinned))
+    monkeypatch.setattr(omp_runtime, "update", lambda path: pytest.fail("a pinned omp was updated"))
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="Unset CHUDWARE_OMP_BIN"):
+        omp_runtime.ensure()
+    assert omp_runtime.status()["state"] == "outdated"
+
+
+def test_an_old_official_install_is_updated_with_omps_own_updater(runtime, monkeypatch):
+    path = _binary(runtime["dir"] / omp_runtime.executable_name())
+    runtime["versions"][str(path.resolve())] = (18, 13, 3)
+    calls = []
+
+    def update(target):
+        calls.append(target)
+        runtime["versions"][str(Path(target).resolve())] = (19, 5, 0)
+        return True, "Updated to 19.5.0"
+
+    monkeypatch.setattr(omp_runtime, "update", update)
+    assert omp_runtime.ensure() == str(path.resolve())
+    assert calls == [str(path.resolve())]
+    record = json.loads((runtime["tmp"] / "state" / "runtime-update.json").read_text(encoding="utf-8"))
+    assert record["ok"] is True and not omp_runtime._update_due()
+
+    runtime["versions"][str(path.resolve())] = (18, 13, 3)
+    monkeypatch.setattr(omp_runtime, "update", lambda target: (False, "network down"))
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="network down"):
+        omp_runtime.ensure()
+    assert omp_runtime.status()["state"] == "outdated"
+
+
+def test_a_current_install_checks_for_updates_in_the_background_at_omps_cadence(runtime, monkeypatch):
+    path = _binary(runtime["dir"] / omp_runtime.executable_name())
+    runtime["versions"][str(path.resolve())] = omp_runtime.MIN_VERSION
+    checks = []
+    monkeypatch.setattr(omp_runtime, "update", lambda target: (checks.append(target), (True, "up to date"))[1])
+    assert omp_runtime.ensure() == str(path.resolve())
+    omp_runtime._worker.join(timeout=10)
+    assert checks == [str(path.resolve())]
+    # Within the interval nothing runs; past it the next ensure checks again.
+    assert omp_runtime.ensure() == str(path.resolve())
+    assert omp_runtime._worker is None or not omp_runtime._worker.is_alive()
+    assert checks == [str(path.resolve())]
+    stale = time.time() - omp_runtime.UPDATE_INTERVAL_SECONDS - 1
+    (runtime["tmp"] / "state" / "runtime-update.json").write_text(
+        json.dumps({"checked_at": stale}), encoding="utf-8")
+    omp_runtime.ensure()
+    omp_runtime._worker.join(timeout=10)
+    assert len(checks) == 2
+
+
+class _Download(io.BytesIO):
+    def __init__(self, payload: bytes):
+        super().__init__(payload)
+        self.headers = {"Content-Length": str(len(payload))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+@pytest.mark.parametrize("tampered", [False, True], ids=["verified", "tampered"])
+def test_install_verifies_the_published_sha256_before_replacing_anything(runtime, monkeypatch, tampered):
+    payload = b"MZ the official omp build"
+    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+        "version": "19.4.9", "name": "omp-windows-x64.exe", "size": len(payload),
+        "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
+    monkeypatch.setattr(omp_runtime.urllib.request, "urlopen",
+                        lambda request, timeout: _Download(payload + (b"!" if tampered else b"")))
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path: "omp 19.4.9")
+    progress = []
+    destination = runtime["dir"] / omp_runtime.executable_name()
+    if tampered:
+        with pytest.raises(omp_runtime.OmpRuntimeError, match="Checksum mismatch"):
+            omp_runtime.install(on_progress=lambda *args: progress.append(args))
+        assert not destination.exists()
+    else:
+        assert Path(omp_runtime.install(on_progress=lambda *args: progress.append(args))) == destination.resolve()
+        assert destination.read_bytes() == payload
+        assert progress[-1] == (len(payload), len(payload))
+    # The temporary download never survives.
+    assert [item.name for item in runtime["dir"].iterdir()] == ([] if tampered else [destination.name])
+
+
+def test_a_download_that_does_not_start_is_discarded(runtime, monkeypatch):
+    payload = b"MZ wrong architecture"
+    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+        "version": "19.4.9", "name": "omp", "size": 0, "download": "https://example.invalid/omp",
+        "sha256": hashlib.sha256(payload).hexdigest()})
+    monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path: "")
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="does not start"):
+        omp_runtime.install()
+    assert list(runtime["dir"].iterdir()) == []
+
+
+def test_only_one_process_installs_at_a_time_and_a_stale_lock_is_reclaimed(runtime):
+    first = omp_runtime._cross_process_lock()
+    assert first is not None and omp_runtime._cross_process_lock() is None
+    old = time.time() - omp_runtime._LOCK_STALE_SECONDS - 1
+    os.utime(first, (old, old))
+    second = omp_runtime._cross_process_lock()
+    assert second == first
+    omp_runtime._release(second)
+    assert not first.exists()
+
+
+def test_install_failures_are_reported_as_status_with_the_manual_route(runtime, monkeypatch):
+    def unreachable(*, on_progress=None):
+        raise omp_runtime.OmpRuntimeError(f"Could not reach omp's build service. {omp_runtime.MANUAL_INSTALL}")
+
+    monkeypatch.setattr(omp_runtime, "install", unreachable)
+    omp_runtime.start_setup()
+    omp_runtime._worker.join(timeout=10)
+    state = omp_runtime.status()
+    assert state["state"] == "failed" and "omp.sh" in state["error"]
+
+
+def test_worker_method_reports_and_starts_setup(runtime, monkeypatch):
+    from services.agent import worker_rpc
+
+    handler = worker_rpc.ADMIN_METHODS["omp_runtime_status"]
+    assert handler({"install": True}, lambda *_: None)["ok"] is False
+    assert handler({"setup": "yes"}, lambda *_: None)["ok"] is False
+    assert handler({}, lambda *_: None) == {"ok": True, "state": "missing"}
+    started = []
+    monkeypatch.setattr(omp_runtime, "start_setup", lambda: (started.append(True), {"state": "installing"})[1])
+    assert handler({"setup": True}, lambda *_: None) == {"ok": True, "state": "installing"}
+    assert started == [True]
+    monkeypatch.setattr(omp_runtime, "status", lambda: {"state": "failed", "error": "boom"})
+    failed = handler({}, lambda *_: None)
+    assert failed["help"] == omp_runtime.MANUAL_INSTALL
+    monkeypatch.setattr(worker_rpc, "in_cell", lambda: True)
+    assert handler({}, lambda *_: None)["code"] == "cell_refused"
+
+
+def test_a_background_update_of_a_working_install_does_not_block_the_copilot(runtime, monkeypatch):
+    path = _binary(runtime["dir"] / omp_runtime.executable_name())
+    runtime["versions"][str(path.resolve())] = omp_runtime.MIN_VERSION
+    monkeypatch.setattr(omp_runtime, "_status", {"state": "updating"})
+    state = omp_runtime.status()
+    assert state["state"] == "ready" and state["updating"] is True
+    assert omp_runtime.wait_until_usable(lambda message: pytest.fail(message))["state"] == "ready"
+
+
+def test_setup_calls_wait_for_a_first_install_and_stream_its_progress(runtime, monkeypatch):
+    from services.agent import worker_rpc
+
+    def install(*, on_progress=None):
+        on_progress(1 << 20, 4 << 20)
+        time.sleep(1.5)
+        path = _binary(runtime["dir"] / omp_runtime.executable_name())
+        runtime["versions"][str(path.resolve())] = omp_runtime.MIN_VERSION
+        return str(path)
+
+    monkeypatch.setattr(omp_runtime, "install", install)
+    monkeypatch.setattr(omp_runtime, "update_in_background", lambda path: None)
+    events = []
+    assert worker_rpc._await_omp_runtime(events.append) is None
+    assert {"kind": "progress", "message":
+            "Installing the copilot runtime (Oh My Pi) from omp.sh… 25% of 4 MB"} in events
+
+    monkeypatch.setattr(omp_runtime, "status", lambda: {"state": "failed", "error": "offline"})
+    monkeypatch.setattr(omp_runtime, "start_setup", lambda: {"state": "failed", "error": "offline"})
+    refusal = worker_rpc._await_omp_runtime(None)
+    assert refusal == {"ok": False, "reason": "offline", "code": "omp_unavailable",
+                       "help": omp_runtime.MANUAL_INSTALL}
+    # Sign-in and key saving refuse the same way instead of failing inside the agent service.
+    assert worker_rpc._omp_login({"providerId": "anthropic"}, lambda *_: None)["code"] == "omp_unavailable"
+    assert worker_rpc._omp_set_key({"providerId": "anthropic", "apiKey": "k"},
+                                   lambda *_: None)["code"] == "omp_unavailable"
+    assert worker_rpc._omp_test_connection({}, lambda *_: None)["code"] == "omp_unavailable"
+
+
+def test_build_service_requests_name_a_user_agent(monkeypatch):
+    # The build service answers urllib's default User-Agent with HTTP 403.
+    seen = []
+    payload = json.dumps({"build": {"version": "19.4.9"}, "download": "https://example.invalid/omp",
+                          "file": {"name": "omp", "sha256": "0" * 64, "size": 1}}).encode()
+
+    def urlopen(request, timeout):
+        seen.append(request)
+        return _Download(payload)
+
+    monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", urlopen)
+    assert omp_runtime.latest_build("linux-x86_64")["version"] == "19.4.9"
+    assert seen[0].get_header("User-agent") == "Chudware"
+    assert seen[0].full_url.endswith("/omp/latest/linux-x86_64?channel=stable")
+
+
+def test_setup_reports_progress_from_the_moment_it_starts_and_always_settles(runtime, monkeypatch):
+    path = _binary(runtime["dir"] / omp_runtime.executable_name())
+    runtime["versions"][str(path.resolve())] = (18, 18, 8)
+    release = __import__("threading").Event()
+
+    def update(target):
+        release.wait(10)
+        runtime["versions"][str(Path(target).resolve())] = omp_runtime.MIN_VERSION
+        return True, "updated"
+
+    monkeypatch.setattr(omp_runtime, "update", update)
+    # No window where a poller sees the pre-setup state and gives up.
+    assert omp_runtime.start_setup()["state"] == "updating"
+    assert omp_runtime.status()["state"] == "updating"
+    release.set()
+    omp_runtime._worker.join(timeout=10)
+    assert omp_runtime.status()["state"] == "ready"
+
+    # A refusal that never reaches the updater (an old pin) still ends as failed.
+    pinned = _binary(runtime["tmp"] / "pinned" / omp_runtime.executable_name())
+    runtime["versions"][str(pinned.resolve())] = (18, 13, 3)
+    monkeypatch.setenv("CHUDWARE_OMP_BIN", str(pinned))
+    omp_runtime.start_setup()
+    if omp_runtime._worker is not None:
+        omp_runtime._worker.join(timeout=10)
+    state = omp_runtime.status()
+    assert state["state"] == "outdated" and "Unset CHUDWARE_OMP_BIN" in (state.get("error") or "")

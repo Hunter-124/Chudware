@@ -296,10 +296,10 @@ def test_cold_resume_recovers_before_switch_and_failed_resume_is_retryable(monke
             return super().call(operation, arguments, timeout=timeout, cancel_event=cancel_event)
 
     class RuntimeClient(FakeClient):
-        def switch_session(self, path):
+        def switch_session(self, *, session_path):
             assert blobs[_digest(image)] == image
             order.append("switch_session")
-            return super().switch_session(path)
+            return super().switch_session(session_path=session_path)
 
     monkeypatch.setattr("services.agent.omp_bridge.ExtensionBridge", RuntimeBridge)
     monkeypatch.setattr(omp_host, "_keyless_provider_opt_ins", lambda: [])

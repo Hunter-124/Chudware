@@ -21,11 +21,15 @@ const token = process.env.OMP_CAD_BRIDGE_TOKEN;
 const transport = process.env.OMP_CAD_BRIDGE_TRANSPORT;
 const assetStagingDir = process.env.OMP_CAD_ASSET_STAGING_DIR;
 const assetJournal = process.env.OMP_CAD_ASSET_JOURNAL;
+// A private helper completion (OmpSessionHost.complete_text): no tools at all. omp 19
+// refuses --no-tools beside a trusted extension, so this extension clears them instead.
+const helperOnly = process.env.OMP_CAD_HELPER === "1";
 delete process.env.OMP_CAD_BRIDGE_ENDPOINT;
 delete process.env.OMP_CAD_BRIDGE_TOKEN;
 delete process.env.OMP_CAD_BRIDGE_TRANSPORT;
 delete process.env.OMP_CAD_ASSET_STAGING_DIR;
 delete process.env.OMP_CAD_ASSET_JOURNAL;
+delete process.env.OMP_CAD_HELPER;
 const MAX_FRAME = 16 * 1024 * 1024;
 
 type Descriptor = { name: string; description: string; input_schema: Record<string, unknown>; load_mode: string; active?: boolean; presentation?: "essential" | "discoverable" };
@@ -671,6 +675,10 @@ function commandNames(script: string): string[] {
 }
 
 export default async function cadExtension(pi: ExtensionAPI) {
+  if (helperOnly) {
+    pi.on("session_start", async () => { await pi.setActiveTools([]); });
+    pi.on("tool_call", () => ({ block: true, reason: "Helper completions run without tools." }));
+  }
   // Tool-call hooks run for the entire batch before execution. Never await an
   // enable here: doing so would prevent that same enable from starting.
   const enabling = new Map<string, Set<string>>();

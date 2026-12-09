@@ -2737,8 +2737,9 @@ class OmpSessionHost:
                 prefix="chudware-helper-",
                 dir=tenancy.actor_state_root() if tenancy.in_cell() else None,
             )
+            # No --no-tools: omp 19 refuses it beside the trusted extension, which
+            # instead clears every tool for a helper (OMP_CAD_HELPER below).
             kwargs: dict[str, Any] = {
-                "tools": [],
                 "no_session": True,
                 "no_skills": True,
                 "no_rules": True,
@@ -2787,7 +2788,11 @@ class OmpSessionHost:
             env = dict(kwargs.get("env", {}))
             env.update({"OMP_CAD_BRIDGE_TRANSPORT": bridge_info["transport"],
                         "OMP_CAD_BRIDGE_ENDPOINT": bridge_info["endpoint"],
-                        "OMP_CAD_BRIDGE_TOKEN": bridge_info["token"]})
+                        "OMP_CAD_BRIDGE_TOKEN": bridge_info["token"],
+                        "OMP_CAD_HELPER": "1",
+                        # omp's Auto QA re-adds its report_issue tool after the extension
+                        # clears the helper's tools.
+                        "PI_AUTO_QA": "0"})
             kwargs["env"] = env
             _sandbox_client_kwargs(kwargs, {**scoped_params, "mode": "ask"})
             client = factory(**kwargs)
@@ -3352,6 +3357,10 @@ class OmpSessionHost:
             if tempdir is not None:
                 tempdir.cleanup()
             raise
+
+    def runs_official_omp(self) -> bool:
+        """True when this host starts the user's official omp (no injected client or binary)."""
+        return self._client_factory is None and not self._binary_hint
 
     def _resolve_binary(self, *, required: bool) -> str | None:
         if self._binary_hint:
@@ -3993,7 +4002,7 @@ def _resume_session(client: Any, session_file: str) -> None:
     run the conversation with no history, so the refusal is an error.
     """
     client._omp_asset_recovery_available = False
-    outcome = _json_value(client.switch_session(session_file))
+    outcome = _json_value(client.switch_session(session_path=session_file))
     if isinstance(outcome, Mapping) and outcome.get("cancelled") is True:
         raise RuntimeError(
             f"session_file_mismatch: the agent service would not resume {session_file}; "

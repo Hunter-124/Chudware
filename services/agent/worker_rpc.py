@@ -47,7 +47,7 @@ from services.agent.online_turn import (
     turn_budget_notice,
 )
 from services.agent import demo_lane, omp_settings
-from services.agent.omp_host import get_default_omp_host
+from services.agent.omp_host import OmpSessionHost, get_default_omp_host
 from services.agent.request_context import (
     actor_state_root, bind_roots, control_delegate, in_cell, mint_handle, require_handle, scoped_key,
 )
@@ -2362,6 +2362,9 @@ def _omp_set_key(params: dict, emit: Callable) -> dict:
     api_key = params.get("apiKey")
     if not provider_id or not isinstance(api_key, str) or not api_key:
         return {"ok": False, "reason": "providerId and apiKey are required"}
+    refusal = _await_omp_runtime(emit)
+    if refusal is not None:
+        return refusal
     raw = _omp_auth_call("set_api_key", {"provider": provider_id, "api_key": api_key}, emit)
     if not raw.get("ok"):
         return raw
@@ -2432,6 +2435,36 @@ def _omp_logout(params: dict, emit: Callable) -> dict:
     return _omp_transient_call("logout", {"providerId": provider_id, "credentialId": credential_id}, emit)
 
 
+def _await_omp_runtime(emit: Callable | None) -> dict | None:
+    """None once omp can run; else a refusal naming why and how to install it by hand.
+
+    Installs or updates omp first when needed, streaming progress as login-style
+    ``{kind: "progress", message}`` events, so a first sign-in shows the download.
+    """
+    from services.agent import omp_runtime
+
+    host = get_default_omp_host()
+    if not (isinstance(host, OmpSessionHost) and host.runs_official_omp()):
+        return None
+
+    def progress(message: str) -> None:
+        if emit is None:
+            return
+        try:
+            emit({"kind": "progress", "message": message})
+        except Exception as exc:  # noqa: BLE001 - progress text is advisory
+            _LOG.debug("omp setup progress was not delivered (%s)", type(exc).__name__)
+
+    state = omp_runtime.wait_until_usable(progress)
+    if state.get("state") == "ready":
+        return None
+    reason = state.get("error") or (
+        f"Oh My Pi {state.get('version')} is older than {state.get('required')}."
+        if state.get("state") == "outdated" else "Oh My Pi (omp) is not installed.")
+    return {"ok": False, "reason": reason, "code": "omp_unavailable",
+            "help": omp_runtime.MANUAL_INSTALL}
+
+
 def _omp_login(params: dict, emit: Callable) -> dict:
     if in_cell():
         return _cell_credential_refusal()
@@ -2440,6 +2473,9 @@ def _omp_login(params: dict, emit: Callable) -> dict:
     provider_id = _bounded_identity(params.get("providerId"), 128)
     if provider_id is None:
         return {"ok": False, "reason": "providerId is required"}
+    refusal = _await_omp_runtime(emit)
+    if refusal is not None:
+        return refusal
     login = _omp_transient_call("login", {"providerId": provider_id}, emit=emit)
     if not login.get("ok"):
         return login
@@ -2510,6 +2546,26 @@ def _sanitize_model(item: Any) -> dict[str, Any] | None:
     return result
 
 
+def _omp_runtime_status(params: dict, _emit: Callable) -> dict:
+    """The user's omp: ``state`` and, when installed, ``version``/``path``.
+
+    ``{"setup": true}`` also starts installing (when missing) or updating (when older
+    than Chudware supports) on a background thread; poll without it for progress.
+    States: ``missing``, ``installing`` (``received``/``total`` bytes), ``updating``,
+    ``ready``, ``outdated``, ``failed`` (``error``).
+    """
+    if set(params) - {"setup"} or not isinstance(params.get("setup", False), bool):
+        return {"ok": False, "reason": "omp_runtime_status takes only a boolean setup"}
+    if in_cell():
+        return _cell_credential_refusal()
+    from services.agent import omp_runtime
+
+    state = omp_runtime.start_setup() if params.get("setup") else omp_runtime.status()
+    if state.get("state") == "failed":
+        state.setdefault("help", omp_runtime.MANUAL_INSTALL)
+    return {"ok": True, **state}
+
+
 _CONNECTION_TEST_PROMPT = "Reply with exactly these words: Copilot is ready."
 _CONNECTION_TEST_TIMEOUT_SECONDS = 90.0
 
@@ -2524,6 +2580,9 @@ def _omp_test_connection(params: dict, _emit: Callable) -> dict:
         return {"ok": False, "reason": "omp_test_connection takes no params"}
     if in_cell():
         return _cell_credential_refusal()
+    refusal = _await_omp_runtime(_emit)
+    if refusal is not None:
+        return refusal
     try:
         reply = get_default_omp_host().complete_text(
             "You are checking that an AI connection works. Answer in one short line.",
@@ -3938,6 +3997,7 @@ ADMIN_METHODS: dict[str, Callable] = {
     "omp_logout": _omp_logout,
     "omp_login": _omp_login,
     "omp_models_list": _omp_models_list,
+    "omp_runtime_status": _omp_runtime_status,
     "omp_test_connection": _omp_test_connection,
     "omp_session_stats": _omp_session_stats,
     "omp_export_session": _omp_export_session,

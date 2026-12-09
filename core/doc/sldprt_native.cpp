@@ -66,11 +66,27 @@ fs::path find_on_path(const std::string& name) {
 }
 
 // A JavaScript runtime that can run the converter. omp is a compiled Bun binary that behaves as
-// the Bun CLI when BUN_BE_BUN=1, so the agent runtime Chudware already ships doubles as this one.
+// the Bun CLI when BUN_BE_BUN=1, so the user's Copilot runtime doubles as this one.
 struct JsRuntime {
     fs::path exe;
     bool bun_be_bun = false;
 };
+
+// Where omp's own installer puts it (services/agent/omp_runtime.py official_path): Chudware does
+// not ship omp, it uses the user's official install.
+fs::path official_omp() {
+    const std::string omp = std::string("omp") + kExeSuffix;
+    if (const std::string dir = env_or_empty("PI_INSTALL_DIR"); !dir.empty())
+        return fs::u8path(dir) / omp;
+#ifdef _WIN32
+    if (const std::string local = env_or_empty("LOCALAPPDATA"); !local.empty())
+        return fs::u8path(local) / "omp" / omp;
+#else
+    if (const std::string home = env_or_empty("HOME"); !home.empty())
+        return fs::u8path(home) / ".local" / "bin" / omp;
+#endif
+    return {};
+}
 
 std::optional<JsRuntime> find_runtime() {
     if (const std::string v = env_or_empty("CHUDWARE_JS_RUNTIME"); !v.empty())
@@ -78,8 +94,7 @@ std::optional<JsRuntime> find_runtime() {
                                       : std::nullopt;
     if (const std::string v = env_or_empty("CHUDWARE_OMP_BIN"); !v.empty() && is_file(fs::u8path(v)))
         return JsRuntime{fs::u8path(v), true};
-    const std::string omp = std::string("omp") + kExeSuffix;
-    if (const fs::path dir = exe_dir(); is_file(dir / omp)) return JsRuntime{dir / omp, true};
+    if (const fs::path omp = official_omp(); !omp.empty() && is_file(omp)) return JsRuntime{omp, true};
     if (fs::path p = find_on_path("node"); !p.empty()) return JsRuntime{p, false};
     if (fs::path p = find_on_path("bun"); !p.empty()) return JsRuntime{p, false};
     if (fs::path p = find_on_path("omp"); !p.empty()) return JsRuntime{p, true};

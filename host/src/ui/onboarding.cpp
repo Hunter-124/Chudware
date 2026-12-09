@@ -44,9 +44,24 @@ struct WizardState {
     std::string testReply;
     std::string testedProvider;
     unsigned long long testGeneration = 0;
+    // The copilot runtime is the user's official Oh My Pi: the page asks the worker to
+    // install it (or update it below the supported version) and polls while that runs.
+    bool runtimeRequested = false;
+    bool runtimeBusy = false;
+    double runtimeNextPoll = 0.0;
+    std::string runtimeState;
+    std::string runtimeError;
+    std::string runtimeHelp;
+    double runtimeReceived = 0.0;
+    double runtimeTotal = 0.0;
+    unsigned long long runtimeGeneration = 0;
 };
 
 WizardState s_wizard;
+
+bool runtimeSettingUp() {
+    return s_wizard.runtimeState == "installing" || s_wizard.runtimeState == "updating";
+}
 
 // The GL thread owns the list; each worker waits for the preceding write before starting
 // its own. This preserves request order even if the GUI stops drawing with writes pending.
@@ -301,11 +316,13 @@ void drawPowerStep(AppState& st) {
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputTextWithHint("##onboarding_key", "Paste API key\xe2\x80\xa6", s_wizard.key,
                                  sizeof(s_wizard.key), ImGuiInputTextFlags_Password);
+        const bool canSave = s_wizard.key[0] != 0 && !s_wizard.keyBusy && !runtimeSettingUp();
         if (kit::primaryButton(s_wizard.keyBusy ? "Saving\xe2\x80\xa6###save" : "Save key###save",
-                               s_wizard.key[0] != 0 && !s_wizard.keyBusy,
-                               s_wizard.keyBusy ? "Saving the key securely."
-                                                : "Paste a key first.") &&
-            s_wizard.key[0] != 0 && !s_wizard.keyBusy)
+                               canSave,
+                               s_wizard.keyBusy      ? "Saving the key securely."
+                               : runtimeSettingUp() ? "Available once the Copilot runtime is set up."
+                                                    : "Paste a key first.") &&
+            canSave)
             beginKeySave(st);
         ImGui::SameLine();
         if (kit::secondaryButton("Where do I get one?"))
@@ -315,6 +332,79 @@ void drawPowerStep(AppState& st) {
                                   Palette::toU32(s_wizard.keyError ? palette.statusErr : palette.statusOk));
             ImGui::TextWrapped("%s", s_wizard.keyStatus.c_str());
             ImGui::PopStyleColor();
+        }
+    }
+    endCard();
+}
+
+void requestRuntimeStatus(AppState& st, bool setup) {
+    if (s_wizard.runtimeBusy) return;
+    s_wizard.runtimeBusy = true;
+    const auto generation = ++s_wizard.runtimeGeneration;
+    st.rpc.call("omp_runtime_status",
+                setup ? nlohmann::json{{"setup", true}} : nlohmann::json::object(),
+                [generation](const core::RpcResult& r) {
+        if (generation != s_wizard.runtimeGeneration) return;
+        s_wizard.runtimeBusy = false;
+        s_wizard.runtimeNextPoll = ImGui::GetTime() + 1.0;
+        if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
+            s_wizard.runtimeState = "failed";
+            s_wizard.runtimeError = rpcError(r, "The copilot runtime status is unavailable.");
+            s_wizard.runtimeHelp.clear();
+            return;
+        }
+        s_wizard.runtimeState = jsonString(r.result, "state");
+        s_wizard.runtimeError = jsonString(r.result, "error");
+        s_wizard.runtimeHelp = jsonString(r.result, "help");
+        s_wizard.runtimeReceived = r.result.value("received", 0.0);
+        s_wizard.runtimeTotal = r.result.value("total", 0.0);
+        if (s_wizard.runtimeState == "outdated" && s_wizard.runtimeError.empty())
+            s_wizard.runtimeError = "Oh My Pi " + jsonString(r.result, "version") +
+                                    " is older than " + jsonString(r.result, "required") +
+                                    ", the oldest version Copilot supports.";
+    }, 15000);
+}
+
+// Copilot runs on Oh My Pi, installed from omp.sh at its official location and kept
+// current by omp's own updater. Chudware never ships it, so a first run downloads it here.
+void drawRuntimeStatus(AppState& st, bool appBusy) {
+    const bool serviceReady = st.workerStarted && !st.workerBootPending && st.startupPhase.empty();
+    if (!s_wizard.runtimeRequested && serviceReady && !appBusy) {
+        s_wizard.runtimeRequested = true;
+        requestRuntimeStatus(st, /*setup=*/true);
+    }
+    if (runtimeSettingUp() && ImGui::GetTime() >= s_wizard.runtimeNextPoll)
+        requestRuntimeStatus(st, /*setup=*/false);
+    if (s_wizard.runtimeState.empty() || s_wizard.runtimeState == "ready") return;
+
+    ImGui::Dummy(ImVec2(0, 6.0f * uiScale));
+    if (beginCard("##onboarding_runtime")) {
+        if (s_wizard.runtimeState == "installing") {
+            ImGui::TextUnformatted("Installing the Copilot runtime");
+            dimWrapped("Downloading Oh My Pi from omp.sh. It keeps itself up to date from now on; "
+                       "local CAD works meanwhile.");
+            const double total = s_wizard.runtimeTotal;
+            const float fraction = total > 0.0 ? static_cast<float>(s_wizard.runtimeReceived / total) : 0.0f;
+            char overlay[64];
+            if (total > 0.0)
+                std::snprintf(overlay, sizeof(overlay), "%.0f of %.0f MB",
+                              s_wizard.runtimeReceived / 1048576.0, total / 1048576.0);
+            else
+                std::snprintf(overlay, sizeof(overlay), "Starting\xe2\x80\xa6");
+            ImGui::ProgressBar(fraction, ImVec2(-1.0f, 0.0f), overlay);
+        } else if (s_wizard.runtimeState == "updating") {
+            ImGui::TextUnformatted("Updating the Copilot runtime");
+            dimWrapped("Oh My Pi is updating itself to a version Copilot supports\xe2\x80\xa6");
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, Palette::toU32(palette.statusErr));
+            ImGui::TextUnformatted("The Copilot runtime is not available");
+            ImGui::PopStyleColor();
+            if (!s_wizard.runtimeError.empty()) ImGui::TextWrapped("%s", s_wizard.runtimeError.c_str());
+            if (!s_wizard.runtimeHelp.empty()) dimWrapped(s_wizard.runtimeHelp.c_str());
+            if (kit::secondaryButton("Try again", !s_wizard.runtimeBusy))
+                requestRuntimeStatus(st, /*setup=*/true);
+            ImGui::SameLine();
+            if (kit::secondaryButton("Open omp.sh")) openExternalHttpUrl("https://omp.sh");
         }
     }
     endCard();
@@ -342,13 +432,14 @@ void beginConnectionTest(AppState& st) {
 }
 
 void drawConnectionCheck(AppState& st, bool appBusy) {
-    if (s_wizard.testPending && !appBusy) beginConnectionTest(st);
+    if (s_wizard.testPending && !appBusy && !runtimeSettingUp()) beginConnectionTest(st);
     if (!s_wizard.testBusy && !s_wizard.testPending && s_wizard.testReply.empty()) return;
     ImGui::Dummy(ImVec2(0, 6.0f * uiScale));
     if (beginCard("##onboarding_test_reply")) {
         if (s_wizard.testBusy || s_wizard.testPending) {
             ImGui::TextUnformatted("Checking the connection");
-            dimWrapped("Sending a short message to your default model\xe2\x80\xa6");
+            dimWrapped(runtimeSettingUp() ? "Waiting for the Copilot runtime\xe2\x80\xa6"
+                                          : "Sending a short message to your default model\xe2\x80\xa6");
         } else {
             ImGui::PushStyleColor(ImGuiCol_Text, Palette::toU32(s_wizard.testError ? palette.statusErr
                                                                                  : palette.statusOk));
@@ -450,6 +541,7 @@ void drawOnboarding(AppState& st, bool appBusy) {
     ImGui::BeginChild("##onboarding_body", ImVec2(0, -footerReserve),
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     drawPowerStep(st);
+    if (s_wizard.open) drawRuntimeStatus(st, appBusy);
     if (s_wizard.open) drawConnectionCheck(st, appBusy);
     ImGui::EndChild();
     if (s_wizard.open) drawFooter(st);

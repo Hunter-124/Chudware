@@ -198,7 +198,7 @@ class FakeClient:
     def steer(self, message, *, images=None):
         self.calls.append(("steer", {"message": message, "images": images}))
 
-    def switch_session(self, session_path):
+    def switch_session(self, *, session_path):
         self.calls.append(("switch_session", {"sessionPath": session_path}))
         self.session_file = session_path
 
@@ -1985,7 +1985,7 @@ def test_failed_session_switch_stops_spawned_client_before_retry(tmp_path):
     persisted.write_text("{}\n", encoding="utf-8")
 
     class FailingSwitch(FakeClient):
-        def switch_session(self, session_path):
+        def switch_session(self, *, session_path):
             self.calls.append(("switch_session", {"sessionPath": session_path}))
             raise LookupError("transient session switch failure")
 
@@ -3183,7 +3183,7 @@ def test_a_refused_resume_never_continues_in_an_empty_session(tmp_path):
     def make_client(**kwargs):
         client = factory(**kwargs)
         # OMP cancels a resume recorded in another cwd and stays on a fresh session.
-        client.switch_session = lambda path: {"cancelled": True}
+        client.switch_session = lambda *, session_path: {"cancelled": True}
         return client
 
     host = OmpSessionHost(client_factory=make_client)
@@ -3733,7 +3733,9 @@ def test_helper_completion_is_private_and_disposed_without_touching_saved_sessio
     assert client.started is False and client.stop_count == 1
     assert not Path(client.kwargs["cwd"]).exists()
     assert client.kwargs["append_system_prompt"] == "diagnose"
-    assert client.kwargs["tools"] == []
+    # omp 19 refuses --no-tools beside the trusted extension; the extension clears tools.
+    assert "tools" not in client.kwargs and client.kwargs["env"]["OMP_CAD_HELPER"] == "1"
+    assert "--no-tools" not in client.kwargs["extra_args"]
     assert client.kwargs["no_session"] and client.kwargs["no_rules"] and client.kwargs["no_skills"]
     assert ("prompt", {"message": "failed feature", "images": None}) in client.calls
     assert ("set_model", {"provider": "gemini", "modelId": "model"}) in client.calls
@@ -3886,7 +3888,7 @@ def test_scoped_online_tool_helper_inherits_exact_model_credentials_and_policy(t
             return request_id
 
     def make_client(**kwargs):
-        client = (HelperClient if kwargs.get("tools") == [] else ParentClient)(factory, **kwargs)
+        client = (HelperClient if kwargs.get("env", {}).get("OMP_CAD_HELPER") == "1" else ParentClient)(factory, **kwargs)
         factory.clients.append(client)
         return client
 
@@ -4696,7 +4698,7 @@ def test_tool_free_helper_rejects_unapproved_keyless_default(helper_runtime, mon
     with pytest.raises(omp_host_module.HelperCompletionError, match="explicitly enable"):
         host.complete_text("", "private helper")
     assert factory.clients[0].model_prompt_count == 0
-    assert factory.clients[0].kwargs["tools"] == []
+    assert factory.clients[0].kwargs["env"]["OMP_CAD_HELPER"] == "1"
 
 
 def test_live_keyless_revocation_reaches_child_policy_before_next_turn(monkeypatch):
@@ -5561,3 +5563,73 @@ def test_tempdir_cleanup_survives_a_lingering_windows_handle(monkeypatch):
     held = Directory(failures=10**6)
     omp_host_module._cleanup_tempdir(held, grace=0.0)  # must not raise
     assert len(started) == 1
+
+
+_HELPER_RUNNER = r'''
+import json
+from services.agent import omp_host
+
+host = omp_host.OmpSessionHost()
+seen = {}
+original = host._rpc_factory
+
+
+def factory():
+    cls = original()
+
+    def make(**kwargs):
+        client = cls(**kwargs)
+        seen["argv"] = list(client._build_command())
+        real_start = client.start
+
+        def start(*args, **kw):
+            out = real_start(*args, **kw)
+            seen["tools"] = client._omp_bridge.call("tool_state", {}, timeout=30.0)["tools"]
+            return out
+
+        client.start = start
+        return client
+
+    return make
+
+
+host._rpc_factory = factory
+try:
+    host.complete_text("Answer briefly.", "Say ok", timeout=60)
+    seen["outcome"] = "reply"
+except Exception as exc:  # the placeholder key cannot authenticate
+    seen["outcome"] = f"{type(exc).__name__}: {exc}"
+finally:
+    host.shutdown()
+print(json.dumps(seen))
+'''
+
+
+def test_official_omp_helper_completion_starts_with_no_tools(tmp_path):
+    """omp 19 refuses --no-tools beside a trusted extension; the helper must still start tool-free."""
+    configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
+    if not configured:
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official OMP binary")
+    pytest.importorskip("omp_rpc")
+    binary = Path(configured).expanduser().resolve(strict=True)
+    repo = Path(__file__).resolve().parents[2]
+    home = tmp_path / "home"
+    home.mkdir()
+    environment = {key: os.environ[key] for key in (
+        "PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL",
+    ) if key in os.environ}
+    environment.update({
+        "HOME": str(home), "USERPROFILE": str(home),
+        "APPDATA": str(tmp_path / "appdata"), "LOCALAPPDATA": str(tmp_path / "local"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
+        "CHUDWARE_OMP_BIN": str(binary), "ANTHROPIC_API_KEY": "placeholder",
+    })
+    completed = subprocess.run([sys.executable, "-c", _HELPER_RUNNER], cwd=tmp_path, env=environment,
+                               capture_output=True, text=True, check=False, timeout=150)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    seen = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert "--no-tools" not in seen["argv"], seen["argv"]
+    assert "tools" in seen, seen["outcome"]  # the runtime started and the extension answered
+    assert [tool["name"] for tool in seen["tools"] if tool["available"]] == []
+    assert "RpcProcessExitError" not in seen["outcome"], seen["outcome"]

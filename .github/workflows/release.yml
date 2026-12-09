@@ -422,6 +422,16 @@ jobs:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
           fetch-depth: 0
 
+      - name: Trust the checkout
+        # A self-hosted work directory can outlive a change of the runner's service
+        # account, and Git refuses a repository another account owns.
+        # The trailing /* covers the pinned dependency checkouts under build/.
+        run: |
+          $workspace = $env:GITHUB_WORKSPACE -replace '\\', '/'
+          git config --global --unset-all safe.directory
+          git config --global --add safe.directory $workspace
+          git config --global --add safe.directory "$workspace/*"
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

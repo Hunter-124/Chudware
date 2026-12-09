@@ -202,6 +202,10 @@ def _cast(obj, iface: str):
 
 
 def solidworks_available() -> bool:
+    """COM extraction gate: opted in (CHUDWARE_SOLIDWORKS_COM=1), pywin32 and SW registered."""
+    from services.formats.formats_solidworks import solidworks_com_opted_in
+    if not solidworks_com_opted_in():
+        return False
     try:
         import win32com.client  # noqa: F401
         import winreg
@@ -963,7 +967,8 @@ def extract_part(path: str | os.PathLike, *, visible: bool = False) -> SWPart:
     Raises :class:`SolidWorksUnavailable` if SolidWorks/pywin32 cannot be used here."""
     if not solidworks_available():
         raise SolidWorksUnavailable(
-            "SolidWorks COM automation is unavailable (need SOLIDWORKS installed + pywin32).")
+            "SolidWorks COM automation is off (opt in with CHUDWARE_SOLIDWORKS_COM=1; needs "
+            "SOLIDWORKS installed + pywin32).")
     import pythoncom
     import win32com.client as win32
 

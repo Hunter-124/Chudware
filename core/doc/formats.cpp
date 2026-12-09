@@ -2190,6 +2190,10 @@ VARIANT v_bool(bool b) {
 }  // namespace
 
 bool solidworks_available() {
+    // Opt-in only: a registered SolidWorks is never driven unless CHUDWARE_SOLIDWORKS_COM=1
+    // (matches the Python gate), so imports and test runs cannot launch it behind the user.
+    const char* opt = std::getenv("CHUDWARE_SOLIDWORKS_COM");
+    if (!opt || std::string(opt) != "1") return false;
     CLSID clsid;
     // CLSIDFromProgID hits the registry's SldWorks.Application registration without
     // launching SolidWorks (matches the Python winreg probe).

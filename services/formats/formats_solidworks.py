@@ -35,12 +35,23 @@ def _win32com_available() -> bool:
         return False
 
 
+# SolidWorks COM is opt-in: a registered SolidWorks is never launched unless the user sets this.
+# Without it every .sldprt/.sldasm path uses the native readers, and test runs cannot start a
+# hidden SolidWorks (a crashing hidden instance pops error dialogs on the desktop).
+SOLIDWORKS_COM_ENV = "CHUDWARE_SOLIDWORKS_COM"
+
+
+def solidworks_com_opted_in() -> bool:
+    return os.environ.get(SOLIDWORKS_COM_ENV, "").strip() == "1"
+
+
 def solidworks_available() -> bool:
-    """True iff this machine looks like it can COM-automate SolidWorks (pywin32 + SW registered).
+    """True iff COM automation is opted into (CHUDWARE_SOLIDWORKS_COM=1) and this machine looks
+    like it can COM-automate SolidWorks (pywin32 + SW registered).
 
     Does NOT launch SolidWorks — just checks pywin32 import and the SldWorks COM registration in the
     registry, so it is cheap to call as a feature gate."""
-    if not _win32com_available():
+    if not solidworks_com_opted_in() or not _win32com_available():
         return False
     try:
         import winreg

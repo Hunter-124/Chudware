@@ -242,8 +242,11 @@ release package), or the checkout's `vendor/sldprt`. `CHUDWARE_SLDPRT_TIMEOUT_S`
 bounds a conversion. Every lane skipped is named in the reply's `warnings`; `solidworks_source`
 records the saving release and the surface census.
 
-`import_part(resolve_features=True)` first tries the SolidWorks COM feature-tree import
-(`services/sw_import/`). Without SolidWorks, or when COM fails, an exact native part import is
+SolidWorks COM is never used unless `CHUDWARE_SOLIDWORKS_COM=1` is set: an installed SolidWorks
+is not launched by imports, exports or test runs otherwise, and every COM lane above is skipped.
+
+`import_part(resolve_features=True)` with COM opted in first tries the SolidWorks COM feature-tree
+import (`services/sw_import/`). Without it, or when COM fails, an exact native part import is
 handed to Recon (`reverse_engineer`). The recognized tree replaces the exact body only at
 `match_pct >= 99.9`; otherwise `feature_recovery` reports the partial rebuild.
 

@@ -55,8 +55,9 @@ struct FormatInfo {
 // detect_format's extension map is a projection of these entries.
 const std::vector<FormatInfo>& format_registry();
 
-// True iff this machine can COM-automate SolidWorks (SldWorks.Application registered).
-// Cheap registry probe; never launches SolidWorks. Always false off Windows.
+// True iff COM automation of SolidWorks is opted into (CHUDWARE_SOLIDWORKS_COM=1) and
+// SldWorks.Application is registered. Cheap registry probe; never launches SolidWorks.
+// Always false off Windows.
 bool solidworks_available();
 
 // SolidWorks/Parasolid → STEP via SolidWorks COM (port of engine/doc/formats_solidworks.py

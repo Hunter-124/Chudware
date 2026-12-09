@@ -402,8 +402,9 @@ def _bounded_result(
     Every cut string ends with a visible ``…[cut: …]`` marker (:func:`_cut_marker`),
     so no reader takes a cut string for the whole text. Structured results have a
     ``_truncated`` key recording shortened paths and the full-result JSON file.
-    Plain text instead carries its notice and recovery path inline: xdev forwards
-    ``details`` as its inner value, not arbitrary envelope metadata.
+    Plain text instead carries its notice and recovery path inline: a bash tool
+    command and Eval's ``tool.<name>()`` forward ``details`` as the result value, not
+    arbitrary envelope metadata.
     """
     full_bytes = len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
     path: str | None = None
@@ -592,12 +593,21 @@ def _spill_full_result(binding: HostToolBinding, value: Any) -> str | None:
 
 
 def _eval_bridged(tool_call_id: Any) -> bool:
-    """True for a CAD call made from eval code (``tool.write("xd://…")``).
+    """True for a CAD call made from eval code (``await tool.<name>(args)``).
 
     The eval bridge uses ``js-<tool>-<uuid>`` call ids for Python and JS
     kernels; model tool calls carry the provider's id.
     """
     return isinstance(tool_call_id, str) and tool_call_id.startswith("js-")
+
+
+def _command_bridged(tool_call_id: Any) -> bool:
+    """True for a CAD call run as a tool command inside a ``bash`` call.
+
+    OMP dispatches it as ``<bash call id>:cmd:<n>``; its own execution events
+    name only the outer ``bash`` call.
+    """
+    return isinstance(tool_call_id, str) and ":cmd:" in tool_call_id
 
 
 def _model_image_blocks(safe: Any) -> tuple[list[dict[str, str]], list[str]]:
@@ -625,14 +635,14 @@ def _model_image_blocks(safe: Any) -> tuple[list[dict[str, str]], list[str]]:
 def _nested_call_reporter(
     binding: HostToolBinding, tool_call_id: Any, agent_id: Any, parent_agent_id: Any, params: Any
 ) -> Callable[[Any, BaseException | None, Any], None]:
-    """Report eval-bridged CAD calls without changing their returned results.
+    """Report CAD calls bridged through Eval or bash without changing their results.
 
     The trusted extension supplies an id for both root and child agents. The
     turn observer uses that lineage and the runtime's execution frames to
-    associate each bridged call with its owning eval.
+    associate each bridged call with its owning eval or bash call.
     """
     observer = _ctx(binding.context, "host_call_observer", None)
-    if not callable(observer) or not _eval_bridged(tool_call_id):
+    if not callable(observer) or not (_eval_bridged(tool_call_id) or _command_bridged(tool_call_id)):
         return lambda _result, _error, _raw: None
     args = dict(params) if isinstance(params, Mapping) else {}
     started = time.monotonic()
@@ -1320,7 +1330,7 @@ def _meta_handler(name: str) -> Callable[..., Any] | None:
             """Discover tool areas, or search by query and/or category.
 
             Query accepts text or space/comma-separated exact names, case-insensitive.
-            Page with next_offset; limit is 1..100. Use xd://<name> or enable_tools.
+            Page with next_offset; limit is 1..100. Enable results with enable_tools.
             """
             from services.agent.agent_turn import _tool_category_catalog_result
 
@@ -1334,10 +1344,10 @@ def _meta_handler(name: str) -> Callable[..., Any] | None:
         ) -> dict[str, Any]:
             """Enable exact tool names or whole categories from list_tool_categories.
 
-            Enabled tools remain available for the conversation. For a device, read
-            xd://<name> for its schema, then write JSON arguments to it; access can
-            enable it subject to policy. Await explicit enable_tools success before
-            calling the device. Unknown names are reported.
+            Enabled tools remain available for the conversation. An enabled tool that
+            is not a direct function runs as a bash command: `<name> --help` prints
+            its arguments. Await enable_tools success before running it. Unknown
+            names are reported.
             """
             from services.agent.tool_categories import resolve_tool_requests
 
@@ -1590,9 +1600,10 @@ def _enable_tokens(args: Mapping[str, Any]) -> list[str]:
     return _ordered_unique(tokens)
 
 
-_XDEV_TOOL_ACCESS = (
-    "If an enabled tool is not a direct function, read xd://<tool_name> for "
-    "its schema, then write its JSON arguments to that URI to call it."
+_COMMAND_TOOL_ACCESS = (
+    "An enabled tool that is not a direct function runs as a command in bash: "
+    "`<tool_name> --help` prints its arguments; pass JSON arguments on stdin with "
+    "`<tool_name> - <<'JSON'`, the JSON object, then a line `JSON`."
 )
 
 
@@ -1617,7 +1628,7 @@ def _dispatch_meta(binding: HostToolBinding, args: dict[str, Any]) -> Any:
         result = callback(tokens)
         if result is not None:
             if isinstance(result, Mapping) and result.get("ok") is True:
-                return {**result, "tool_access": _XDEV_TOOL_ACCESS}
+                return {**result, "tool_access": _COMMAND_TOOL_ACCESS}
             return result
     from services.agent.tool_categories import resolve_tool_requests
 
@@ -1635,7 +1646,8 @@ def _mount_skill_tools(binding: HostToolBinding, args: Mapping[str, Any], result
 
     A skill body names its tools (frontmatter ``triggers.tools``) and the model calls
     them next; when they were not loaded yet every such call was Chudcode's
-    "No such tool: xd://piping_solve" (six in one cooling-water run, 2026-10-08).
+    "No such tool: xd://piping_solve" (six in one cooling-water run, 2026-10-08;
+    with OMP 19 the same miss is "piping_solve: command not found").
     Mounting goes through the same ``enable_categories`` path as ``enable_tools``, so
     the mode policy still narrows it. Returns *result* with a one-line note appended
     when something new was mounted.
@@ -1660,7 +1672,7 @@ def _mount_skill_tools(binding: HostToolBinding, args: Mapping[str, Any], result
     added = sorted((enabled or {}).get("added") or ()) if isinstance(enabled, Mapping) else []
     if not added:
         return result
-    return f"{result}\n\n[This skill's tools are now loaded: {', '.join(added)}. {_XDEV_TOOL_ACCESS}]"
+    return f"{result}\n\n[This skill's tools are now loaded: {', '.join(added)}. {_COMMAND_TOOL_ACCESS}]"
 
 
 def _guardrail_block(binding: HostToolBinding, args: dict[str, Any]) -> str | None:

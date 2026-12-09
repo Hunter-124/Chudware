@@ -5,7 +5,7 @@
 # Stages a cell payload into $CHUDWARE_WEB_HOME/releases/<id>/cell and points
 # $CHUDWARE_WEB_HOME/current at it. The payload holds hostd and the engine
 # library, the Python worker venv and services, the agent prompts, the cell
-# method policy, the verified OMP runtime and the cell launchers. The
+# method policy, the official OMP runtime and the cell launchers. The
 # script also creates the gateway venv, writes a default cell runtime
 # configuration when none exists, and installs the systemd user units. It
 # starts nothing. Cells additionally need root-provisioned disk quotas; see
@@ -18,8 +18,8 @@
 #   CHUDWARE_WEB_HOME        install root (default ~/.local/share/chudware-web)
 #   CHUDWARE_WORKSPACE_ROOT  operator workspace (default $CHUDWARE_WEB_HOME/workspace)
 #   CHUDWARE_ENGINE_DIR      engine build output (default core/build-occt-linux/bin)
-#   CHUDWARE_OMP_BIN        local OMP binary to verify and stage. When unset,
-#                            the pinned public release is downloaded and verified.
+#   CHUDWARE_OMP_BIN        local omp binary to stage. When unset, the latest
+#                            official omp is installed from its build service.
 # ===========================================================================
 set -euo pipefail
 
@@ -66,19 +66,16 @@ LD_LIBRARY_PATH="$CELL/bin" "$CELL/bin/chudware-hostd" --version >/dev/null \
   || die "staged chudware-hostd cannot load its staged engine library"
 echo "[cells] staged engine from $ENGINE"
 
-# OMP: a pinned binary, verified against vendor/omp/OMP_ARTIFACT.lock.
-OMP="${CHUDWARE_OMP_BIN:-}"
-if [ -z "$OMP" ]; then
-  OMP="$("$PYTHON" "$ROOT/scripts/pin_omp.py" ensure --target linux-x86_64 \
-    --cache-dir "$WEB_HOME/omp-cache" | "$PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["path"])')" \
-    || die "could not obtain a verified OMP binary"
+# OMP: CHUDWARE_OMP_BIN, else the latest official release (sha256-verified by
+# omp_runtime). Cells pin it as /opt/chudware/bin/omp and never update it.
+if [ -n "${CHUDWARE_OMP_BIN:-}" ]; then
+  cp -L "$CHUDWARE_OMP_BIN" "$CELL/bin/omp" || die "could not stage $CHUDWARE_OMP_BIN"
+else
+  (cd "$ROOT" && PI_INSTALL_DIR="$CELL/bin" "$PYTHON" -m services.agent.omp_runtime install >/dev/null) \
+    || die "could not install the official omp"
 fi
-"$PYTHON" "$ROOT/scripts/pin_omp.py" stage --target linux-x86_64 \
-  --input "$OMP" --output "$CELL/bin/omp" >/dev/null || die "OMP verification failed"
-"$PYTHON" "$ROOT/scripts/pin_omp.py" stage-notices --output-dir "$CELL" >/dev/null \
-  || die "OMP notice verification failed"
-cp "$ROOT/vendor/omp/OMP_ARTIFACT.lock" "$CELL/OMP_ARTIFACT.lock"
-echo "[cells] staged verified OMP"
+"$CELL/bin/omp" --version >/dev/null || die "staged omp does not start"
+echo "[cells] staged OMP"
 
 # Worker venv. Built beside the payload, then materialized without symlinks
 # (the cell rejects links) with script shebangs pointing at /opt/chudware.

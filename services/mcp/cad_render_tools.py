@@ -1368,7 +1368,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         and gives the section area computed on that same plane. A bad plane or normal is an
         error.
 
-        Result: you see the image. Eval code (write xd://render_part) gets one mapping:
+        Result: you see the image. Eval code (tool.render_part()) gets one mapping in details:
         {"ok": true, "caption": str, "images": [{"path", "mime", "width", "height"}],
         "saved_path": str (only with save_path)}. All image tools give this shape.
 

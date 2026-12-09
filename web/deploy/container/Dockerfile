@@ -47,12 +47,10 @@ COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY web/gateway/ ./web/gateway/
 COPY web/deploy/cell/ ./web/deploy/cell/
 COPY web/deploy/container/ ./web/deploy/container/
-COPY scripts/pin_omp.py ./scripts/pin_omp.py
-COPY vendor/omp/ ./vendor/omp/
+# The latest official omp from its build service (sha256-verified), pinned for every cell
+# through CHUDWARE_OMP_BIN below; cells never install or update omp themselves.
 RUN python3 web/deploy/container/stage.py payload /src /src/core/build-occt-linux /out \
-    && python3 scripts/pin_omp.py fetch --platform linux --arch "$(uname -m)" --output /out/chudware/bin/omp \
-    && python3 scripts/pin_omp.py stage-notices --output-dir /out/chudware \
-    && cp vendor/omp/OMP_ARTIFACT.lock /out/chudware/OMP_ARTIFACT.lock
+    && PI_INSTALL_DIR=/out/chudware/bin python3 -m services.agent.omp_runtime install
 
 FROM ${EMSDK_IMAGE} AS wasm
 ARG BUILD_JOBS=2

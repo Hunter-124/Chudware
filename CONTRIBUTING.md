@@ -37,9 +37,10 @@ manufacturing, twin, and print layers require C++20. CUDA is an optional LBM bac
 For browser work, start with [web/README.md](web/README.md). The Compose path builds
 the browser bundle, native engine and non-AI Python workers without the optional
 online-agent SDK/runtime. Native provisioning uses the SHA-256-pinned SDK source
-archive and runtime assets pinned in `vendor/omp/OMP_ARTIFACT.lock`. The official
-[Oh My Pi source](https://github.com/can1357/oh-my-pi) is the upstream runtime;
-keep immutable source revision and hash requirements intact. See
+archive in `requirements.txt`. The [Oh My Pi](https://github.com/can1357/oh-my-pi) runtime
+itself is not vendored: Chudware uses the user's official `omp` install, installs it from
+omp's build service when missing (`python -m services.agent.omp_runtime install`) and keeps
+it current with `omp update`; `CHUDWARE_OMP_BIN` pins an exact binary. See
 [runtime setup](README.md#optional-online-agent-setup) and the
 [integration boundary](docs/dev/omp-integration.md).
 

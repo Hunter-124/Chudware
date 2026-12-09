@@ -26,7 +26,6 @@ RELEASE_PYTHON="${CHUDWARE_RELEASE_PYTHON:-}"
 # packaging/windows/build_sidecars.ps1 for why (killed MCP servers leaked ~1 GB each).
 SIDECAR_BUILD_STAMP="$(date -u +%Y%m%d%H%M%S)"
 TRUSTED_BASE="${CHUDWARE_BASE_PYTHON:-${CHUDWARE_CI_BASE_PYTHON:-}}"
-OMP_BIN="${CHUDWARE_OMP_BIN:-}"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -35,9 +34,6 @@ while [ "$#" -gt 0 ]; do
             OUT="$2"
             shift 2
             ;;
-        --omp-bin)
-            [ "$#" -ge 2 ] || { echo "error: --omp-bin requires a file" >&2; exit 2; }
-            OMP_BIN="$2"; shift 2 ;;
         --keep-app) KEEP_APP=1; shift ;;
         --prepare-signing)
             [ -z "$MODE" ] || { echo "error: choose exactly one signing mode" >&2; exit 2; }
@@ -59,7 +55,6 @@ done
 [ -n "$MODE" ] || { echo "error: --prepare-signing or --finalize-signing is required" >&2; exit 2; }
 if [ "$MODE" = prepare ]; then
     [ -n "$KEY_ID" ] || { echo "error: --key-id is required with --prepare-signing" >&2; exit 2; }
-    [ -n "$OMP_BIN" ] || { echo "error: --omp-bin or CHUDWARE_OMP_BIN is required" >&2; exit 2; }
 else
     [ -f "$FINALIZE_SIGNATURE" ] && [ -s "$FINALIZE_SIGNATURE" ] || {
         echo "error: --finalize-signing must name a detached signature" >&2; exit 2;
@@ -90,20 +85,6 @@ require_production_cache() {
         echo "error: $label was not explicitly configured with CHUDWARE_DEVELOPER_BUILD=OFF" >&2
         exit 1
     }
-}
-
-stage_omp() {
-    local destination="$1"
-    [ -n "$OMP_BIN" ] || {
-        echo "error: --omp-bin or CHUDWARE_OMP_BIN is required" >&2
-        exit 1
-    }
-    release_python "$REPO/scripts/pin_omp.py" stage \
-        --target "macos-$ARCH" --input "$OMP_BIN" --output "$destination"
-    release_python "$REPO/scripts/pin_omp.py" stage-notices \
-        --output-dir "$(dirname "$destination")"
-    cp "$REPO/vendor/omp/OMP_ARTIFACT.lock" \
-        "$(dirname "$destination")/OMP_ARTIFACT.lock"
 }
 
 generate_protected_assets() {
@@ -462,7 +443,7 @@ require_production_cache "$HOSTD_BUILD" "chudware-hostd"
 cp "$HOSTD" "$MACOS/chudware-hostd"
 chmod +x "$MACOS/chudware-hostd"
 
-# Protected services and OMP are compiled sidecars. No repository Python,
+# Protected services are compiled sidecars (omp is not bundled). No repository Python,
 # TypeScript, generated compiler source, source maps, or provisioning wheelhouse enters the app.
 [ -f "$REPO/services/compiled_entry.py" ] || {
     echo "error: services/compiled_entry.py is required for release sidecars" >&2
@@ -471,7 +452,6 @@ chmod +x "$MACOS/chudware-hostd"
 generate_protected_assets
 build_python_sidecar worker_main "$MACOS/chudware-worker"
 build_python_sidecar mcp.server "$MACOS/chudware-mcp"
-stage_omp "$MACOS/omp"
 cp "$REPO/services/agent/omp_extension.ts" "$MACOS/omp_extension.ts"
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).
 mkdir -p "$MACOS/sldprt"
@@ -580,7 +560,6 @@ set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export CHUDWARE_LIBCHUDWARE="$HERE/../Frameworks/libchudware.dylib"
 if [ -x "$HERE/chudware-hostd" ]; then export CHUDWARE_HOSTD_BIN="$HERE/chudware-hostd"; fi
-if [ -x "$HERE/omp" ]; then export CHUDWARE_OMP_BIN="$HERE/omp"; fi
 exec "$HERE/Chudware-bin" "$@"
 LAUNCHER
 chmod +x "$MACOS/Chudware"
@@ -589,7 +568,7 @@ chmod +x "$MACOS/Chudware"
 
 # Fail before signing if any non-system dependency still resolves outside the bundle.
 for executable in "$MACOS/Chudware-bin" "$MACOS/chudware-hostd" \
-    "$MACOS/chudware-worker" "$MACOS/chudware-mcp" "$MACOS/omp" \
+    "$MACOS/chudware-worker" "$MACOS/chudware-mcp" \
     "$FRAMEWORKS/chudware-shape-build-worker" "$FRAMEWORKS"/*.dylib; do
     [ -f "$executable" ] || continue
     while IFS= read -r dependency; do
@@ -609,10 +588,7 @@ done
 
 if [ -n "$SIGN_IDENTITY" ]; then
     echo "==> signing nested Mach-O payloads with identity: $SIGN_IDENTITY"
-    echo "==> verifying release-signed OMP artifact without re-signing it"
-    codesign --verify --strict --verbose=2 "$MACOS/omp"
     while IFS= read -r -d '' nested; do
-        [ "$nested" = "$MACOS/omp" ] && continue
         file -b "$nested" | grep -q 'Mach-O' || continue
         codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$nested"
         codesign --verify --strict --verbose=2 "$nested"
@@ -650,13 +626,11 @@ if [ -n "$NOTARIZE_PROFILE" ]; then
         echo "error: CHUDWARE_NOTARIZE_PROFILE requires CHUDWARE_SIGN_IDENTITY" >&2
         exit 1
     }
-    codesign --verify --strict --verbose=2 "$MACOS/omp"
     echo "==> notarizing with keychain profile: $NOTARIZE_PROFILE"
     xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARIZE_PROFILE" --wait
     xcrun stapler staple "$APP"
     xcrun stapler validate "$APP"
     codesign --verify --deep --strict --verbose=2 "$APP"
-    codesign --verify --strict --verbose=2 "$MACOS/omp"
     spctl --assess --type execute --verbose=2 "$APP"
     verify_manifest_rows_unchanged "$APP"
     archive_signed_bundle "$ZIP"

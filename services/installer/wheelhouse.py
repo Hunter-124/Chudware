@@ -32,11 +32,13 @@ MAX_ARCHIVE_BYTES = 2 * MAX_WHEEL_BYTES
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_IDENTITY_BYTES = 4 * 1024 * 1024
 # Upstream source identity retained by offline review manifests, not an install URL.
-# The SDK source archive below carries the same commit as the locked native runtime.
+# Keep OMP_SOURCE and the archive below aligned with the omp-rpc pin in requirements.txt.
 OMP_REPOSITORY = "https://github.com/can1357/oh-my-pi.git"
+OMP_SOURCE = {"repository": OMP_REPOSITORY,
+              "repository_commit": "67e3ac158b31c811b126d7e0e201ce62c60001b7"}
 OMP_SOURCE_ARCHIVE = (
     "https://codeload.github.com/can1357/oh-my-pi/tar.gz/{repository_commit}"
-    "#sha256=56cddfedb6784a4fdd4e43070fee29bfc4c04351f378a32f9fca0c9a3c8596d4"
+    "#sha256=b24b71d01a7a676e35ecb8809cf487d8b719cf9c6e4a1d5a764e09ed3fd61306"
     "&subdirectory=sdk/python/omp-rpc"
 )
 
@@ -122,7 +124,7 @@ def _archive_members(archive, filename: str) -> list[str]:
     return members
 
 
-def _source_identity(value: dict, sdk: bool, native_source: dict) -> None:
+def _source_identity(value: dict, sdk: bool, omp_source: dict) -> None:
     """Source identities are reviewer assertions, never inferred from wheel bytes."""
     if not isinstance(value, dict):
         raise WheelhouseError("wheel source identity requires explicit review")
@@ -131,7 +133,7 @@ def _source_identity(value: dict, sdk: bool, native_source: dict) -> None:
         if not re.fullmatch(r"[0-9a-f]{40}", str(value["repository_commit"])):
             raise WheelhouseError("wheel source requires an immutable repository commit")
         url = value["repository"]
-        if sdk and {key: value[key] for key in native_source} != native_source:
+        if sdk and {key: value[key] for key in omp_source} != omp_source:
             raise WheelhouseError("omp-rpc wheel source differs from the reviewed OMP commit")
     elif not sdk and value.get("kind") == "archive":
         _keys(value, {"kind", "url"}, "wheel source")
@@ -270,7 +272,7 @@ def target_key(environment: dict) -> str:
     return f"{environment['sys_platform']}-{machine}-cp{environment['python_version'].replace('.', '')}"
 
 
-def _declarations(path: Path, environment: dict, native_source: dict) -> list:
+def _declarations(path: Path, environment: dict) -> list:
     _, requirements, utils, _, _, _ = _packaging()
     result = []
     for raw in _bytes(path).decode("utf-8").splitlines():
@@ -285,12 +287,9 @@ def _declarations(path: Path, environment: dict, native_source: dict) -> list:
             raise WheelhouseError(f"invalid runtime requirement: {line}") from exc
         if req.url:
             # Offline installs substitute the reviewed wheel only for this exact
-            # SDK archive, including its hash and subdirectory. The release and
-            # commit must also match the separately trusted native runtime lock.
+            # SDK archive, including its hash and subdirectory.
             if (utils.canonicalize_name(req.name) != "omp-rpc"
-                    or native_source.get("version") != "18.13.3"
-                    or native_source.get("repository_commit") != "413d278a87a69b453efabf8d1fedb9940385e8c6"
-                    or req.url != OMP_SOURCE_ARCHIVE.format(**native_source)):
+                    or req.url != OMP_SOURCE_ARCHIVE.format(**OMP_SOURCE)):
                 raise WheelhouseError("runtime declarations cannot supply unreviewed direct URLs")
             extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
             req = requirements.Requirement("omp-rpc" + extras + (f"; {req.marker}" if req.marker else ""))
@@ -301,7 +300,7 @@ def _declarations(path: Path, environment: dict, native_source: dict) -> list:
 
 @contextmanager
 def verified_wheelhouse(wheelhouse: Path, requirements: Path, lock_path: Path,
-                        omp_lock: Path, environment: dict | None = None,
+                        environment: dict | None = None,
                         supported_tags: set[str] | None = None,
                         additional_requirements: Path | list[Path] | None = None):
     """Yield a hash-locked requirements snapshot after checking the full closure.
@@ -326,12 +325,8 @@ def verified_wheelhouse(wheelhouse: Path, requirements: Path, lock_path: Path,
                   list(additional_requirements))
     source = lock["omp_source"]
     _keys(source, {"repository", "repository_commit"}, "OMP source")
-    native = _json(omp_lock)
-    if source != {key: native.get(key) for key in source}:
+    if source != OMP_SOURCE:
         raise WheelhouseError("omp-rpc wheel source differs from the reviewed OMP commit")
-    if (source["repository"] != OMP_REPOSITORY
-            or source["repository_commit"] != "413d278a87a69b453efabf8d1fedb9940385e8c6"):
-        raise WheelhouseError("omp-rpc wheel lacks immutable source provenance")
     key = target_key(environment)
     if not isinstance(lock["targets"], dict) or key not in lock["targets"]:
         raise WheelhouseError(f"reviewed complete runtime wheel set unavailable for {key}")
@@ -426,9 +421,9 @@ def verified_wheelhouse(wheelhouse: Path, requirements: Path, lock_path: Path,
             lines.append(f"{copied.as_uri()} --hash=sha256:{digest}\n")
         if installed.get("omp-rpc", (None,))[0] != "0.1.0":
             raise WheelhouseError("reviewed omp-rpc==0.1.0 wheel is required")
-        pending = _declarations(requirements, environment, native)
+        pending = _declarations(requirements, environment)
         for path in additional:
-            pending.extend(_declarations(Path(path), environment, native))
+            pending.extend(_declarations(Path(path), environment))
         # Even additional reviewed wheels must have a complete dependency closure.
         pending.extend(req_parser.Requirement(f"{name}=={value[0]}") for name, value in installed.items())
         visited = set()

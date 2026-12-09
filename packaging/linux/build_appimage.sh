@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # packaging/linux/build_appimage.sh — assemble a self-contained AppImage for the Chudware
 # host GUI (binary named chudware).
-# Protected Python services and the compiled OMP RPC binary are adjacent sidecars.
+# Protected Python services are adjacent compiled sidecars. omp is not bundled.
 # The AppImage contains no repository-source runtime or provisioning wheelhouse.
 # Requires production builds and generated protected assets:
 #   python3 packaging/embed_protected_assets.py --source-root . \
@@ -20,7 +20,6 @@
 #   --hostd-bin FILE    explicit production host daemon (required for prepare)
 #   --libchudware-bin FILE  explicit production engine library (required unless demo mode)
 #   --protected-assets-dir DIR  generated protected tables (required for prepare)
-#   --omp-bin FILE     verified pinned OMP release binary (or CHUDWARE_OMP_BIN)
 #   --prepare-signing   stage immutable AppDir, write canonical manifest/preimage, then exit
 #   --key-id ID         release key id recorded in the prepared manifest
 #   --finalize-signing SIG  verify/embed detached signature and archive the retained AppDir
@@ -56,7 +55,6 @@ PROTECTED_ASSETS_OUT=""
 BIN=""
 HOSTD=""
 LIBCHUDWARE=""
-OMP_BIN="${CHUDWARE_OMP_BIN:-}"
 APPIMAGETOOL_VERSION="1.9.1"
 APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 
@@ -66,7 +64,6 @@ while [ $# -gt 0 ]; do
         --host-bin) BIN="$2"; shift 2 ;;
         --hostd-bin) HOSTD="$2"; shift 2 ;;
         --libchudware-bin) LIBCHUDWARE="$2"; shift 2 ;;
-        --omp-bin) OMP_BIN="$2"; shift 2 ;;
         --protected-assets-dir) PROTECTED_ASSETS_OUT="$2"; shift 2 ;;
         --with-libchudware) WITH_LIBCHUDWARE=1; shift ;;   # legacy no-op (now the default)
         --no-libchudware) WITH_LIBCHUDWARE=0; shift ;;
@@ -82,7 +79,6 @@ done
 [ -n "$MODE" ] || { echo "error: --prepare-signing or --finalize-signing is required" >&2; exit 2; }
 if [ "$MODE" = prepare ]; then
     [ -n "$KEY_ID" ] || { echo "error: --key-id is required with --prepare-signing" >&2; exit 2; }
-    [ -n "$OMP_BIN" ] || { echo "error: --omp-bin or CHUDWARE_OMP_BIN is required" >&2; exit 2; }
 else
     [ -f "$FINALIZE_SIGNATURE" ] && [ -s "$FINALIZE_SIGNATURE" ] || {
         echo "error: --finalize-signing must name a detached signature" >&2; exit 2;
@@ -115,20 +111,6 @@ require_production_cache() {
         echo "error: $label was not explicitly configured with CHUDWARE_DEVELOPER_BUILD=OFF" >&2
         exit 1
     }
-}
-
-stage_omp() {
-    local destination="$1"
-    [ -n "$OMP_BIN" ] || {
-        echo "error: --omp-bin or CHUDWARE_OMP_BIN is required" >&2
-        exit 1
-    }
-    release_python "$REPO/scripts/pin_omp.py" stage \
-        --target linux-x86_64 --input "$OMP_BIN" --output "$destination"
-    release_python "$REPO/scripts/pin_omp.py" stage-notices \
-        --output-dir "$(dirname "$destination")"
-    cp "$REPO/vendor/omp/OMP_ARTIFACT.lock" \
-        "$(dirname "$destination")/OMP_ARTIFACT.lock"
 }
 
 generate_protected_assets() {
@@ -600,7 +582,7 @@ except BaseException as e:
         fi
 fi
 
-# Protected Python services and OMP are compiled sidecars. Packaged builds never
+# Protected Python services are compiled sidecars. Packaged builds never
 # provision from repository source and never fall back to source entrypoints.
 [ -f "$REPO/services/compiled_entry.py" ] || {
     echo "error: services/compiled_entry.py is required for release sidecars" >&2
@@ -609,7 +591,6 @@ fi
 generate_protected_assets
 build_python_sidecar worker_main "$APPDIR/usr/bin/chudware-worker"
 build_python_sidecar mcp.server "$APPDIR/usr/bin/chudware-mcp"
-stage_omp "$APPDIR/usr/bin/omp"
 cp "$REPO/services/agent/omp_extension.ts" "$APPDIR/usr/bin/omp_extension.ts"
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).
 mkdir -p "$APPDIR/usr/bin/sldprt"
@@ -625,9 +606,10 @@ Chudware AppImage
 =================
 
 Chudware is free software released under the MIT License (see LICENSE); bundled
-third-party components are listed in THIRD_PARTY_NOTICES.md and, for the OMP
-agent runtime, usr/bin/OMP-LICENSE. Release payload ownership and integrity are
-recorded by the top-level payload-manifest.v1.json and payload-manifest.v1.sig files.
+third-party components are listed in THIRD_PARTY_NOTICES.md. The Oh My Pi agent
+runtime is not bundled: Chudware uses (and, when missing, installs) the official
+omp release. Release payload ownership and integrity are recorded by the top-level
+payload-manifest.v1.json and payload-manifest.v1.sig files.
 
 Source code: https://github.com/Hunter-124/Chudware
 EOF
@@ -650,9 +632,6 @@ fi
 # mount. Respect pre-set env so tests/dev can override.
 if [ -x "$HERE/usr/bin/chudware-hostd" ] && [ -z "${CHUDWARE_HOSTD_BIN:-}" ]; then
     export CHUDWARE_HOSTD_BIN="$HERE/usr/bin/chudware-hostd"
-fi
-if [ -x "$HERE/usr/bin/omp" ] && [ -z "${CHUDWARE_OMP_BIN:-}" ]; then
-    export CHUDWARE_OMP_BIN="$HERE/usr/bin/omp"
 fi
 if [ -z "${CHUDWARE_INSTANCE_KEY:-}" ]; then
     export CHUDWARE_INSTANCE_KEY="$(printf %s "${APPIMAGE:-$HERE}" | sha256sum | cut -c1-12)"

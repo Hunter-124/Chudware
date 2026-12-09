@@ -23,7 +23,6 @@ import json
 import pathlib
 import re
 
-from types import SimpleNamespace
 import pytest
 
 from services.agent import agent_turn as at
@@ -152,13 +151,16 @@ def test_edit_part_eval_helper_handles_guides_native_results_and_refusals(sketch
     helper = re.search(r"```python\n(.*?)```", cad_guide_text("eval-helper"), re.S)[1]
     max_bytes = 46_000
 
-    async def write(request):
-        name = request["path"].removeprefix("xd://")
-        result = at._bind_tool(name)(**json.loads(request["content"]))
-        envelope = host_tool_result(result, max_bytes=max_bytes)
-        return {"details": {"xdev": {"inner": envelope["details"]}}}
+    class EvalTool:
+        """OMP 19's Eval bridge: ``await tool.<name>(args)`` returns ``{text, details}``."""
 
-    namespace = {"tool": SimpleNamespace(write=write)}
+        def __getattr__(self, name):
+            async def run(args):
+                envelope = host_tool_result(at._bind_tool(name)(**args), max_bytes=max_bytes)
+                return {"text": "", "details": envelope["details"]}
+            return run
+
+    namespace = {"tool": EvalTool()}
     exec(helper, namespace)
     cad = namespace["cad"]
 

@@ -7,7 +7,6 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.parse import urlsplit
 
 from services.agent.omp_events import cad_result_payload
 from services.agent.online_turn import format_duration
@@ -51,25 +50,14 @@ def _url_arg(args: Any) -> bool:
         )
     return False
 
-def _resolved_name(name: str, args: Any) -> tuple[str, bool]:
-    """Only writing xd://<tool> dispatches CAD; reading it shows the schema."""
-    if name == "write" and isinstance(args, Mapping):
-        path = args.get("path")
-        if isinstance(path, str) and path.startswith("xd://"):
-            target = urlsplit(path)
-            if target.netloc and not target.path.strip("/"):
-                return target.netloc, True
-    return name, False
-
-
 def _succeeded(data: Mapping[str, Any]) -> bool:
     if data.get("isError") is True or data.get("is_error") is True:
         return False
     if data.get("ok", data.get("success", True)) is False:
         return False
     response = data.get("result", data.get("output", data))
-    # A CAD ok:false comes back as a normal result; under `write xd://` it sits in
-    # details.xdev.inner, so a failed add_features used to count as progress.
+    # A CAD ok:false comes back as a normal result, not an error, so a failed
+    # add_features must not count as progress.
     payload = cad_result_payload(response)
     if payload is None and isinstance(response, Mapping) and "details" not in response:
         payload = response
@@ -157,8 +145,7 @@ class ProgressWatchdog:
                     data.get("args", data.get("arguments")),
                 )
                 name, args = self._starts[str(call_id)]
-                research_name, _ = _resolved_name(name, args)
-                if self.first_research is None and _research_tool(research_name, args):
+                if self.first_research is None and _research_tool(name, args):
                     self.first_research = self.clock()
             return self.due()
         if kind == "message":
@@ -180,7 +167,6 @@ class ProgressWatchdog:
         name = str(data.get("toolName") or data.get("tool_name") or
                    data.get("tool") or data.get("name") or started_name)
         args = data.get("args", data.get("arguments", started_args))
-        name, host_uri = _resolved_name(name, args)
         if not name:
             return self.due()
         if call_id:
@@ -192,7 +178,7 @@ class ProgressWatchdog:
             if self.first_research is None:
                 self.first_research = self.clock()
             self.research_calls += 1
-        elif (host_uri or name in host_tools or name in catalog()
+        elif (name in host_tools or name in catalog()
               or kind.startswith("host_tool_")) and (
                 classify_risk(name) != RISK_READ and _succeeded(data)):
             self._mark_progress()
@@ -234,8 +220,8 @@ class ProgressWatchdog:
         if len(self._recent_ids) > 512:
             self._completed.remove(self._recent_ids.popleft())
         args = inner.get("args", started_args)
-        name, host_uri = _resolved_name(str(inner.get("toolName") or started_name), args)
-        if (host_uri or name in host_tools or name in catalog()) and (
+        name = str(inner.get("toolName") or started_name)
+        if (name in host_tools or name in catalog()) and (
                 classify_risk(name) != RISK_READ and _succeeded(inner)):
             self._mark_progress()
         return self.due()

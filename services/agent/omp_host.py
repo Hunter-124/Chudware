@@ -12,7 +12,6 @@ import hashlib
 import logging
 import math
 import os
-import shutil
 import sys
 import tempfile
 import re
@@ -1129,11 +1128,13 @@ class OmpSessionHost:
                         forwarder.put(_SteerDelivery(event, delivered) if delivered else event)
 
                 def observe_host_call(frame: dict[str, Any]) -> None:
-                    """Forward bridged CAD calls under their own agent's eval.
+                    """Forward bridged CAD calls under their own agent's eval or bash call.
 
-                    OMP supplies a fresh nested id, not the parent eval id. When
-                    several evals for an agent are active, never guess which one
-                    issued the call. Preserve that decision through the end frame.
+                    A bash tool command's id names its bash call
+                    (``<bash id>:cmd:<n>``). Eval supplies a fresh nested id, not
+                    the parent eval id: when several evals for an agent are active,
+                    never guess which one issued the call. Preserve that decision
+                    through the end frame.
                     """
                     call_id = frame.get("toolCallId")
                     agent_id = _nonempty_string(frame.pop("agent_id", None))
@@ -1150,11 +1151,15 @@ class OmpSessionHost:
                             )
                             if (owner, call_id) in open_calls:
                                 return  # OMP already owns the visible direct-call row.
-                            candidates = [
-                                outer for (scope, outer), tool in open_calls.items()
-                                if scope == owner and tool == "eval"
-                            ]
-                            parent = candidates[0] if len(candidates) == 1 else None
+                            if ":cmd:" in call_id:
+                                outer = call_id.split(":cmd:", 1)[0]
+                                parent = outer if open_calls.get((owner, outer)) == "bash" else None
+                            else:
+                                candidates = [
+                                    outer for (scope, outer), tool in open_calls.items()
+                                    if scope == owner and tool == "eval"
+                                ]
+                                parent = candidates[0] if len(candidates) == 1 else None
                             nested_parents[key] = (owner, parent)
                         else:
                             if key not in nested_parents:
@@ -2764,8 +2769,7 @@ class OmpSessionHost:
                 if overlay is None:
                     raise HelperCompletionError("helper runtime settings overlay unavailable")
                 extra = ("--no-lsp", *_cad_config_args(overlay))
-                if _binary_supports_flag(binary, "--no-mcp"):
-                    extra += ("--no-mcp",)
+                extra += _NO_MCP_ARGS
                 kwargs["extra_args"] = extra
             from services.agent.omp_bridge import ExtensionBridge
             helper_bridge_dir = tempfile.TemporaryDirectory(prefix="omp-helper-bridge-", dir=_bridge_parent())
@@ -3263,8 +3267,8 @@ class OmpSessionHost:
                 template = _cad_system_prompt_template(binary)
                 if template is not None:
                     extra += ("--system-prompt-template", str(template))
-            if binary is not None and _binary_supports_flag(binary, "--no-mcp"):
-                extra += ("--no-mcp",)
+            if binary is not None:
+                extra += _NO_MCP_ARGS
             memory = _session_memory_backend(params, workspace)
             todo = _session_todo_policy(params)
             overlay = (
@@ -3356,32 +3360,16 @@ class OmpSessionHost:
                 raise RuntimeError(error)
             return resolved
 
-        configured = _nonempty_string(os.environ.get("CHUDWARE_OMP_BIN"))
-        if configured:
-            resolved, error = _binary_candidate("CHUDWARE_OMP_BIN", configured)
-            if error:
-                raise RuntimeError(error)
-            return resolved
-
-        executable_name = "omp.exe" if os.name == "nt" else "omp"
-        adjacent = _payload_dir() / executable_name
-        resolved, _error = _binary_candidate("signed payload", str(adjacent))
-        if resolved:
-            return resolved
-
-        if _developer_mode():
-            found = shutil.which(executable_name)
-            if found:
-                resolved, _error = _binary_candidate("developer PATH", found)
-                if resolved:
-                    return resolved
+        from services.agent import omp_runtime
 
         if not required:
-            return None
-        raise RuntimeError(
-            "Agent service executable not found; set CHUDWARE_OMP_BIN, install the "
-            "signed-payload-adjacent omp binary, or put omp on PATH in developer mode"
-        )
+            # An injected client factory runs no omp of its own: report what is
+            # installed without installing, updating or version-checking it.
+            found = omp_runtime.locate()
+            return found.path if found is not None else None
+        # Chudware never ships omp: this is the user's official install (installed and
+        # raised to the supported version on first use), or the CHUDWARE_OMP_BIN pin.
+        return omp_runtime.ensure()
 
     def _apply_session_compaction(self, session: _Session, settings: Mapping[str, Any],
                                   *, timeout: float = 30.0) -> Any:
@@ -4210,7 +4198,7 @@ def _register_login_ui(
                     )
             return
         request_id = _nonempty_string(frame.get("id"))
-        if method in {"select", "confirm", "input", "editor"} and request_id:
+        if method in {"select", "confirm", "input", "editor", "form"} and request_id:
             cancel = getattr(client, "cancel_ui_request", None)
             if callable(cancel):
                 cancel(request_id)
@@ -4285,15 +4273,6 @@ def _payload_dir() -> Path:
     return Path(sys.executable).parent
 
 
-def _developer_mode() -> bool:
-    explicit = os.environ.get("CHUDWARE_DEVELOPER_BUILD", "").strip().lower()
-    if explicit in {"1", "true", "yes", "on"}:
-        return True
-    if explicit in {"0", "false", "no", "off"}:
-        return False
-    return (Path(__file__).resolve().parents[2] / ".git").exists()
-
-
 def _binary_identity(path: str) -> tuple | None:
     """Stat identity of a resolved binary; an in-place upgrade changes it."""
     try:
@@ -4347,6 +4326,12 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
         with _FLAG_SUPPORT_LOCK:
             _PROBE_OUTPUT[key] = text
     return text
+
+
+#: CAD processes load none of the user's MCP servers. An allowlist naming a server no
+#: source defines loads nothing (OMP skips unknown names silently; an empty list would
+#: mean "no restriction").
+_NO_MCP_ARGS = ("--only-mcp", "chudware-no-mcp-servers")
 
 
 def _binary_supports_flag(path: str, flag: str) -> bool:

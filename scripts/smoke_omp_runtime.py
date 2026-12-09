@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke the pinned OMP CLI, SDK session and CAD extension without a provider turn.
+"""Smoke an official OMP CLI, SDK session and CAD extension without a provider turn.
 
 Run in a separate process: the script replaces its environment with a private,
 credential-free profile for the lifetime of the smoke.
@@ -17,7 +17,7 @@ import time
 import tempfile
 
 
-def smoke(binary: Path, version: str, *, cad_schema: bool = False) -> dict:
+def smoke(binary: Path, version: str | None, *, cad_schema: bool = False) -> dict:
     binary = binary.expanduser().resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="omp-runtime-smoke-") as temporary:
         root = Path(temporary)
@@ -38,11 +38,15 @@ def smoke(binary: Path, version: str, *, cad_schema: bool = False) -> dict:
             Path(environment[name]).mkdir(parents=True, exist_ok=True)
         actual = subprocess.run([str(binary), "--version"], cwd=root, env=environment,
                                 text=True, capture_output=True, check=True, timeout=15).stdout.strip()
-        if actual != f"omp/{version}":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from services.agent.omp_runtime import MIN_VERSION, parse_version
+
+        found = parse_version(actual)
+        if (found is None or found < MIN_VERSION
+                or (version is not None and actual != f"omp/{version}")):
             raise RuntimeError(f"Unexpected OMP version: {actual!r}")
         os.environ.clear()
         os.environ.update(environment)
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from services.agent.omp_host import OmpSessionHost
         from services.agent.omp_tools import build_host_tools
         from services.agent.tool_categories import MAIN_CHAT_CORE_TOOLS
@@ -108,8 +112,9 @@ def smoke(binary: Path, version: str, *, cad_schema: bool = False) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--omp-bin", type=Path, required=True, help="digest-verified official OMP executable")
-    parser.add_argument("--version", default="18.13.3")
+    parser.add_argument("--omp-bin", type=Path, required=True, help="official OMP executable")
+    parser.add_argument("--version", default=None,
+                        help="require this exact version (default: any supported release)")
     parser.add_argument("--cad-schema", action="store_true", help="publish CAD tools and dispatch registry discovery")
     args = parser.parse_args()
     print(json.dumps(smoke(args.omp_bin, args.version, cad_schema=args.cad_schema), sort_keys=True))

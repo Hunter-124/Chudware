@@ -1507,6 +1507,38 @@ def test_cad_calls_made_inside_eval_get_their_own_feed_rows_once():
             assert "subagent_id" not in row
 
 
+def test_cad_tool_commands_nest_under_their_exact_bash_call():
+    # OMP 19 runs a discoverable CAD tool as a command inside bash and dispatches
+    # it as "<bash id>:cmd:<n>": the parent is exact even with an Eval open too.
+    def script(client, emit, call):
+        emit(client, {"type": "tool_execution_start", "toolCallId": "eval-1", "toolName": "eval"},
+             {"type": "tool_execution_start", "toolCallId": "bash-1", "toolName": "bash",
+              "args": {"command": "add_features - <<'JSON'\n{}\nJSON"}},
+             {"type": "tool_execution_start", "toolCallId": "bash-2", "toolName": "bash"})
+        assert call(client, "bash-1:cmd:0")["details"]["ok"] is True
+        assert call(client, "bash-2:cmd:1")["details"]["ok"] is True
+        # A command whose bash call is not open (or not bash) is never guessed.
+        call(client, "eval-1:cmd:0")
+        emit(client, {"type": "tool_execution_end", "toolCallId": "bash-1", "toolName": "bash",
+                      "result": {"content": []}},
+             {"type": "tool_execution_end", "toolCallId": "bash-2", "toolName": "bash",
+              "result": {"content": []}},
+             {"type": "tool_execution_end", "toolCallId": "eval-1", "toolName": "eval",
+              "result": {"content": []}})
+
+    emitted, mapped = _nested_feed_run(script)
+    nested = {frame["toolCallId"]: frame for frame in emitted
+              if frame["type"] == "host_tool_end"}
+    assert nested["bash-1:cmd:0"]["parentToolCallId"] == "bash-1"
+    assert nested["bash-2:cmd:1"]["parentToolCallId"] == "bash-2"
+    assert "parentToolCallId" not in nested["eval-1:cmd:0"]
+    assert nested["eval-1:cmd:0"]["parent_unknown"] is True
+    rows = {payload["id"]: payload for kind, payload in mapped if kind == "agent.tool_call"}
+    assert (rows["bash-1:cmd:0"]["tool_name"], rows["bash-1:cmd:0"]["parent_id"]) == (
+        "add_features", "bash-1")
+    assert rows["bash-1"]["tool_name"] == "bash"
+
+
 @pytest.mark.parametrize("wire", ["sdk", "unknown-custom"])
 def test_queued_sdk_tool_events_keep_nested_call_ownership(wire):
     from omp_rpc._wire import ToolExecutionStartEvent, ToolExecutionEndEvent
@@ -3825,7 +3857,8 @@ def test_helper_applies_selected_compaction_overlay(helper_runtime, monkeypatch,
     assert policies == [("off", chosen)]
     args = factory.clients[0].kwargs["extra_args"]
     layer = str(tmp_path / "omp" / "cad-settings.yml")
-    assert args[:6] == ("--no-lsp", "--config", layer, "--config", "/fake/overlay.yml", "--no-mcp")
+    assert args[:7] == ("--no-lsp", "--config", layer, "--config", "/fake/overlay.yml",
+                        "--only-mcp", "chudware-no-mcp-servers")
     assert "--no-extensions" in args and "--trusted-extension" in args
 
 
@@ -4768,7 +4801,7 @@ export default function (pi) {
               prefixBinding: model?.thinking?.prefixBinding === true,
               signature: thinking?.thinkingSignature ?? null,
               providerTools: session.agent.state.tools.map(tool => tool.name),
-              mounted: [...session.getMountedXdevToolNames()].sort() };
+              mounted: [...session.getMountedToolCommandNames()].sort() };
           } else if (command.action === "branch_point") {
             const manager = session.sessionManager;
             const entry = manager.appendMessage({ role: "user",
@@ -4853,6 +4886,8 @@ def resolve(tokens):
     return found, unknown
 
 tool_categories.resolve_tool_requests = resolve
+# cad_guide is an always-on meta tool; this fixture needs one real, lazily loaded tool.
+tool_categories.META_TOOLS = tool_categories.META_TOOLS - {"cad_guide"}
 mcp = FastMCP("cad-loads-persistence-test")
 register_cad_doc_tools(mcp)
 entries = {name: mcp._tool_manager._tools[name] for name in ("cad_guide", "add_features")}
@@ -4915,6 +4950,15 @@ def open_session(host, conversation, resume=None, tenant=""):
     host._configure_turn(session, params)
     return session
 
+def journal(path):
+    """The journal without OMP 19's per-open session_activation entries.
+
+    The runtime appends one whenever a session file is opened; the invariant here
+    is that a refused owner records no CAD state of its own.
+    """
+    return b"".join(line for line in Path(path).read_bytes().splitlines(keepends=True)
+                    if b'"customType":"session_activation"' not in line)
+
 def active(session):
     state = session.client._omp_bridge.call("tool_state", {}, timeout=20)
     return {item["name"] for item in state["tools"] if item["available"]}
@@ -4972,14 +5016,14 @@ try:
                 print(json.dumps({"id": expected, "resumed": True, "snapshot": snapshot}))
             elif phase == "fork":
                 point = probe("branch_point")
-                parent_bytes = Path(path).read_bytes()
+                parent_bytes = journal(path)
                 host._release_live_session(session)
                 child = host.branch_session("conversation", point["entry"])
                 assert child["ok"], child
                 assert child["omp_session_id"] != expected
                 child_path = Path(child["omp_session_file"])
                 assert child_path != Path(path)
-                child_prefix = child_path.read_bytes()
+                child_prefix = journal(child_path)
 
                 foreign = open_session(host, "foreign-fork", str(child_path), tenant="other-tenant")
                 assert "cad_guide" not in active(foreign)
@@ -4990,7 +5034,7 @@ try:
                 else:
                     raise AssertionError("another credential owner claimed inherited fork tools")
                 assert "cad_guide" not in active(foreign)
-                assert child_path.read_bytes() == child_prefix
+                assert journal(child_path) == child_prefix
                 host._release_live_session(foreign)
                 assert host.release_session("foreign-fork")["released"]
 
@@ -5002,7 +5046,7 @@ try:
                 host._release_live_session(fork)
                 assert host.release_session("fork")["released"]
 
-                claimed_prefix = child_path.read_bytes()
+                claimed_prefix = journal(child_path)
                 wrong = open_session(host, "wrong-fork", str(child_path))
                 assert not ({"cad_guide", "add_features"} & active(wrong))
                 try:
@@ -5012,9 +5056,9 @@ try:
                 else:
                     raise AssertionError("another conversation claimed the same fork journal")
                 assert not ({"cad_guide", "add_features"} & active(wrong))
-                assert child_path.read_bytes() == claimed_prefix
-                assert child_path.read_bytes().startswith(child_prefix)
-                assert Path(path).read_bytes() == parent_bytes
+                assert journal(child_path) == claimed_prefix
+                assert journal(child_path).startswith(child_prefix)
+                assert journal(path) == parent_bytes
                 print(json.dumps({"id": expected, "resumed": True, "fork": True}))
             else:
                 host._release_live_session(session)
@@ -5036,14 +5080,12 @@ finally:
 def test_official_omp_restores_enabled_tools_in_fresh_worker(tmp_path, case):
     configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
     if not configured:
-        pytest.skip("set CHUDWARE_OMP_TEST_BIN to the digest-pinned official OMP artifact")
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official OMP binary")
     pytest.importorskip("omp_rpc")
-    from scripts.pin_omp import host_target, load_lock
+    from services.agent import omp_runtime
 
     binary = Path(configured).expanduser().resolve(strict=True)
-    target = os.environ.get("CHUDWARE_OMP_TEST_TARGET") or host_target()
-    with binary.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").hexdigest() == load_lock()["artifacts"][target]["sha256"]
+    assert (omp_runtime.binary_version(str(binary)) or ()) >= omp_runtime.MIN_VERSION
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / "probe.ts").write_text(_CAD_LOADS_RUNTIME_FIXTURE, encoding="utf-8")
     (tmp_path / "sessions").mkdir()
@@ -5059,6 +5101,7 @@ def test_official_omp_restores_enabled_tools_in_fresh_worker(tmp_path, case):
         "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
         "CHUDWARE_OMP_BIN": str(binary), "OMP_CAD_LOADS_TEST_ROOT": str(tmp_path),
         "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path),
+        "ANTHROPIC_API_KEY": "placeholder",  # the runtime needs a selectable model to start
     })
     environment["OMP_CAD_LOADS_TEST_PREFIX"] = "1" if case == "prefix" else "0"
 

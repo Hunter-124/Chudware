@@ -116,11 +116,9 @@ Application** certificate, export it with its private key as a `.p12`, and set:
 The `macos` job imports the identity into a temporary keychain, exports it as
 `CHUDWARE_SIGN_IDENTITY`, and stores the notarization credentials as the
 keychain profile named in `CHUDWARE_NOTARIZE_PROFILE`.
-`packaging/macos/build_app.sh` signs the nested Mach-O payloads other than
-the bundled official Oh My Pi (`omp`) runtime, then signs the outer bundle
-with the hardened runtime. The pinned OMP artifact is verified, not re-signed;
-notarization therefore requires its existing signature to satisfy Apple's
-requirements. The script submits the zip with `notarytool --wait`, staples the
+`packaging/macos/build_app.sh` signs the nested Mach-O payloads, then signs the
+outer bundle with the hardened runtime (Oh My Pi is not bundled; the app uses the
+user's official `omp`). The script submits the zip with `notarytool --wait`, staples the
 ticket and rebuilds the zip. The notarization secrets are optional; without
 them the app is signed but not notarized.
 

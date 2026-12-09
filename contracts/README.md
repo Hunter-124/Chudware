@@ -52,7 +52,8 @@ Schema ids keep the historical `aicad.` prefix for data compatibility.
   are historical, and the implementations now live in `core/` and `services/`.
 - **Online agent runtime:** `agent_admin_turn` (`worker_rpc.md`) uses the official
   [Oh My Pi](https://github.com/can1357/oh-my-pi) runtime through `omp_rpc` and
-  `services/agent/omp_host.py`, pinned by `vendor/omp/OMP_ARTIFACT.lock`. The
+  `services/agent/omp_host.py`; the user's official `omp` install is located, installed
+  and kept current by `services/agent/omp_runtime.py` (not shipped by Chudware). The
   external protocol is not a contract in this directory; OMP owns online provider
   execution, sessions, memory and compaction. Native C++ providers (`providers.md`)
   remain for the explicit offline fallback. Boundary notes:

@@ -455,7 +455,7 @@ def _channel(event: str, data: Mapping[str, Any]) -> str:
 
 
 def _tool_display_args(args: Any) -> tuple[Any, str]:
-    """Unwrap CAD host-tool writes; read xd:// calls only consult tool docs."""
+    """Unwrap OMP 18 journal CAD writes; read xd:// calls only consulted tool docs."""
     if not isinstance(args, Mapping) or not _str(args, "path").startswith("xd://"):
         return args, ""
     if "content" not in args:
@@ -594,8 +594,9 @@ def _eval_failure_text(result: Any) -> str:
                 continue
             reason = _str(event, "error", limit=256)
             if reason and reason not in traceback:
-                path = _str(event, "path", limit=160)
-                sections.append(f"Device error{f' ({path})' if path else ''}: {reason}")
+                # OMP 19 names the tool as ``op``; OMP 18 journals name its xd:// path.
+                where = _str(event, "path", limit=160) or _str(event, "op", limit=160)
+                sections.append(f"Tool error{f' ({where})' if where else ''}: {reason}")
                 break
     if not sections:
         return _result_text(result) or _cap(text, _MAX_PREVIEW)
@@ -608,14 +609,22 @@ def _eval_failure_text(result: Any) -> str:
 def cad_result_payload(result: Any) -> Mapping[str, Any] | None:
     """The CAD tool's own structured result inside an OMP tool result.
 
-    A direct host-tool call carries it as ``details``; ``write xd://<tool>`` nests
-    it as ``details.xdev.inner``. Both reach OMP with ``isError`` unset for a
-    CAD ``{"ok": false, ...}`` result, which is a normal return, not an exception.
+    A direct host-tool call carries it as ``details``. A tool command run inside
+    ``bash`` records it per command in ``details.toolCommands[].inner``; a failed
+    command's payload wins over a later success. OMP 18 journals nest it as
+    ``details.xdev.inner`` (``write xd://<tool>``). All reach OMP with ``isError``
+    unset for a CAD ``{"ok": false, ...}`` result, a normal return, not an exception.
     """
     if not isinstance(result, Mapping):
         return None
     details = result.get("details")
-    if isinstance(details, Mapping) and isinstance(details.get("xdev"), Mapping):
+    if isinstance(details, Mapping) and isinstance(details.get("toolCommands"), list):
+        inner = [record.get("inner") for record in details["toolCommands"]
+                 if isinstance(record, Mapping) and record.get("mode") == "execute"
+                 and isinstance(record.get("inner"), Mapping)]
+        failed = [payload for payload in inner if payload.get("ok") is False]
+        details = (failed or inner or [None])[-1]
+    elif isinstance(details, Mapping) and isinstance(details.get("xdev"), Mapping):
         details = details["xdev"].get("inner")
     return details if isinstance(details, Mapping) else None
 

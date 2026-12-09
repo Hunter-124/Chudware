@@ -435,3 +435,14 @@ while the sub-agent sleeps between provider retries, so a progress frame (one ca
 `requests`) without it means no retry is pending. Additive; display-only. GUI: the card's
 second line "160 requests · ctx 346k / 1M · $6.58 · model" and a "waiting on provider retry"
 chip, stored in the card's private detail trailer.
+
+## Bash tool-command CAD calls (append-only, 2026-12-09)
+
+From OMP 19 a discoverable CAD tool runs as a command inside OMP's `bash` tool (`<tool> --help`,
+`<tool> - <<'JSON' … JSON`) instead of `write xd://<tool>`. Each such CAD call emits the same
+individual tool-start status and `agent.tool_call` events as an Eval-bridged call (§ Nested
+Eval tool lineage), with `parent_id` set to the owning `bash` call: OMP dispatches the command
+as `<bash toolCallId>:cmd:<n>`, so the parent is exact, never inferred. The `bash` row keeps
+its own `agent.tool_call`; it is marked failed when one of its CAD commands returned a
+structured `ok:false` (`details.toolCommands[].inner`). Rows replayed from OMP 18 journals keep
+their `write xd://...` projection. Additive; the `/2` schema is unchanged.

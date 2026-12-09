@@ -1,8 +1,8 @@
 # Chudware and Oh My Pi integration
 
-Online turns use the official [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP) runtime and its `omp_rpc` Python client, not a fork or a second provider loop. The immutable upstream source commit, SDK archive and binary digests are recorded in [`vendor/omp/OMP_ARTIFACT.lock`](../../vendor/omp/OMP_ARTIFACT.lock); `requirements.txt` pins the SDK source archive. Preserve the bundled license and third-party notices when distributing the runtime. See [releasing](../reference/RELEASING.md) for packaging and signing prerequisites.
+Online turns use the official [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP) runtime and its `omp_rpc` Python client, not a fork or a second provider loop. Chudware does not ship, pin or sign the omp binary: it runs the user's official install and keeps it current with omp's own updater. `requirements.txt` pins the `omp_rpc` SDK source archive, which is forward-compatible (frames it does not model arrive as `UnknownNotification`).
 
-Runtime discovery checks an explicit binary or `CHUDWARE_OMP_BIN`, then `omp` beside the active Python executable; PATH lookup is developer-only. Preserve the interpreter's virtualenv path rather than resolving its symlink to the system Python directory. The trusted extension uses the same adjacent-payload rule, with the installed source module as its development fallback.
+Runtime discovery (`services/agent/omp_runtime.py`) checks an explicit binary or `CHUDWARE_OMP_BIN` (a pin: never installed or updated), then omp's official install location (`PI_INSTALL_DIR`, else `%LOCALAPPDATA%\omp\omp.exe` / `~/.local/bin/omp`), then `omp` on PATH. When none exists, Chudware installs the latest stable omp exactly as omp's installer does: from omp's build service, checked against its published sha256, at the official location. An install older than `MIN_VERSION` (the oldest release whose extension API, template syntax and RPC protocol Chudware supports) is updated with `omp update` before use; otherwise Chudware runs `omp update` in the background at most every six hours (omp's own interval), because omp's `update.auto` only runs from its interactive TUI, never in `--mode rpc`. Cells never install or update. `python -m services.agent.omp_runtime {path,install,ensure}` exposes the same steps to CI and images. The trusted extension and prompt template ship in the payload beside the executable, with the installed source module as the development fallback. Because omp updates itself, `.github/workflows/omp-compat.yml` runs the real-binary extension tests against the latest omp daily; raise `MIN_VERSION` when a port needs a newer omp.
 
 OMP owns provider authentication, model metadata, session journals, nested agents, memory and compaction. Chudware owns the workspace, CAD registry, document operations, policy, roles, missions, approvals and event presentation. Online tool-internal helpers use `services/agent/providers/omp_provider.py` and `OmpSessionHost.complete_text` with scoped settings and cancellation. The experimental browser deployment has no provider credential route to tenant cells; do not mistake provider setup discovery for a usable online model there. The one exception is a public-demo container (`CHUDWARE_WEB_DEMO=1`, see [web/README.md](../../web/README.md#public-demo-mode)): its actor sandboxes reach only a fixed loopback lane to the front door's model allowlist (free OpenRouter models under the `openrouter` provider over `openai-completions`, capped Claude 5.5 models under the `anthropic` provider over `anthropic-messages`; `services/agent/demo_lane.py`), with a placeholder key and a private `models.yml`; key management and the model probe are refused in every cell.
 
@@ -19,8 +19,9 @@ Release sidecars ship the template beside the executable. OMP reads the template
 once at process launch; an already-running conversation is not restarted or
 rewritten when it changes.
 
-The Handlebars template renders live tool inventory, internal URLs, mounted
-`xd://` device docs and calling guidance, and applicable OMP skills and rules.
+The template (OMP 19 syntax: `{% if %}`, `{% for %}`, `{{ value }}`; Handlebars is
+refused) renders live tool inventory, internal URLs, mounted tool-command docs and
+calling guidance, and applicable OMP skills and rules.
 OMP still supplies tool schemas and its separate project-context/footer block,
 including workspace context and Chudware's appended role prompt. Do not render
 `contextFiles` or `appendPrompt` in the template: that would duplicate the
@@ -215,24 +216,32 @@ with `todo` in `--tools`), and Encourage adds `todo.eager: preferred`, Require
 after compaction). Like the memory backend, a change applies when the chat's process
 next starts.
 
-Registration and activation are separate. The full authorized CAD catalog remains registered, but only the core/meta bootstrap and explicitly enabled categories are initially active. Inactive tools must appear in neither provider tool schemas nor the system prompt's `xd://` catalog. Merely marking a tool discoverable is insufficient: OMP lists mounted tools in that catalog. `enable_tools` republishes the active subset and waits for the calling root or child factory to apply the new generation before returning; tool availability must not depend on a later frame or another agent's refresh.
+Registration and activation are separate. The full authorized CAD catalog remains registered, but only the core/meta bootstrap and explicitly enabled categories are initially active. Inactive tools must appear in neither provider tool schemas nor the system prompt's `# Tool Commands` catalog. Merely marking a tool discoverable is insufficient: OMP lists mounted tools in that catalog. `enable_tools` republishes the active subset and waits for the calling root or child factory to apply the new generation before returning; tool availability must not depend on a later frame or another agent's refresh.
 
 The bridge retains each CAD tool's original runtime presentation across root
 and child factories. Tools initially inactive, or registered after startup,
-stay discoverable `xd://` devices when enabled even if the host descriptor
-changes their load mode to essential. Initially active bootstrap tools retain
+stay discoverable tool commands when enabled even if the host descriptor
+changes their load mode to essential. OMP 19 mounts a discoverable tool as a
+command inside `bash` (`tools.commands`); a session without `bash`, or with
+`tools.commands` off, keeps every enabled tool top-level, and the refresh
+accepts either. Initially active bootstrap tools retain
 their configured placement. Each factory reconciles activation and mounts on
 refresh, a no-op `enable_tools` call, and before the next model request; a
 matching bridge generation alone does not prove the mounted set survived.
-The successful `enable_tools` result tells the model to read `xd://<tool_name>`
-for the schema and write JSON arguments to that URI; skill-triggered loads give
-the same guidance. Activation does not pre-mount the unused catalog or add new
+The successful `enable_tools` result tells the model to run `<tool_name> --help`
+for the arguments and pass JSON on stdin with a quoted heredoc (`-j '<json>'`
+breaks on apostrophes); skill-triggered loads give the same guidance. A bash
+command or Eval `tool.<name>()` that names an inactive CAD tool fails ("command
+not found" / "registered but not available"); the extension then enables it,
+subject to policy, and appends a note asking the model to run it again. It
+never reruns the script or cell itself, which may have done other work. A bash
+run batched with the `enable_tools` that mounts its command is refused. Activation does not pre-mount the unused catalog or add new
 top-level provider schemas. OMP's Eval description otherwise enumerates the
 live bridge tools, so the supported `before_provider_request` hook replaces
 only that volatile roster with general access guidance in its provider
 description. It leaves the system prompt, message history, signatures and
 other tools untouched. For a prefix-bound Anthropic session this keeps the
-provider-visible prompt and tool array stable while the device is immediately
+provider-visible prompt and tool array stable while the command is immediately
 callable. Authorization, definition changes and revocation still take
 precedence over cache reuse; legacy transcripts or non-prefix-bound models do
 not promise this prefix.
@@ -240,7 +249,7 @@ not promise this prefix.
 OMP 18.14.1 cold-revives parked subagents with enabled tool names but without
 their original mounted partition, pinning those names top-level for the new
 session. The public presentation API cannot undo those pins. Such tools remain
-callable through `xd://`, but the device roster and provider tool prefix may
+callable as top-level tools, but the command roster and provider tool prefix may
 differ; exact mounted-partition and prefix preservation on that path require an
 upstream runtime fix.
 
@@ -343,7 +352,7 @@ cache lifetime, but accumulated idle time and provider policy still matter; an e
 900-second wait can exceed that lifetime. Never issue synthetic model keepalives or
 reconstruct thought history to claim a guaranteed cache hit.
 
-Eval's `details.xdev.inner` is already decoded: JSON objects/arrays remain structured,
+Eval's `await tool.<name>(args)` returns `{text, details}`; `details` is already decoded: JSON objects/arrays remain structured,
 while `cad_guide` and `cad_skill` remain plain strings. The shared `edit-part` helper
 loads structured `_truncated.full_result` JSON before checking `ok` or consuming fields;
 a spill is not a failed operation. Missing recovery files require a narrower read, never
@@ -357,8 +366,9 @@ journal are unchanged.
 
 Nested CAD calls made through Eval emit individual feed rows with their trusted
 child identity and, when unambiguous, the owning Eval call id. Overlapping Evals
-for the same agent leave the parent unknown rather than guessing; direct
-`write xd://` calls are not duplicated. A nested structured `ok:false` produces a
+for the same agent leave the parent unknown rather than guessing. A CAD tool
+command's id is `<bash toolCallId>:cmd:<n>`, so its row nests under that exact
+`bash` call; the `bash` row itself is not duplicated. A nested structured `ok:false` produces a
 failed row but remains ordinary diagnostic data in the returned tool result.
 
 The GUI keeps `parent_id` and `subagent_id` on each tool row (persisted with the session) and nests

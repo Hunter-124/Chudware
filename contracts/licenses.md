@@ -32,7 +32,7 @@ Rules:
 - Adding, upgrading or removing a dependency updates its row here and its entry in
   `THIRD_PARTY_NOTICES.md` in the same change. Exact pins live in the build or provisioning file
   cited in each row (`core/CMakeLists.txt`, `host/CMakeLists.txt`, `core/cmake/Provision*.cmake`,
-  `scripts/fetch_cef_*`, `requirements.txt`, `vendor/omp/OMP_ARTIFACT.lock`, the
+  `scripts/fetch_cef_*`, `requirements.txt`, `services/agent/omp_runtime.py`, the
   provisioning descriptors); the row records the pinned version.
 - Copyleft code is never copied, ported, or reworded into the tree. Functionality also offered by
   GPL projects (KiCad, BOLTS, FreeCAD Path, CalculiX, LibreDWG, ...) is reimplemented clean-room
@@ -67,7 +67,7 @@ Rules:
 | **stb** (commit `2c980bb59875b0d32144a71867fbdebb2f77cd20`) | MIT OR Unlicense | image decode and PNG write | in-process. Fetched at build. |
 | **glad** 2.0.8 generated loader (GL 3.3 core) and `KHR/khrplatform.h` | (WTFPL OR CC0-1.0) AND Apache-2.0; Khronos MIT-style notice for `khrplatform.h` | OpenGL function loader | in-process, vendored in `extern/glad/`; license texts in `extern/glad/LICENSE`. |
 | **earcut.hpp** (Mapbox) | ISC | hole-aware polygon triangulation for sketch regions (`host/src/ui/sketch_mode.cpp`) and for heavy planar faces of the display mesh (`core/geom/tessellate.cpp`) | in-process, vendored as `extern/mapbox/earcut.hpp`; license in `extern/mapbox/LICENSE`. The vendored file does not record its upstream version. |
-| **sldprt** (solidworks-converters) 0.5.0, commit `b0568c01ae28ccfe9ac90f5bdf4a580a36b2a51d` | Apache-2.0 | native SolidWorks part / Parasolid transmit reader: writes a part's stored Parasolid body as exact STEP for import (`core/doc/sldprt_native.cpp`) | in-process posture, vendored unmodified in `vendor/sldprt/` (pin in `vendor/sldprt/SLDPRT_ARTIFACT.lock`; `LICENSE` and `NOTICE` kept and shipped beside it) and bundled as `sldprt/` next to the executables. Runs as a separate JavaScript process under the bundled omp runtime (Bun) or a Node/Bun the user installed; Chudware talks to it through argv, a temporary STEP file and one stdout JSON line. Upstream's NOTICE credits the CC BY-SA 4.0 format notes of sldprt-format-research; Chudware ports neither those notes nor any of this code. |
+| **sldprt** (solidworks-converters) 0.5.0, commit `b0568c01ae28ccfe9ac90f5bdf4a580a36b2a51d` | Apache-2.0 | native SolidWorks part / Parasolid transmit reader: writes a part's stored Parasolid body as exact STEP for import (`core/doc/sldprt_native.cpp`) | in-process posture, vendored unmodified in `vendor/sldprt/` (pin in `vendor/sldprt/SLDPRT_ARTIFACT.lock`; `LICENSE` and `NOTICE` kept and shipped beside it) and bundled as `sldprt/` next to the executables. Runs as a separate JavaScript process under the user's omp runtime (Bun) or a Node/Bun the user installed; Chudware talks to it through argv, a temporary STEP file and one stdout JSON line. Upstream's NOTICE credits the CC BY-SA 4.0 format notes of sldprt-format-research; Chudware ports neither those notes nor any of this code. |
 | **TweetNaCl** | LicenseRef-PublicDomain | Ed25519 signature verification (`crypto_sign_open`) for signed release-payload manifests (`core/security/integrity.cpp`) and signed update manifests (`host/src/update/updater.cpp`) | in-process, vendored as `core/util/tweetnacl.{c,h}`; compiled into `chudware_util`, the update and uninstall helpers and the WASM client. Chosen over OpenSSL or libsodium to avoid a per-platform system dependency on a path every build needs. Verification only: no signing key is part of the repository or any artifact. Randomness comes from first-party `core/util/randombytes.cpp`. |
 | **Chromium Embedded Framework (CEF)** 149.0.6+g0d0eeb6 (Chromium 149.0.7827.201) | BSD-3-Clause (CEF and Chromium) plus the licenses of Chromium's bundled third-party code, listed in the distribution's `CREDITS.html` | in-application off-screen browser (`host/src/ui/widgets/cef/`) | **dynamic**. SHA-256 pinned minimal binary distribution fetched by `scripts/fetch_cef_posix.sh` / `scripts/fetch_cef_windows.ps1` into `extern/cef/` (not committed); shipped with native desktop builds (`CHUDWARE_ENABLE_CEF`, default ON), never with WASM builds. The distribution's `LICENSE.txt` and `CREDITS.html` must accompany shipped binaries; tracked in `license_debt.md`. |
 | libcurl (system) | curl | HTTP client for model-provider and update requests | **dynamic**, system library. |
@@ -101,7 +101,7 @@ at run time are listed in the next table.
 | opencv-python-headless | Apache-2.0 (wheels bundle FFmpeg under LGPL-2.1-or-later, per upstream) | ChArUco/ArUco fiducial detection and pixel-to-millimetre homography; OpenCV core only, no contrib modules | in-process; optional at run time (vision tools degrade when absent) |
 | pycolmap (Linux x86-64, Windows, macOS arm64) | BSD-3-Clause | sparse structure-from-motion for reverse engineering | in-process; also force-included in the compiled sidecars by `packaging/requirements-release.txt` |
 | mcp | MIT | MCP server and tool schemas | in-process |
-| omp-rpc 0.1.0 | MIT | official typed RPC client for the optional native online-agent runtime | in-process; built from the SHA-256-pinned upstream source archive at commit `413d278a87a69b453efabf8d1fedb9940385e8c6`; browser container omits this optional SDK. |
+| omp-rpc 0.1.0 | MIT | official typed RPC client for the optional native online-agent runtime | in-process; built from the SHA-256-pinned upstream source archive at commit `67e3ac158b31c811b126d7e0e201ce62c60001b7`; browser container omits this optional SDK. |
 | anthropic / openai / httpx | MIT / Apache-2.0 / BSD-3-Clause | model-provider SDKs and HTTP | in-process |
 | scikit-fem / meshio / pyamg | BSD-3-Clause / MIT / MIT | Python-side FEA assembly, mesh I/O, AMG preconditioner | in-process |
 | python-pptx / python-docx / openpyxl | MIT | `.pptx` / `.docx` / `.xlsx` deliverables and edits | in-process |
@@ -160,7 +160,7 @@ at run time are listed in the next table.
 
 | dependency | license | role | posture |
 |---|---|---|---|
-| **Oh My Pi** 18.13.3 (commit `413d278a87a69b453efabf8d1fedb9940385e8c6`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Upstream binary assets, source revision and notices are pinned in `vendor/omp/OMP_ARTIFACT.lock`; preserve `vendor/omp/OMP-LICENSE` and `vendor/omp/OMP-THIRD-PARTY-NOTICES.txt` with the payload. |
+| **Oh My Pi** >= 19.4.9 (`MIN_VERSION` in `services/agent/omp_runtime.py`; RPC protocol 2) | MIT | optional native online-agent runtime: providers, sessions, memory, compaction and agent orchestration | **subprocess** over RPC. Not redistributed: a separately installed runtime obtained from its official source (the user's own install, or omp's build service, SHA-256-checked) and updated by `omp update`. Its license and notices travel with the official binary. |
 
 ## External tools (subprocess only)
 

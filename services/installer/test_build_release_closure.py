@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from services.installer import build_release, payload_manifest
-from scripts import pin_omp
 from services.installer.payload_manifest import build_manifest
 
 
@@ -35,58 +34,6 @@ def _sidecars(tmp_path: Path) -> dict[str, Path]:
         path = tmp_path / f"{arg}.exe"
         path.write_bytes(arg.encode())
         result[arg] = path
-    chud = tmp_path / "input-omp.exe"
-    image = bytearray(256)
-    image[:2] = b"MZ"
-    image[0x3C:0x40] = (128).to_bytes(4, "little")
-    image[128:132] = b"PE\0\0"
-    image[132:134] = (0x8664).to_bytes(2, "little")
-    chud.write_bytes(image)
-    digest = hashlib.sha256(image).hexdigest()
-    artifacts = {
-        target: {
-            "filename": pin_omp.CANONICAL_NAMES[target],
-            "sha256": digest,
-            "url": f"https://release.invalid/{target}/{pin_omp.CANONICAL_NAMES[target]}",
-        }
-        for target in pin_omp.SUPPORTED_TARGETS
-    }
-    notice_bytes = {
-        "OMP-LICENSE": b"OMP notice\n",
-        "OMP-THIRD-PARTY-NOTICES.txt": b"third parties\n",
-    }
-    notice_dir = tmp_path / "notices"
-    notice_dir.mkdir()
-    for name, content in notice_bytes.items():
-        (notice_dir / name).write_bytes(content)
-    lock = tmp_path / "OMP_ARTIFACT.lock"
-    lock.write_bytes(
-        pin_omp._canonical_json(
-            {
-                "artifacts": artifacts,
-                "engine_version": "18.0.8",
-                "notices": {
-                    "files": {
-                        name: {
-                            "sha256": hashlib.sha256(content).hexdigest(),
-                            "source": pin_omp.NOTICE_FILES[name],
-                        }
-                        for name, content in notice_bytes.items()
-                    },
-                    "repository_commit": "1" * 40,
-                },
-                "repository": "https://github.com/can1357/oh-my-pi.git",
-                "repository_commit": "1" * 40,
-                "rpc_protocol": 2,
-                "schema": pin_omp.SCHEMA,
-                "version": "0.2.0",
-            }
-        )
-    )
-    pin_omp.DEFAULT_LOCK = lock
-    pin_omp.DEFAULT_NOTICE_DIR = notice_dir
-    pin_omp._verify_executable_version = lambda *_args: "omp/0.2.0"
-    result["omp_bin"] = chud
     return result
 
 
@@ -118,11 +65,7 @@ def test_windows_stage_and_manifest_own_complete_runtime_closure(
         "chudware-hostd.exe",
         "chudware-worker.exe",
         "chudware-mcp.exe",
-        "omp.exe",
         "omp_extension.ts",
-        "OMP_ARTIFACT.lock",
-        "OMP-LICENSE",
-        "OMP-THIRD-PARTY-NOTICES.txt",
         "chudware-uninstall-helper.exe",
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",
@@ -135,11 +78,8 @@ def test_windows_stage_and_manifest_own_complete_runtime_closure(
     )
     assert {row["path"] for row in manifest["files"]} == expected
     by_path = {row["path"]: row for row in manifest["files"]}
-    assert by_path["omp.exe"]["kind"] == "executable"
-    assert by_path["OMP_ARTIFACT.lock"]["kind"] == "resource"
-    assert by_path["OMP-LICENSE"]["kind"] == "resource"
-    assert by_path["OMP-THIRD-PARTY-NOTICES.txt"]["kind"] == "resource"
-    (dst / "OMP-LICENSE").write_bytes(b"tampered notice")
+    assert by_path["omp_extension.ts"]["kind"] == "resource"
+    (dst / "omp_extension.ts").write_bytes(b"tampered extension")
     with pytest.raises(payload_manifest.PayloadManifestError, match="do not match"):
         payload_manifest.verify_manifest_payload(dst, canonical)
 
@@ -157,18 +97,6 @@ def test_only_signed_payload_extension_paths_allow_typescript(tmp_path: Path, ex
     other.write_text("untrusted source fixture")
     with pytest.raises(payload_manifest.PayloadManifestError, match="source/debug artifact"):
         payload_manifest.reject_forbidden_customer_files(tmp_path)
-
-
-def test_windows_stage_requires_verified_omp_artifact(tmp_path: Path) -> None:
-    runtime = _runtime(tmp_path)
-    sidecars = _sidecars(tmp_path)
-    sidecars["omp_bin"] = None
-    dst = tmp_path / "payload"
-    dst.mkdir()
-    with pytest.raises(RuntimeError, match="required compiled OMP artifact"):
-        build_release.stage_compiled_payload(
-            dst, host_bin=runtime / "chudware.exe", **sidecars
-        )
 
 
 @pytest.mark.parametrize(

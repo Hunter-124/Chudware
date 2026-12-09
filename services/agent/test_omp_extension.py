@@ -1,12 +1,12 @@
 """Opt-in, provider-free regressions against official compiled OMP runtimes.
 
-CHUDWARE_OMP_TEST_BIN selects the digest-pinned artifact; the separate
+CHUDWARE_OMP_TEST_BIN selects an official omp at least omp_runtime.MIN_VERSION
+(the daily omp-compat workflow passes the latest release); the separate
 CHUDWARE_OMP_INSTALLED_TEST_BIN probe accepts an explicitly selected installed
 runtime. Neither opens an existing profile or sends a provider prompt.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -122,7 +122,7 @@ export default function (pi) {
         } catch { invalidRejected = true; }
         const callContext = runner.createContext();
         const topLevel = new Set(session.agent.state.tools.map(tool => tool.name));
-        const mounted = new Set(session.getMountedXdevToolNames());
+        const mounted = new Set(session.getMountedToolCommandNames());
         const enabled = new Set(session.getEnabledToolNames());
         const inactive = catalog.filter(tool => !tool.active);
         const inactiveVisible = inactive.filter(tool => topLevel.has(tool.name) || mounted.has(tool.name));
@@ -145,7 +145,7 @@ export default function (pi) {
       // Only this temporary fixture's sessions receive a signed reply; no
       // provider request is sent and no user session or journal is touched.
       for (const session of [root, child]) {
-        await session.setActiveToolPresentation(session.getEnabledToolNames(), session.getMountedXdevToolNames());
+        await session.setActiveToolPresentation(session.getEnabledToolNames(), session.getMountedToolCommandNames());
       }
       root.agent.setModel(prefixModel);
       root.agent.replaceMessages([...root.agent.state.messages, signedReply]);
@@ -174,7 +174,7 @@ export default function (pi) {
           cache: session.agent.promptCacheKey ?? null,
           provider: session.agent.state.tools.map(tool => tool.name),
           providerWire: JSON.stringify(wire.tools),
-          mounted: session.getMountedXdevToolNames(),
+          mounted: session.getMountedToolCommandNames(),
         };
       };
       const providerHook = [];
@@ -218,27 +218,41 @@ export default function (pi) {
         };
       };
       const catalogHas = (session, name) => (session.baseSystemPrompt[0] ?? "").split("\n")
-        .some(line => line.startsWith(`- xd://${name} — `) ||
-          line === `Execute by writing JSON to xd://${name}.`);
+        .some(line => line.startsWith(`- \`${name}\` — `) || line === `## ${name}`);
       const inventoryHas = (session, name) => (session.baseSystemPrompt[0] ?? "").split("\n")
-        .some(line => line === `- ${name}: \`${name}\`` || line.startsWith(`type ${name} = (`));
-      const dispatchDevice = async (session, name, args = {}) => {
-        if (!session.getMountedXdevToolNames().includes(name) &&
-            !session.agent.state.tools.some(tool => tool.name === name)) return false;
-        const write = session.getToolByName("write");
-        if (!write) throw new Error("xd transport missing");
-        try {
-          const result = await write.execute("device-probe", {
-            path: `xd://${name}`, content: JSON.stringify(args),
-          });
-          return !result.isError && result.details?.xdev?.mode === "execute";
-        } catch { return false; }
+        .some(line => line === `- ${name}: \`${name}\`` || line.startsWith(`type ${name} = (`) ||
+          (/^[\w-]+(, [\w-]+)*$/.test(line) && line.split(", ").includes(name)));
+      const textOf = result => (result?.content ?? []).filter(block => block.type === "text")
+        .map(block => block.text).join("\n");
+      const runBash = async (session, id, command) => {
+        const bash = session.getToolByName("bash");
+        if (!bash) throw new Error("bash tool-command transport missing");
+        try { return await bash.execute(id, { command }); }
+        catch (error) { return { isError: true, content: [{ type: "text", text: String(error) }] }; }
       };
-      const deviceDocs = async (session, name) => {
-        const read = session.getToolByName("read");
-        if (!read) throw new Error("xd help transport missing");
-        const result = await read.execute("device-help", { path: `xd://${name}` });
-        return result.content.filter(block => block.type === "text").map(block => block.text).join("\n");
+      // A mounted tool is a bash command; a top-level tool is called directly.
+      const dispatchDevice = async (session, name, args = {}) => {
+        if (session.getMountedToolCommandNames().includes(name)) {
+          const result = await runBash(session, "device-probe",
+            `${name} - <<'JSON'\n${JSON.stringify(args)}\nJSON`);
+          return !result.isError && (result.details?.toolCommands ?? []).some(command =>
+            command.tool === name && command.mode === "execute" && command.exitCode === 0);
+        }
+        const direct = session.agent.state.tools.find(tool => tool.name === name);
+        if (!direct) return false;
+        try { return !(await direct.execute("device-probe", args)).isError; } catch { return false; }
+      };
+      const deviceDocs = async (session, name) => textOf(await runBash(session, "device-help", `${name} --help`));
+      // Run a tool through OMP, then hand its result to the extensions' tool_result
+      // hooks as OMP does after a model call; returns the result the model sees.
+      const observed = async (session, toolName, id, input) => {
+        const tool = session.getToolByName(toolName);
+        let result;
+        try { result = await tool.execute(id, input); }
+        catch (error) { result = { isError: true, content: [{ type: "text", text: String(error) }] }; }
+        const revised = await session.extensionRunner.emitToolResult({ type: "tool_result", toolCallId: id,
+          toolName, input, content: result.content ?? [], details: result.details, isError: !!result.isError });
+        return textOf(revised ?? result);
       };
       const invoke = async (session, args) => {
         const runner = session.extensionRunner;
@@ -256,19 +270,21 @@ export default function (pi) {
       const lazyDevices = [];
       for (const session of [root, child]) {
         const evalTool = session.getToolByName("eval");
-        for (const op of ["read", "write"]) {
+        if (!evalTool) throw new Error("Eval tool missing");
+        for (const op of ["bash", "eval"]) {
           await invoke(session, { enabled: false });
-          const result = await evalTool.execute(`lazy-${op}`, {
-            language: "js", timeout: 30, code: op === "read"
-              ? `return await tool.read({path:"xd://omp_inactive_probe"});`
-              : `return await tool.write({path:"xd://omp_inactive_probe",content:JSON.stringify({doc_id:"lazy"})});`,
-          });
-          lazyDevices.push({ op, result: JSON.stringify(result),
-            mounted: session.getMountedXdevToolNames().includes("omp_inactive_probe") });
+          const result = op === "bash"
+            ? await observed(session, "bash", "lazy-bash", { command: `omp_inactive_probe - <<'JSON'\n{"doc_id":"lazy"}\nJSON` })
+            : await observed(session, "eval", "lazy-eval", { language: "js", timeout: 30,
+                code: `return await tool.omp_inactive_probe({doc_id:"lazy"});` });
+          lazyDevices.push({ op, result,
+            mounted: session.getMountedToolCommandNames().includes("omp_inactive_probe"),
+            rerun: await dispatchDevice(session, "omp_inactive_probe", { doc_id: "lazy" }) });
         }
-        const refused = await session.getToolByName("read").execute("lazy-refused", { path: "xd://omp_dormant_probe" });
-        const unknown = await session.getToolByName("read").execute("lazy-unknown", { path: "xd://undo" });
-        lazyDevices.push({ refused: JSON.stringify(refused), unknown: JSON.stringify(unknown) });
+        const refused = await observed(session, "bash", "lazy-refused", { command: "omp_dormant_probe --help" });
+        const unknown = await observed(session, "bash", "lazy-unknown", { command: "omp_inactive_prob --help" });
+        const shell = await observed(session, "bash", "lazy-shell", { command: "definitely_not_a_command_xyz" });
+        lazyDevices.push({ refused, unknown, shell });
       }
       const concurrentEnable = [];
       for (const session of [root, child]) {
@@ -277,25 +293,20 @@ export default function (pi) {
         const id = `race-${runner.createContext().agent.id}`;
         await runner.emitToolCall({ type: "tool_call", toolCallId: id,
           toolName: "enable_tools", input: { tools: ["omp_inactive_probe"] } });
-        const read = await runner.emitToolCall({ type: "tool_call", toolCallId: `${id}-read`,
-          toolName: "read", input: { path: "xd://omp_inactive_probe" } });
-        const write = await runner.emitToolCall({ type: "tool_call", toolCallId: `${id}-write`,
-          toolName: "write", input: { path: "xd://omp_inactive_probe", content: "{}" } });
-        const earlyDocs = await runner.emitToolResult({ type: "tool_result", toolCallId: `${id}-read`,
-          toolName: "read", input: { path: "xd://omp_inactive_probe" },
-          content: [{ type: "text", text: "No such tool: xd://omp_inactive_probe. Mounted devices: ." }],
-          details: undefined, isError: true });
+        const run = await runner.emitToolCall({ type: "tool_call", toolCallId: `${id}-run`,
+          toolName: "bash", input: { command: `echo start\nFOO=1 omp_inactive_probe - <<'JSON'\n{}\nJSON` } });
+        const heredocOnly = await runner.emitToolCall({ type: "tool_call", toolCallId: `${id}-heredoc`,
+          toolName: "bash", input: { command: `cat <<'JSON'\nomp_inactive_probe\nJSON` } });
         const unrelated = await runner.emitToolCall({ type: "tool_call", toolCallId: `${id}-other`,
-          toolName: "read", input: { path: "xd://omp_dormant_probe" } });
-        const catalogDocs = !earlyDocs?.isError && earlyDocs?.content?.some(
-          block => block.type === "text" && block.text.includes("JSON parameter schema"));
+          toolName: "bash", input: { command: "omp_dormant_probe --help" } });
         const enabled = await enable(session);
         await runner.emitToolResult({ type: "tool_result", toolCallId: id, toolName: "enable_tools",
           input: { tools: ["omp_inactive_probe"] }, content: enabled.content, details: enabled.details, isError: false });
         // The later enabled read goes through OMP's normal mounted-device path.
         const docs = await deviceDocs(session, "omp_inactive_probe");
-        concurrentEnable.push({ catalogDocs, readBlocked: !!read?.block, writeBlocked: !!write?.block,
-          writeReason: write?.reason, unrelatedBlocked: !!unrelated?.block, docsVisible: docs.includes("type Args"),
+        concurrentEnable.push({ runBlocked: !!run?.block, runReason: run?.reason,
+          heredocBlocked: !!heredocOnly?.block, unrelatedBlocked: !!unrelated?.block,
+          docsVisible: docs.includes("--doc-id"), docs: docs.slice(0, 2000),
           executable: await dispatchDevice(session, "omp_inactive_probe") });
       }
       for (const session of [root, child]) {
@@ -306,7 +317,7 @@ export default function (pi) {
           const before = await snapshot(session);
           const executableBefore = await dispatchDevice(session, "omp_inactive_probe");
           const enabled = desired ? await enable(session) : (await invoke(session, { enabled: false }), undefined);
-          const mounted = session.getMountedXdevToolNames().includes("omp_inactive_probe");
+          const mounted = session.getMountedToolCommandNames().includes("omp_inactive_probe");
           const topLevel = session.agent.state.tools.some(tool => tool.name === "omp_inactive_probe");
           const executable = await dispatchDevice(session, "omp_inactive_probe", { doc_id: "fixture" });
           const docs = desired ? await deviceDocs(session, "omp_inactive_probe") : "";
@@ -317,8 +328,8 @@ export default function (pi) {
             effectivePromptStable: before.effectivePrompt === after.effectivePrompt,
             providerStable: before.providerWire === after.providerWire,
             providerDelta: before.providerWire === after.providerWire ? undefined : providerDelta(before, after),
-            schemaVisible: !desired || (docs.includes("type Args") && docs.includes("doc_id") &&
-              docs.includes("Execute by writing JSON to xd://omp_inactive_probe.")),
+            schemaVisible: !desired || (docs.includes("omp_inactive_probe") && docs.includes("--doc-id")),
+            docs: docs.slice(0, 2000),
             added: enabled?.details?.added, toolAccess: enabled?.details?.tool_access,
             cacheStable: before.cache === after.cache, cacheBefore: before.cache,
             promptDelta: before.prompt === after.prompt ? undefined : delta(before, after) });
@@ -346,7 +357,7 @@ export default function (pi) {
         const enabled = await enable(replacement);
         replacementState = {
           enabled: enabled.details,
-          mounted: replacement.getMountedXdevToolNames().includes("omp_inactive_probe"),
+          mounted: replacement.getMountedToolCommandNames().includes("omp_inactive_probe"),
           topLevel: replacement.agent.state.tools.some(tool => tool.name === "omp_inactive_probe"),
           executable: await dispatchDevice(replacement, "omp_inactive_probe", { doc_id: "fixture" }),
         };
@@ -371,12 +382,12 @@ export default function (pi) {
         if (replacementErrors.length) throw new Error("pinned replacement extension initialization failed");
         await pinnedReplacement.setActiveToolPresentation(
           pinnedReplacement.getEnabledToolNames(),
-          [...pinnedReplacement.getMountedXdevToolNames(), "omp_inactive_probe"]);
-        const mountedAfterExplicitRestore = pinnedReplacement.getMountedXdevToolNames().includes("omp_inactive_probe");
+          [...pinnedReplacement.getMountedToolCommandNames(), "omp_inactive_probe"]);
+        const mountedAfterExplicitRestore = pinnedReplacement.getMountedToolCommandNames().includes("omp_inactive_probe");
         let error = "";
         try { await enable(pinnedReplacement); } catch (caught) { error = String(caught); }
         pinnedState = { error, mountedAfterExplicitRestore,
-          mounted: pinnedReplacement.getMountedXdevToolNames().includes("omp_inactive_probe"),
+          mounted: pinnedReplacement.getMountedToolCommandNames().includes("omp_inactive_probe"),
           topLevel: pinnedReplacement.agent.state.tools.some(tool => tool.name === "omp_inactive_probe"),
           executable: await dispatchDevice(pinnedReplacement, "omp_inactive_probe", { doc_id: "fixture" }) };
       } finally { await pinnedReplacement.dispose(); }
@@ -390,9 +401,7 @@ export default function (pi) {
         if (!tool) throw new Error("Eval tool missing");
         try {
           const result = await tool.execute("device-eval", {
-            language: "js", code: `return await tool.write({
-              path: "xd://omp_inactive_probe", content: JSON.stringify({doc_id: "fixture"})
-            });`, timeout: 30,
+            language: "js", code: `return await tool.omp_inactive_probe({doc_id: "fixture"});`, timeout: 30,
           });
           return JSON.stringify(result);
         } catch (error) { return String(error); }
@@ -400,13 +409,13 @@ export default function (pi) {
       for (const session of [root, child]) {
         await enable(session);
         const before = await snapshot(session);
-        const originalMounted = session.getMountedXdevToolNames();
+        const originalMounted = session.getMountedToolCommandNames();
         const cadNames = new Set(catalog.map(tool => tool.name));
         const removed = new Set(originalMounted.filter(name => cadNames.has(name)));
         await session.setActiveToolPresentation(
           session.getEnabledToolNames().filter(name => !removed.has(name)),
           originalMounted.filter(name => !removed.has(name)));
-        const remaining = session.getMountedXdevToolNames();
+        const remaining = session.getMountedToolCommandNames();
         const failure = await evalDevice(session);
         const enabled = await enable(session);
         const after = await snapshot(session);
@@ -461,7 +470,7 @@ export default function (pi) {
         await invoke(session, { name: "omp_schema_probe", enabled: false });
         disableFromBase.push({
           agent: session.extensionRunner.createContext().agent.id,
-          mounted: session.getMountedXdevToolNames().includes(info.name),
+          mounted: session.getMountedToolCommandNames().includes(info.name),
           topLevel: session.agent.state.tools.some(tool => tool.name === info.name),
           catalogVisible: catalogHas(session, info.name),
           executable: await dispatchDevice(session, info.name, { version }),
@@ -472,7 +481,7 @@ export default function (pi) {
         const before = await dispatchDevice(session, "omp_revoke_probe");
         await invoke(session, { operation: "remove" });
         const removed = {
-          mounted: session.getMountedXdevToolNames().includes("omp_revoke_probe"),
+          mounted: session.getMountedToolCommandNames().includes("omp_revoke_probe"),
           topLevel: session.agent.state.tools.some(tool => tool.name === "omp_revoke_probe"),
           catalogVisible: catalogHas(session, "omp_revoke_probe"),
           executable: await dispatchDevice(session, "omp_revoke_probe"),
@@ -484,7 +493,7 @@ export default function (pi) {
         await invoke(session, { name: "omp_essential_probe", enabled: true });
         // Exercise revocation of a genuinely advertised direct tool even if
         // the preceding activation was delivered only as a frozen-base notice.
-        await session.setActiveToolPresentation(session.getEnabledToolNames(), session.getMountedXdevToolNames(), true);
+        await session.setActiveToolPresentation(session.getEnabledToolNames(), session.getMountedToolCommandNames(), true);
         const before = {
           topLevel: session.agent.state.tools.some(tool => tool.name === "omp_essential_probe"),
           inventoryVisible: inventoryHas(session, "omp_essential_probe"),
@@ -493,7 +502,7 @@ export default function (pi) {
         await invoke(session, { name: "omp_essential_probe", enabled: false });
         directDisable.push({ before, after: {
           topLevel: session.agent.state.tools.some(tool => tool.name === "omp_essential_probe"),
-          mounted: session.getMountedXdevToolNames().includes("omp_essential_probe"),
+          mounted: session.getMountedToolCommandNames().includes("omp_essential_probe"),
           inventoryVisible: inventoryHas(session, "omp_essential_probe"),
           executable: await dispatchDevice(session, "omp_essential_probe"),
         } });
@@ -519,7 +528,7 @@ from pathlib import Path
 import time
 from omp_rpc import RpcClient
 from services.agent.omp_bridge import ExtensionBridge
-from services.agent.omp_host import CAD_SESSION_TOOLS, _CAD_SESSION_SETTINGS, _CAD_MEMORY_SETTINGS, _binary_supports_flag
+from services.agent.omp_host import CAD_SESSION_TOOLS, _CAD_SESSION_SETTINGS, _CAD_MEMORY_SETTINGS, _binary_supports_flag, _NO_MCP_ARGS
 from services.agent.omp_tools import build_host_tools
 from services.agent.tool_categories import MAIN_CHAT_CORE_TOOLS
 
@@ -636,11 +645,9 @@ os.environ["OMP_SCHEMA_TEST_CATALOG"] = str(catalog)
 bridge.publish_tools(definitions)
 overlay = root / "omp-test.yml"
 overlay.write_text(_CAD_SESSION_SETTINGS + _CAD_MEMORY_SETTINGS["off"] +
-                   f"tools:\n  xdevDocs: {os.environ['OMP_SCHEMA_TEST_DOCS']}\n", encoding="utf-8")
+                   f"tools:\n  commandDocs: {os.environ['OMP_SCHEMA_TEST_DOCS']}\n", encoding="utf-8")
 binary = os.environ["OMP_SCHEMA_TEST_BIN"]
-extra = ["--no-lsp"]
-if _binary_supports_flag(binary, "--no-mcp"):
-    extra.append("--no-mcp")
+extra = ["--no-lsp", *_NO_MCP_ARGS]
 if _binary_supports_flag(binary, "--config"):
     extra.extend(["--config", str(overlay)])
 extra.extend(["--no-extensions", "--trusted-extension", os.environ["OMP_SCHEMA_CAD_EXTENSION"],
@@ -655,11 +662,15 @@ try:
     client.start()
     path = root / "report.json"
     deadline = time.monotonic() + 30
-    while not path.is_file():
-        if time.monotonic() >= deadline:
-            raise RuntimeError("runtime fixture did not report")
-        time.sleep(0.05)
-    report = json.loads(path.read_text(encoding="utf-8"))
+    report = None
+    while report is None:
+        try:
+            # Bun.write is not atomic: a large report can be read half-written.
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("runtime fixture did not report")
+            time.sleep(0.05)
     if "error" in report:
         raise RuntimeError(report["error"])
     print(json.dumps({"report": report, "records": records}))
@@ -674,7 +685,7 @@ def _run_extension_fixture(tmp_path, binary, docs_mode):
     fixture = tmp_path / "fixture.ts"
     fixture.write_text(_FIXTURE, encoding="utf-8")
     (tmp_path / "AGENTS.md").write_text(
-        "Unrelated project guidance can mention xd://omp_inactive_probe without listing it as active.\n",
+        "Unrelated project guidance can mention `omp_inactive_probe --help` without listing it as active.\n",
         encoding="utf-8",
     )
     (tmp_path / "sessions").mkdir()
@@ -706,24 +717,25 @@ def _assert_activation_preserves_prefix(output):
     lazy = output["report"]["lazyDevices"]
     assert len(lazy) == 6
     for offset in (0, 3):
-        assert lazy[offset]["op"] == "read" and lazy[offset]["mounted"]
-        assert "doc_id" in lazy[offset]["result"]
-        assert lazy[offset + 1]["op"] == "write" and lazy[offset + 1]["mounted"]
-        assert "ok" in lazy[offset + 1]["result"]
+        for item, op in ((lazy[offset], "bash"), (lazy[offset + 1], "eval")):
+            # The failed call is explained, the tool enabled, and never rerun for the model.
+            assert item["op"] == op and item["mounted"] and item["rerun"], item
+            assert "[Chudware] omp_inactive_probe was not enabled" in item["result"], item
+            assert "omp_inactive_probe --help" in item["result"]
         assert "unavailable under the current tool policy" in lazy[offset + 2]["refused"]
         assert "list_tool_categories" in lazy[offset + 2]["unknown"]
-        assert "Closest:" in lazy[offset + 2]["unknown"]
-        assert "Mounted devices" not in lazy[offset + 2]["unknown"]
+        assert "Closest: omp_inactive_probe" in lazy[offset + 2]["unknown"]
+        assert "[Chudware]" not in lazy[offset + 2]["shell"]
     assert len(output["report"]["concurrentEnable"]) == 2
     for item in output["report"]["concurrentEnable"]:
-        assert item["catalogDocs"] and item["docsVisible"] and item["executable"]
-        assert not item["readBlocked"] and item["writeBlocked"] and not item["unrelatedBlocked"]
-        assert "earlier turn" in item["writeReason"]
+        assert item["docsVisible"] and item["executable"], json.dumps(item)
+        assert item["runBlocked"] and not item["heredocBlocked"] and not item["unrelatedBlocked"]
+        assert "enabling omp_inactive_probe in this same turn" in item["runReason"]
     assert [item["name"] for item in output["report"]["providerHook"]] == ["eval", "_eval"]
     for item in output["report"]["providerHook"]:
         assert item["originalUnchanged"] and item["preserved"]
         assert "Session tool names:" not in item["description"]
-        assert "Enabled session tools are available via `tool.<name>`" in item["description"]
+        assert "Enabled session tools are available via `await tool.<name>(args)`" in item["description"]
     assert len(activation) == 6
     for item in activation:
         assert item["mounted"] == item["desired"]
@@ -732,12 +744,12 @@ def _assert_activation_preserves_prefix(output):
         if not item["desired"]:
             assert not item["catalogVisible"]
         assert item["effectivePromptStable"] and item["providerStable"], item
-        assert item["schemaVisible"]
+        assert item["schemaVisible"], item
         if item["desired"]:
             assert not item["executableBefore"]
             assert item["added"] == ["omp_inactive_probe"]
-            assert "read xd://<tool_name>" in item["toolAccess"]
-            assert "write its JSON arguments" in item["toolAccess"]
+            assert "<tool_name> --help" in item["toolAccess"]
+            assert "<tool_name> - <<'JSON'" in item["toolAccess"]
         assert item["promptStable"] and item["cacheStable"]
         if item["agent"] == "schema-child":
             assert item["cacheBefore"] == "fixture-inherited-cache"
@@ -747,15 +759,12 @@ def _assert_activation_preserves_prefix(output):
 def test_official_omp_extension_schema_and_child_binding(tmp_path, docs_mode):
     configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
     if not configured:
-        pytest.skip("set CHUDWARE_OMP_TEST_BIN to the digest-pinned official OMP artifact")
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official OMP binary")
     pytest.importorskip("omp_rpc")
-    from scripts.pin_omp import host_target, load_lock
+    from services.agent import omp_runtime
 
     binary = Path(configured).expanduser().resolve(strict=True)
-    target = os.environ.get("CHUDWARE_OMP_TEST_TARGET") or host_target()
-    expected = load_lock()["artifacts"][target]["sha256"]
-    with binary.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").hexdigest() == expected
+    assert (omp_runtime.binary_version(str(binary)) or ()) >= omp_runtime.MIN_VERSION
 
     output = _run_extension_fixture(tmp_path, binary, docs_mode)
     rows = output["report"]["result"]
@@ -863,20 +872,20 @@ def test_installed_omp_remounts_devices_after_transition(tmp_path, docs_mode):
     assert replacement["mounted"] and not replacement["topLevel"]
     assert replacement["executable"]
     # Explicitly pinned startup names are an OMP revival limitation; they
-    # remain callable through xd:// rather than aborting the entire child.
+    # remain callable as top-level tools rather than aborting the entire child.
     pinned = output["report"]["pinnedState"]
     assert pinned["error"] == "" and not pinned["mounted"] and pinned["topLevel"] and pinned["executable"]
     assert not pinned["mountedAfterExplicitRestore"]
     for item in output["report"]["lostMounts"]:
         assert "omp_inactive_probe" in item["originalMounted"]
         assert not any(name.startswith("omp_") for name in item["remaining"])
-        if not item["remaining"] and "No such tool:" in item["failure"]:
-            assert "No such tool: xd://omp_inactive_probe. Mounted devices: ." in item["failure"]
+        if not item["remaining"] and "not available" in item["failure"]:
+            assert "not available in this session: omp_inactive_probe" in item["failure"]
         assert item["enabled"]["ok"] is True
         original_cad = {name for name in item["originalMounted"] if name.startswith("omp_")}
         assert original_cad <= set(item["mounted"])
         assert item["executable"]
-        assert "No such tool:" not in item["evalAfter"]
+        assert "not available" not in item["evalAfter"], item
         assert "device-eval" in item["evalAfter"] or "ok" in item["evalAfter"]
         assert item["promptStable"] and item["effectivePromptStable"]
         assert item["providerStable"] and item["cacheStable"]
@@ -902,8 +911,8 @@ export default function (pi) {
       boundaryNames = undefined;
       await session.setActiveToolPresentation(
         session.getEnabledToolNames().filter(name => !removed.has(name)),
-        session.getMountedXdevToolNames().filter(name => !removed.has(name)));
-      boundaryDropped = session.getMountedXdevToolNames();
+        session.getMountedToolCommandNames().filter(name => !removed.has(name)));
+      boundaryDropped = session.getMountedToolCommandNames();
     });
     let busy = false;
     ctx.setInterval(() => {
@@ -924,14 +933,14 @@ export default function (pi) {
             await session.sessionManager.flush();
             result = { id: session.sessionManager.getSessionId(), file: session.sessionManager.getSessionFile() };
           } else if (command.action === "state") {
-            result = { enabled: session.getEnabledToolNames(), mounted: session.getMountedXdevToolNames(),
+            result = { enabled: session.getEnabledToolNames(), mounted: session.getMountedToolCommandNames(),
               provider: session.agent.state.tools.map(tool => tool.name) };
           } else if (command.action === "drop") {
             const removed = new Set(command.names);
             await session.setActiveToolPresentation(
               session.getEnabledToolNames().filter(name => !removed.has(name)),
-              session.getMountedXdevToolNames().filter(name => !removed.has(name)));
-            result = { mounted: session.getMountedXdevToolNames() };
+              session.getMountedToolCommandNames().filter(name => !removed.has(name)));
+            result = { mounted: session.getMountedToolCommandNames() };
           } else if (command.action === "enable") {
             const tool = session.extensionRunner?.getRegisteredTool("enable_tools")?.definition;
             if (!tool) throw new Error("enable_tools unavailable");
@@ -941,8 +950,7 @@ export default function (pi) {
             const tool = session.getToolByName("eval");
             if (!tool) throw new Error("Eval unavailable");
             result = await tool.execute("resume-eval", { language: "js", timeout: 30,
-              code: `return await tool.write({path: ${JSON.stringify(`xd://${command.name}`)},
-                content: JSON.stringify({doc_id: "resume-fixture"})});` });
+              code: `return await tool[${JSON.stringify(command.name)}]({doc_id: "resume-fixture"});` });
           } else if (command.action === "model") {
             const model = getBundledModels("anthropic").find(item => item.thinking?.prefixBinding);
             if (!model) throw new Error("fixture model unavailable");
@@ -952,7 +960,7 @@ export default function (pi) {
             let captured;
             session.agent.getApiKey = async () => "fixture-only-never-sent";
             session.agent.streamFn = (selected, context) => {
-              captured = { mounted: session.getMountedXdevToolNames(),
+              captured = { mounted: session.getMountedToolCommandNames(),
                 enabled: session.getEnabledToolNames(), provider: context.tools.map(tool => tool.name) };
               const output = { role: "assistant", api: selected.api, provider: selected.provider, model: selected.id,
                 content: [{ type: "text", text: "fixture complete" }],
@@ -1019,7 +1027,7 @@ def fixture_tool(name):
 
 schema = {"type": "object", "properties": {"doc_id": {"type": "string"}}}
 entries = {name: _entry(fixture_tool(name), name, schema)
-           for name in ("cad_guide", "add_features", "new_assembly")}
+           for name in ("measure_part", "add_features", "new_assembly")}
 
 def factory(**kwargs):
     kwargs["extra_args"] = ("--trusted-extension", str(root / "mount-probe.ts"), *kwargs.get("extra_args", ()))
@@ -1058,11 +1066,11 @@ try:
     resume = os.environ.get("OMP_MOUNT_JOURNAL") or None
     session = host._get_or_create_session("mount-conversation", params, resume)
     host._configure_turn(session, params)
-    names = ["cad_guide", "add_features"]
+    names = ["measure_part", "add_features"]
     if resume is None:
         identity = probe("seed")
         enabled = probe("enable", names=names)
-        assert enabled["details"]["ok"] and set(enabled["details"]["added"]) == set(names)
+        assert enabled["details"]["ok"] and set(enabled["details"]["added"]) == set(names), enabled
         state = probe("state")
         assert set(names) <= set(state["mounted"])
         print(json.dumps({"identity": identity, "state": state}))
@@ -1073,7 +1081,7 @@ try:
         assert not (set(names) & set(restored["provider"]))
         for name in names:
             result = json.dumps(probe("eval", name=name))
-            assert "No such tool:" not in result and "resume-fixture" in result, result
+            assert "not available" not in result and "resume-fixture" in result, result
         dropped = probe("drop", names=restored["mounted"])
         assert dropped["mounted"] == [], dropped
         repeated = probe("enable", names=names)
@@ -1087,13 +1095,13 @@ try:
         assert not (set(names + ["new_assembly"]) & set(refreshed["provider"]))
         for name in names + ["new_assembly"]:
             result = json.dumps(probe("eval", name=name))
-            assert "No such tool:" not in result and "resume-fixture" in result, result
+            assert "not available" not in result and "resume-fixture" in result, result
         boundary = probe("model", names=refreshed["mounted"])
         assert boundary["dropped"] == [], boundary
         assert set(names + ["new_assembly"]) <= set(boundary["captured"]["mounted"]), boundary
         assert not (set(names + ["new_assembly"]) & set(boundary["captured"]["provider"]))
         result = json.dumps(probe("eval", name="add_features"))
-        assert "No such tool:" not in result and "resume-fixture" in result, result
+        assert "not available" not in result and "resume-fixture" in result, result
         print(json.dumps({"restored": restored, "repaired": repaired, "refreshed": refreshed}))
 finally:
     host.shutdown()
@@ -1169,7 +1177,7 @@ finally:
 def test_official_omp_automatic_compaction_never_runs_snapcompact(tmp_path):
     configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
     if not configured:
-        pytest.skip("set CHUDWARE_OMP_TEST_BIN to the digest-pinned official OMP artifact")
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official OMP binary")
     pytest.importorskip("omp_rpc")
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / "sessions").mkdir()
@@ -1301,7 +1309,7 @@ finally:
 def test_official_omp_settings_round_trip_through_the_users_omp_config_and_chudwares_layer(tmp_path):
     configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
     if not configured:
-        pytest.skip("set CHUDWARE_OMP_TEST_BIN to the digest-pinned official OMP artifact")
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official OMP binary")
     pytest.importorskip("omp_rpc")
     repo = Path(__file__).resolve().parents[2]
     environment = {key: os.environ[key] for key in (

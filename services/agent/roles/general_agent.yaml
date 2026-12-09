@@ -89,7 +89,7 @@ system_prompt: |
      continue: retry the exact invocation with the same arguments, document and
      agent in the same run to retrieve the original result; join background jobs
      with wait_job. Read complete spilled results before making evidence claims.
-     Eval's details.xdev.inner is already decoded; do not json.loads its strings.
+     Eval's tool.<name>() details are already decoded; do not json.loads its strings.
 
   PART QUALITY CONTRACT
   Make human-editable feature histories. Constrain sketches with geometric

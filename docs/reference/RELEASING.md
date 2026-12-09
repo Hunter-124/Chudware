@@ -114,8 +114,8 @@ qualification suite.
 
 ## Cutting a native release
 
-The official OMP SDK source archive, executable artifacts and notices are pinned
-by immutable hashes; see the runtime prerequisites below. The Linux and Windows
+The official OMP SDK source archive is pinned by an immutable hash; the omp
+runtime itself is not shipped (see the runtime prerequisites below). The Linux and Windows
 jobs must succeed and the release signing key must be available, so browser-image
 publication must not be routed through this pipeline. The following is the
 configured maintainer procedure, not a claim that public installers are available.
@@ -171,7 +171,7 @@ is the single source of those names. Each platform job:
    on Linux and Windows (the macOS host has no CEF backend);
 2. runs the core and host test suites through `scripts/run_release_ctest.py`;
 3. stages the payload (host, engine, `chudware-hostd`, the Nuitka-compiled
-   `chudware-worker` and `chudware-mcp` sidecars and the pinned `omp` runtime),
+   `chudware-worker` and `chudware-mcp` sidecars and the trusted OMP extension),
    writes `payload-manifest.v1.json` and signs it with the release key;
 4. seals the payload into the platform package and verifies the result: every
    library resolves inside the bundle, `chudware-hostd --status` reports the
@@ -277,18 +277,12 @@ manifests; CMake's `project(VERSION ...)` receives only the numeric triple.
 
 ## Native agent runtime prerequisites
 
-Native bundles include official Oh My Pi (`omp`) as an internal packaging dependency,
-not a prerequisite for browser self-hosting. `vendor/omp/OMP_ARTIFACT.lock` records
-the upstream source commit, binary URLs/digests and notice digests for supported
-platforms. The SDK source archive is immutable and hash-pinned in `requirements.txt`.
-Fetch and verify a target before packaging, for example:
-
-```bash
-python3 scripts/pin_omp.py ensure --target linux-x86_64 --cache-dir /tmp/omp
-```
-
-Release payloads must include the locked OMP license and third-party notices.
-An absent or mismatched platform artifact fails closed. Repinning requires reviewed
-upstream source, executable hashes and notices; do not substitute a moving checkout.
+Native bundles do not ship Oh My Pi (`omp`). The installed app uses the user's official
+`omp`, installs the latest stable release from omp's build service when it is missing, and
+keeps it current with `omp update` (`services/agent/omp_runtime.py`, which also sets the
+oldest supported release). Packaging needs no omp binary; only the trusted
+`omp_extension.ts` and the prompt templates are staged. The `omp-rpc` SDK source archive
+stays immutable and hash-pinned in `requirements.txt`. The scheduled `omp-compat` workflow
+runs the CAD extension against the latest official omp every day.
 The native publisher also requires each platform's payload and OS-signing credentials
 and tools documented in [SIGNING.md](SIGNING.md) and the platform packaging guides.

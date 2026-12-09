@@ -2,7 +2,7 @@
 """Explicit offline SDK wheel production; never an installer/source fallback.
 
 An operator-approved chudware-sdk-build-review-v1 manifest selects the exact Git
-export archive, native source lock, separately trusted base executable/version,
+export archive, separately trusted base executable/version,
 setuptools==83.0.0 wheel, target context and SOURCE_DATE_EPOCH. The supplied review
 digest selects operator-chosen bytes, not a signature or owner authorization.
 Output remains an UNAPPROVED runtime wheel candidate requiring separate review.
@@ -29,7 +29,7 @@ if str(REPO) not in sys.path:
 
 from scripts import prepare_runtime_wheels as preparation
 from services.installer.wheelhouse import (
-    OMP_REPOSITORY, WheelhouseError, _archive_files, _archive_members, _bytes, _copy_wheel,
+    OMP_SOURCE, WheelhouseError, _archive_files, _archive_members, _bytes, _copy_wheel,
     _keys, _packaging, _sha, _source_identity, install_command, local_path,
     verify_installed_runtime, verify_venv_interpreter,
 )
@@ -48,7 +48,7 @@ def _manifest(args, context):
         raise WheelhouseError("SDK build review differs from externally supplied reviewed digest")
     value = preparation._document(raw)
     _keys(value, {"schema", "approval", "source_archive_sha256", "source_subdirectory", "omp_source",
-                  "native_lock_sha256", "base_python", "backend_wheel", "target", "source_date_epoch"}, "SDK build review")
+                  "base_python", "backend_wheel", "target", "source_date_epoch"}, "SDK build review")
     if value["schema"] != BUILD_SCHEMA:
         raise WheelhouseError("invalid SDK build review schema")
     approval = value["approval"]
@@ -57,16 +57,15 @@ def _manifest(args, context):
     if (approval["decision"] != "approved" or not isinstance(reference, str) or not reference.strip()
             or reference != reference.strip() or len(reference) > 512 or any(ord(char) < 32 for char in reference)):
         raise WheelhouseError("SDK source/toolchain require explicit operator review before any execution")
-    for field in ("source_archive_sha256", "native_lock_sha256"):
-        if not _sha(value[field]):
-            raise WheelhouseError(f"invalid reviewed SDK {field}")
+    if not _sha(value["source_archive_sha256"]):
+        raise WheelhouseError("invalid reviewed SDK source_archive_sha256")
     if value["source_subdirectory"] != "sdk/python/omp-rpc":
         raise WheelhouseError("SDK source must be the exact exported sdk/python/omp-rpc subtree")
     source = value["omp_source"]
     _keys(source, {"repository", "repository_commit"}, "SDK immutable source")
     _source_identity({"kind": "vcs", **source}, True, source)
-    if source["repository"] != OMP_REPOSITORY:
-        raise WheelhouseError(f"SDK build source must be the OMP repository {OMP_REPOSITORY}")
+    if source != OMP_SOURCE:
+        raise WheelhouseError(f"SDK build source must be the pinned OMP commit {OMP_SOURCE}")
     base = value["base_python"]
     _keys(base, {"executable_sha256", "version", "identity_reference"}, "SDK build base")
     reference = base["identity_reference"]
@@ -99,7 +98,7 @@ def _source_archive(archive_bytes: bytes, destination: Path, epoch: int) -> Path
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
         seen = set()
         expanded = 0
-        root = "oh-my-pi-413d278a87a69b453efabf8d1fedb9940385e8c6/"
+        root = f"oh-my-pi-{OMP_SOURCE['repository_commit']}/"
         subtree = "sdk/python/omp-rpc"
         for member in archive:
             full_name = member.name.rstrip("/")
@@ -230,11 +229,6 @@ def build_sdk(args) -> dict:
     archive_bytes = _bytes(args.source_archive, MAX_COMPRESSED_SOURCE_BYTES)
     if hashlib.sha256(archive_bytes).hexdigest() != manifest["source_archive_sha256"]:
         raise WheelhouseError("SDK source export hash differs from explicit operator review")
-    native_bytes = _bytes(args.omp_lock)
-    native = preparation._document(native_bytes)
-    if (hashlib.sha256(native_bytes).hexdigest() != manifest["native_lock_sha256"]
-            or manifest["omp_source"] != {key: native.get(key) for key in manifest["omp_source"]}):
-        raise WheelhouseError("SDK reviewed source/native lock identity mismatch")
     output = preparation._output(args.output)
     backend_input = local_path(args.wheel_directory) / BACKEND_FILENAME
     # Everything above is reviewed before source/backend copying or process execution.
@@ -303,7 +297,6 @@ def add_parser(subparsers):
     parser.add_argument("--review-sha256", required=True)
     parser.add_argument("--source-archive", type=Path, required=True)
     parser.add_argument("--wheel-directory", type=Path, required=True, help="offline reviewed setuptools==83.0.0 wheel directory")
-    parser.add_argument("--omp-lock", type=Path, default=REPO / "vendor/omp/OMP_ARTIFACT.lock")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--timeout-seconds", type=int, default=300, help="explicit per-subprocess operator build timeout")
 

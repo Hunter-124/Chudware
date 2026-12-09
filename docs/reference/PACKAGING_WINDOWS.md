@@ -16,13 +16,13 @@ from the same generated version header.
   into `host\build-win`.
 - **Compiled sidecars** — `packaging/windows/build_sidecars.ps1` Nuitka-compiles
   `chudware-worker.exe` and `chudware-mcp.exe` from `services/compiled_entry.py`, stages the
-  pinned official OMP `omp.exe`, and generates the protected prompt/role assets. It needs a
+  trusted `omp_extension.ts`, and generates the protected prompt/role assets. It needs a
   release Python with `packaging/requirements-release.txt` installed (Nuitka, PyYAML,
   cryptography, and the runtime packages the sidecars must bundle, e.g. pycolmap/numpy) and
   host/hostd trees configured with `-DCHUDWARE_DEVELOPER_BUILD=OFF`.
 - **`services/installer/build_release.py`** — copies the GUI runtime tree (rejecting source,
   `.pdb`, test binaries and symlinks), the required `chudware-hostd.exe`,
-  `chudware-worker.exe`, `chudware-mcp.exe`, `omp.exe`, `chudware-uninstall-helper.exe`,
+  `chudware-worker.exe`, `chudware-mcp.exe`, `chudware-uninstall-helper.exe`,
   `install.ps1`, the repository-root `LICENSE` and `THIRD_PARTY_NOTICES.md` into
   `<out>\Chudware\`, then writes and verifies the payload manifest.
   `--prepare-signing --payload-only` emits the signing preimage; `--finalize-signing <sig>`
@@ -50,12 +50,9 @@ from the same generated version header.
    `CHUDWARE_WHEELHOUSE` (reviewed offline wheelhouse) and `CHUDWARE_BASE_PYTHON` (separate
    base interpreter); `build_sidecars.ps1` then authenticates the venv against
    `vendor/python/RUNTIME_WHEELS.lock` before compiling.
-3. The official OMP artifact (`CHUDWARE_OMP_BIN` or `-OmpBinary`) matching `vendor/omp/OMP_ARTIFACT.lock`:
-   `python scripts\pin_omp.py ensure --target windows-x86_64 --cache-dir <dir>` downloads
-   and verifies the upstream release binary. The sidecar build also stages the locked notices.
-4. [Inno Setup 6](https://jrsoftware.org/isinfo.php), with `ISCC.exe` on `PATH` or its full
+3. [Inno Setup 6](https://jrsoftware.org/isinfo.php), with `ISCC.exe` on `PATH` or its full
    path in `ISCC`.
-5. The release key id/public key for payload signing, and for Authenticode the certificate and
+4. The release key id/public key for payload signing, and for Authenticode the certificate and
    Windows SDK `signtool.exe` described in [SIGNING.md](SIGNING.md).
 
 ## Build
@@ -76,8 +73,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
   -HostdBinary build\windows-occt\bin\chudware-hostd.exe
 
 python -m services.installer.build_release --prepare-signing --payload-only --out dist `
-  --worker-bin $sidecars\chudware-worker.exe --mcp-bin $sidecars\chudware-mcp.exe `
-  --omp-bin $sidecars\omp.exe
+  --worker-bin $sidecars\chudware-worker.exe --mcp-bin $sidecars\chudware-mcp.exe
 # sign dist\payload-manifest.v1.preimage (packaging/ci_sign.py or sign_release.py), then:
 python -m services.installer.build_release --finalize-signing .\payload.sig `
   --release-public-key .\release-public.pem --out dist

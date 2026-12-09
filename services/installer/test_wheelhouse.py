@@ -27,9 +27,8 @@ from services.installer.wheelhouse import (
 )
 
 
-SDK_COMMIT = "413d278a87a69b453efabf8d1fedb9940385e8c6"
-SDK_RUNTIME_VERSION = "18.13.3"
-SDK_ARCHIVE_SHA256 = "56cddfedb6784a4fdd4e43070fee29bfc4c04351f378a32f9fca0c9a3c8596d4"
+SDK_COMMIT = "67e3ac158b31c811b126d7e0e201ce62c60001b7"
+SDK_ARCHIVE_SHA256 = "b24b71d01a7a676e35ecb8809cf487d8b719cf9c6e4a1d5a764e09ed3fd61306"
 SDK_ARCHIVE = (
     "https://codeload.github.com/can1357/oh-my-pi/tar.gz/"
     f"{SDK_COMMIT}"
@@ -67,8 +66,6 @@ def reviewed(tmp_path):
     requirements = tmp_path / "requirements.txt"
     requirements.write_text("--no-index\n--only-binary=:all:\nomp-rpc==0.1.0\n")
     source = {"repository": OMP_REPOSITORY, "repository_commit": SDK_COMMIT}
-    native = tmp_path / "OMP_ARTIFACT.lock"
-    native.write_text(json.dumps({**source, "version": SDK_RUNTIME_VERSION}))
     wheelhouse = tmp_path / "wheelhouse"
     vendored = {"omp_rpc/_vendor/inert_child.dist-info/INSTALLER": "reviewed vendored metadata\n"}
     sdk = fixture_wheel(wheelhouse, dependencies=("inert-dependency==1.0",),
@@ -83,12 +80,12 @@ def reviewed(tmp_path):
                 "targets": {target_key(environment): {"wheels": [sdk, dependency]}}}
     lock.write_text(json.dumps(document))
     return {"wheelhouse": wheelhouse, "requirements": requirements, "lock_path": lock,
-            "omp_lock": native, "document": document, "environment": environment}
+            "document": document, "environment": environment}
 
 
 def verify(inputs):
     return verified_wheelhouse(**{key: inputs[key] for key in
-                                 ("wheelhouse", "requirements", "lock_path", "omp_lock")})
+                                 ("wheelhouse", "requirements", "lock_path")})
 
 
 def rewrite_lock(inputs):
@@ -150,7 +147,7 @@ def test_sdk_archive_reference_rejects_provenance_boundary_changes(reviewed, ori
 @pytest.mark.parametrize("declaration", [
     f"omp-rpc @ git+{OMP_REPOSITORY}@{SDK_COMMIT}#subdirectory=sdk/python/omp-rpc\n",
     f"omp-rpc @ git+{OMP_REPOSITORY}@main#subdirectory=sdk/python/omp-rpc\n",
-    f"omp-rpc @ git+{OMP_REPOSITORY}@v{SDK_RUNTIME_VERSION}#subdirectory=sdk/python/omp-rpc\n",
+    f"omp-rpc @ git+{OMP_REPOSITORY}@v18.13.3#subdirectory=sdk/python/omp-rpc\n",
     "omp-rpc @ https://example.invalid/omp_rpc-0.1.0-py3-none-any.whl\n",
     "omp-rpc @ file:///tmp/omp-source.tar.gz\n",
     f"inert-dependency @ {SDK_ARCHIVE}\n",
@@ -164,15 +161,10 @@ def test_other_direct_references_are_unreviewed_even_with_inactive_markers(revie
 
 
 @pytest.mark.parametrize(("field", "value"), [
-    ("version", "18.13.4"), ("version", None), ("version", ""),
-    ("version", "18.13.3/../other"), ("repository_commit", "2" * 40),
+    ("repository_commit", "2" * 40), ("repository", "https://fixture.invalid/other.git"),
 ])
-def test_sdk_archive_must_match_native_runtime_release_and_commit(reviewed, field, value):
-    native = json.loads(reviewed["omp_lock"].read_text())
-    native[field] = value
-    reviewed["omp_lock"].write_text(json.dumps(native))
-    if field == "repository_commit":
-        reviewed["document"]["omp_source"][field] = value
+def test_sdk_archive_must_match_the_reviewed_source_commit(reviewed, field, value):
+    reviewed["document"]["omp_source"][field] = value
     _declare(reviewed, f"omp-rpc @ {SDK_ARCHIVE}\n")
     with pytest.raises(WheelhouseError):
         with verify(reviewed):
@@ -199,7 +191,7 @@ def test_sdk_archive_preserves_extras_and_environment_markers(reviewed, active):
 def test_additional_declarations_apply_the_same_archive_provenance_rules(reviewed, tmp_path):
     additional = tmp_path / "additional.txt"
     additional.write_text(f"omp-rpc @ {SDK_ARCHIVE}\n")
-    inputs = {key: reviewed[key] for key in ("wheelhouse", "requirements", "lock_path", "omp_lock")}
+    inputs = {key: reviewed[key] for key in ("wheelhouse", "requirements", "lock_path")}
     with verified_wheelhouse(**inputs, additional_requirements=additional) as identity:
         assert identity["packages"]["omp-rpc"] == "0.1.0"
     additional.write_text(f"omp-rpc @ {SDK_ARCHIVE.split('#', 1)[0]}\n")
@@ -211,7 +203,6 @@ def test_additional_declarations_apply_the_same_archive_provenance_rules(reviewe
 def bind_provisioner(monkeypatch, inputs):
     monkeypatch.setattr(provision, "REQUIREMENTS", inputs["requirements"])
     monkeypatch.setattr(provision, "WHEEL_LOCK", inputs["lock_path"])
-    monkeypatch.setattr(provision, "OMP_LOCK", inputs["omp_lock"])
 
 
 @contextmanager
@@ -503,7 +494,7 @@ def test_real_pip_hash_gate_cannot_fall_back_to_synthetic_public_index(reviewed,
 def test_compiler_tool_requirements_must_be_in_reviewed_complete_target(reviewed, tmp_path):
     additional = tmp_path / "compiler-requirements.txt"
     additional.write_text("inert-dependency==1.0\n")
-    inputs = {key: reviewed[key] for key in ("wheelhouse", "requirements", "lock_path", "omp_lock")}
+    inputs = {key: reviewed[key] for key in ("wheelhouse", "requirements", "lock_path")}
     with verified_wheelhouse(**inputs, additional_requirements=additional) as identity:
         assert identity["packages"]["inert-dependency"] == "1.0"
     additional.write_text("unreviewed-compiler==1.0\n")
@@ -602,11 +593,9 @@ def test_linux_builder_rejects_runtime_before_asset_generation_or_compilation(re
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
     shutil.copyfile(reviewed["requirements"], root / "requirements.txt")
-    for relative, source in (("vendor/python/RUNTIME_WHEELS.lock", reviewed["lock_path"]),
-                             ("vendor/omp/OMP_ARTIFACT.lock", reviewed["omp_lock"])):
-        destination = root / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+    destination = root / "vendor/python/RUNTIME_WHEELS.lock"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(reviewed["lock_path"], destination)
     (root / "packaging/requirements-release.txt").write_text("omp-rpc==0.1.0\n")
     directory = tmp_path / "compiler-runtime"
     candidate = _temporary_venv(directory)
@@ -644,7 +633,7 @@ def test_linux_builder_rejects_runtime_before_asset_generation_or_compilation(re
         "HOME": str(tmp_path / "home"), "XDG_DATA_HOME": str(tmp_path / "data"),
     })
     result = subprocess.run(["bash", str(root / "packaging/linux/build_appimage.sh"), "--prepare-signing",
-                             "--key-id", "fixture", "--omp-bin", str(host), "--host-bin", str(host),
+                             "--key-id", "fixture", "--host-bin", str(host),
                              "--hostd-bin", str(host), "--protected-assets-dir", str(root / "generated"),
                              "--out", str(output)], env=environment, capture_output=True, text=True)
     assert result.returncode != 0

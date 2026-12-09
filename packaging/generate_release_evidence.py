@@ -28,58 +28,6 @@ except ImportError:
     from platform_publishers import load_policy, read_bounded, verify_artifact
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_OMP_NOTICE_FILES = {
-    "OMP-LICENSE": "LICENSE",
-    "OMP-THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
-}
-
-
-def _omp_notice_components(path: Path) -> list[dict[str, Any]]:
-    if path.name != "OMP_ARTIFACT.lock":
-        return []
-    try:
-        lock = json.loads(path.read_bytes())
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"OMP artifact lock is unreadable: {path}") from exc
-    if not isinstance(lock, dict) or lock.get("schema") != "omp-artifact-lock-v1":
-        raise ValueError(f"OMP artifact lock has an invalid schema: {path}")
-    commit = lock.get("repository_commit")
-    notices = lock.get("notices")
-    if (
-        not isinstance(commit, str)
-        or re.fullmatch(r"[0-9a-f]{40}", commit) is None
-        or not isinstance(notices, dict)
-        or set(notices) != {"files", "repository_commit"}
-        or notices.get("repository_commit") != commit
-        or not isinstance(notices.get("files"), dict)
-        or set(notices["files"]) != set(_OMP_NOTICE_FILES)
-    ):
-        raise ValueError(f"OMP artifact lock has invalid notice provenance: {path}")
-    components: list[dict[str, Any]] = []
-    for payload_name, source_name in _OMP_NOTICE_FILES.items():
-        notice = notices["files"][payload_name]
-        if (
-            not isinstance(notice, dict)
-            or set(notice) != {"sha256", "source"}
-            or notice.get("source") != source_name
-            or not isinstance(notice.get("sha256"), str)
-            or _SHA256.fullmatch(notice["sha256"]) is None
-        ):
-            raise ValueError(
-                f"OMP artifact lock has invalid notice record: {payload_name}"
-            )
-        components.append(
-            {
-                "type": "file",
-                "name": payload_name,
-                "hashes": [{"alg": "SHA-256", "content": notice["sha256"]}],
-                "properties": [
-                    {"name": "omp:repository_commit", "value": commit},
-                    {"name": "omp:source", "value": source_name},
-                ],
-            }
-        )
-    return components
 
 
 def _canonical(value: dict[str, Any]) -> bytes:
@@ -105,7 +53,6 @@ def locked_components(paths: list[Path], names: dict[Path, str] | None = None) -
             "name": names.get(path, path.as_posix()),
             "hashes": [{"alg": "SHA-256", "content": _digest(path)}],
         })
-        components.extend(_omp_notice_components(path))
     if not components:
         raise ValueError("at least one locked input is required")
     return components

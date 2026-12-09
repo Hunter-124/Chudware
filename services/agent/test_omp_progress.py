@@ -52,6 +52,29 @@ def tool(name, index, *, seconds=0, args=None, is_error=False):
     ]
 
 
+def command(name, index, *, result=None, is_error=False):
+    """A CAD tool command run inside OMP's bash tool (OMP 19).
+
+    OMP's own events name only the bash call; the host-tool binding reports the
+    CAD call itself as host_tool_* frames whose id is ``<bash id>:cmd:<n>``.
+    """
+    bash_id = f"bash-{index}"
+    call_id = f"{bash_id}:cmd:0"
+    end = {"type": "host_tool_end", "toolCallId": call_id, "toolName": name, "args": {}}
+    if is_error:
+        end.update(isError=True, error="RuntimeError: refused")
+    else:
+        end.update(result=result or {"details": {"ok": True}}, ok=True)
+    return [
+        (0, {"type": "tool_execution_start", "toolCallId": bash_id, "toolName": "bash",
+             "args": {"command": f"{name} - <<'JSON'\n{{}}\nJSON"}}),
+        (0, {"type": "host_tool_start", "toolCallId": call_id, "toolName": name, "args": {}}),
+        (0, end),
+        (0, {"type": "tool_execution_end", "toolCallId": bash_id, "toolName": "bash",
+             "isError": False}),
+    ]
+
+
 def run(frames, clock, **params):
     factory = ScriptedFactory(clock, frames)
     host = OmpSessionHost(client_factory=factory, clock=clock)
@@ -110,13 +133,13 @@ def test_successful_cad_mutation_rearms_with_two_nudges_max():
     assert len(steers(calls)) == len(nudges(emitted)) == 2
 
 
-def test_omp_write_to_cad_tool_resets_watchdog_but_reading_guide_does_not():
-    # Online CAD tools are dispatched through OMP's `write xd://...`
-    # builtin, not always via a frame named after the host tool.
+def test_cad_tool_command_resets_watchdog_but_reading_guide_does_not():
+    # Online CAD tools run as commands inside OMP's bash tool, not via a frame
+    # named after the host tool.
     frames = [item for i in range(11) for item in tool("web_search", i)]
-    frames += tool("write", 49, args={"path": "xd://cad_guide"})
+    frames += command("cad_guide", 49)
     frames += tool("web_search", 48)
-    frames += tool("write", 50, args={"path": "xd://new_part"})
+    frames += command("new_part", 50)
     frames += [item for i in range(12, 24) for item in tool("web_search", i)]
     _, calls, emitted = run(frames, FakeClock())
     assert len(steers(calls)) == len(nudges(emitted)) == 2
@@ -124,22 +147,21 @@ def test_omp_write_to_cad_tool_resets_watchdog_but_reading_guide_does_not():
 
 def test_omp_parts_search_counts_and_refused_cad_mutation_does_not_rearm():
     frames = [item for i in range(11) for item in tool("web_search", i)]
-    frames += tool("write", 49, args={"path": "xd://part_search"})
-    frames += tool("write", 50, args={"path": "xd://new_part"})
+    frames += tool("part_search", 49)
     # OMP's host-tool result envelope reports policy refusals in details.
-    frames[-1][1]["result"] = {"details": {"ok": False, "reason": "blocked_by_mode"}}
+    frames += command("new_part", 50,
+                      result={"details": {"ok": False, "reason": "blocked_by_mode"}})
     frames += [item for i in range(11, 23) for item in tool("web_search", i)]
     _, calls, emitted = run(frames, FakeClock())
     assert len(steers(calls)) == len(nudges(emitted)) == 1
 
 
-def test_cad_failure_inside_the_xd_device_result_does_not_rearm():
-    # `write xd://add_features` nests the CAD result under details.xdev.inner;
-    # a rolled-back batch there used to count as modeling progress.
+def test_cad_failure_inside_a_tool_command_result_does_not_rearm():
+    # A rolled-back add_features batch is a normal ok:false reply, not an error;
+    # it used to count as modeling progress.
     frames = [item for i in range(12) for item in tool("web_search", i)]
-    frames += tool("write", 50, args={"path": "xd://add_features"})
-    frames[-1][1]["result"] = {"details": {"xdev": {"tool": "add_features", "inner": {
-        "ok": False, "rolled_back": True, "error": "batch rejected"}}}}
+    frames += command("add_features", 50, result={"details": {
+        "ok": False, "rolled_back": True, "error": "batch rejected"}})
     frames += [item for i in range(12, 24) for item in tool("web_search", i)]
     _, calls, emitted = run(frames, FakeClock())
     assert len(steers(calls)) == len(nudges(emitted)) == 1
@@ -154,8 +176,14 @@ def test_failed_mutation_does_not_rearm():
 
 
 def subagent(frames, agent="CubeBuilder"):
-    """OMP forwards a task sub-agent's own events wrapped in subagent_event."""
-    return [(seconds, {"type": "subagent_event", "payload": {"id": agent, "event": frame}})
+    """OMP forwards a task sub-agent's own events wrapped in subagent_event.
+
+    A child's bridged CAD call is reported by the host-tool observer instead, as a
+    top-level host_tool_* frame carrying ``subagentId``.
+    """
+    return [(seconds, {**frame, "subagentId": agent}
+             if frame["type"].startswith("host_tool_")
+             else {"type": "subagent_event", "payload": {"id": agent, "event": frame}})
             for seconds, frame in frames]
 
 
@@ -164,12 +192,12 @@ def test_subagent_cad_mutation_is_turn_progress_but_its_research_is_not():
     later_research = [item for i in range(11, 22) for item in tool("web_search", i)]
     child_research = subagent([item for i in range(100, 120) for item in tool("web_search", i)])
 
-    built = subagent(tool("write", 50, args={"path": "xd://new_part"}))
+    built = subagent(command("new_part", 50))
     _, calls, emitted = run(parent_research + child_research + built + later_research,
                             FakeClock())
     assert steers(calls) == [] and nudges(emitted) == []
 
-    failed = subagent(tool("write", 51, args={"path": "xd://new_part"}, is_error=True))
+    failed = subagent(command("new_part", 51, is_error=True))
     _, calls, emitted = run(parent_research + failed + later_research, FakeClock())
     assert len(steers(calls)) == len(nudges(emitted)) == 1
 
@@ -235,7 +263,7 @@ def test_live_six_axis_timeline_schema_reads_do_not_count_as_mutations(monkeypat
 def test_default_nudges_six_minutes_after_mutation(monkeypatch):
     monkeypatch.delenv("CHUDWARE_PROGRESS_STALL_S", raising=False)
     monkeypatch.setenv("CHUDWARE_PROGRESS_RESEARCH_CALLS", "0")
-    frames = tool("write", 1, args={"path": "xd://make_standard_part"})
+    frames = command("make_standard_part", 1)
     frames += [(33, {"type": "tool_execution_start", "toolCallId": "search",
                     "toolName": "web_search"}),
                (6 * 60 - 33, {"type": "message_update", "assistantMessageEvent": {

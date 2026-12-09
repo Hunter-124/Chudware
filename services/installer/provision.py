@@ -77,7 +77,6 @@ def _find_repo() -> Path:
 REPO = _find_repo()
 REQUIREMENTS = REPO / "requirements.txt"
 WHEEL_LOCK = REPO / "vendor" / "python" / "RUNTIME_WHEELS.lock"
-OMP_LOCK = REPO / "vendor" / "omp" / "OMP_ARTIFACT.lock"
 # Top-level packages under the staged app/ directory.
 APP_PACKAGES = ("engine",)
 # Canonical ``services.X`` packages used by the worker and packaged tools.
@@ -353,7 +352,7 @@ def is_ready(wheelhouse: Path | None = None, venv_dir: Path | None = None,
         base = _trusted_base_path(base_python, py.absolute().parent.parent)
         context = _target_context(base)
         with verified_wheelhouse(wheelhouse or REPO / "wheelhouse", REQUIREMENTS,
-                                 WHEEL_LOCK, OMP_LOCK, context["environment"],
+                                 WHEEL_LOCK, context["environment"],
                                  set(context["tags"])) as identity:
             return (_stamp_matches(stamp, identity)
                     and _installed_identity_ok(py, identity, base) and _imports_ok(py))
@@ -401,11 +400,10 @@ def ensure_app_code(src: Path = REPO) -> Path:
                 shutil.copy2(s, services_dst / mod)
     if REQUIREMENTS.exists():
         shutil.copy2(REQUIREMENTS, app / "requirements.txt")
-    for identity in (WHEEL_LOCK, OMP_LOCK):
-        if identity.is_file():
-            destination = app / identity.relative_to(REPO)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(identity, destination)
+    if WHEEL_LOCK.is_file():
+        destination = app / WHEEL_LOCK.relative_to(REPO)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(WHEEL_LOCK, destination)
     return app
 
 
@@ -422,7 +420,7 @@ def ensure_runtime(base_python: str | None = None, wheelhouse: Path | None = Non
     base = _trusted_base_path(base_python, directory)
     context = _target_context(base)
     with verified_wheelhouse(wheelhouse or REPO / "wheelhouse", REQUIREMENTS,
-                             WHEEL_LOCK, OMP_LOCK, context["environment"],
+                             WHEEL_LOCK, context["environment"],
                              set(context["tags"])) as identity:
         if (not force and _stamp_matches(stamp, identity)
                 and _installed_identity_ok(py, identity, base) and _imports_ok(py)):
@@ -489,7 +487,7 @@ def main(argv: list[str]) -> int:
             base = _trusted_base_path(args.base_python, args.venv_dir)
             context = _target_context(base)
             with verified_wheelhouse(args.wheelhouse or REPO / "wheelhouse", REQUIREMENTS,
-                                     WHEEL_LOCK, OMP_LOCK, context["environment"], set(context["tags"]),
+                                     WHEEL_LOCK, context["environment"], set(context["tags"]),
                                      additional_requirements=REPO / "packaging/requirements-release.txt") as identity:
                 _, py, stamp = _runtime_location(args.venv_dir)
                 if not _stamp_matches(stamp, identity) or not _installed_identity_ok(py, identity, base):

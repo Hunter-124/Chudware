@@ -901,6 +901,35 @@ class OmpEventMapperTests(unittest.TestCase):
         self.assertIn({"path": "/tmp/c.png", "kind": "image"}, failed["artifacts"])
         self.assertEqual(failed["image_caption"], "Section A")
 
+        # OMP 19: a bash call records each CAD command's result in toolCommands;
+        # a failed command marks the bash row failed even after a later success.
+        kind, bash = one(
+            {
+                "type": "tool_execution_end",
+                "toolCallId": "b1",
+                "toolName": "bash",
+                "args": {"command": "check_clearance - <<'JSON'\n{}\nJSON\nget_part --doc-id d1"},
+                "result": {
+                    "content": [{"type": "text", "text": "{}"}],
+                    "details": {"toolCommands": [
+                        {"tool": "check_clearance", "mode": "execute", "exitCode": 0,
+                         "inner": {"ok": False, "error": "clash", "caption": "Section A",
+                                   "images": [{"kind": "image", "path": "/tmp/c.png"}]}},
+                        {"tool": "get_part", "mode": "help", "exitCode": 0, "inner": {"ok": False}},
+                        {"tool": "get_part", "mode": "execute", "exitCode": 0,
+                         "inner": {"ok": True}},
+                    ]},
+                },
+            }
+        )
+        self.assertEqual(kind, "agent.tool_call")
+        self.assertFalse(bash["ok"])
+        self.assertEqual(bash["error_preview"], "clash")
+        self.assertIn({"path": "/tmp/c.png", "kind": "image"}, bash["artifacts"])
+        _, plain = one({"type": "tool_execution_end", "toolCallId": "b2", "toolName": "bash",
+                        "result": {"content": [], "details": {"toolCommands": []}}})
+        self.assertTrue(plain["ok"])
+
         state = RpcFrameState()
         map_rpc_frame(
             {

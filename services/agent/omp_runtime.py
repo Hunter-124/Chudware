@@ -1,0 +1,522 @@
+"""The Oh My Pi runtime Chudware's copilot runs on: find it, install it, keep it current.
+
+Chudware does not ship or sign omp. It uses the user's official omp install, and when
+there is none it installs omp the way omp's own installer does: the build service's
+latest stable binary for this platform, checked against the sha256 the service
+publishes, placed at omp's standard location (``PI_INSTALL_DIR``, else
+``%LOCALAPPDATA%\\omp\\omp.exe`` on Windows and ``~/.local/bin/omp`` elsewhere). omp's
+own updater (``omp update``) then keeps that install current: Chudware runs it in the
+background at most every :data:`UPDATE_INTERVAL_SECONDS`, the cadence omp's interactive
+auto-update uses, because omp only auto-updates from its own TUI, never in ``--mode rpc``.
+
+``CHUDWARE_OMP_BIN`` pins an exact binary (tests, CI, web cells): Chudware then never
+installs or updates anything and only checks the version.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+_LOG = logging.getLogger(__name__)
+
+#: The oldest omp release whose extension API, prompt templates and RPC protocol this
+#: Chudware supports. An older install is updated with omp's own updater before use.
+MIN_VERSION = (19, 4, 9)
+BUILD_SERVICE = "https://build.stencil.so"
+#: omp's own retry interval for its startup auto-update (``RETRY_AFTER_MS``).
+UPDATE_INTERVAL_SECONDS = 6 * 60 * 60
+_UPDATE_TIMEOUT_SECONDS = 30 * 60
+_VERSION_TIMEOUT_SECONDS = 60
+_LOCK_STALE_SECONDS = 45 * 60
+_MANUAL_INSTALL = (
+    "Install Oh My Pi from https://omp.sh (Windows: irm https://omp.sh/install.ps1 | iex; "
+    "macOS/Linux: curl -fsSL https://omp.sh/install | sh), or set CHUDWARE_OMP_BIN"
+)
+
+
+class OmpRuntimeError(RuntimeError):
+    """omp is missing, too old, or could not be installed or updated."""
+
+
+@dataclass(frozen=True)
+class Located:
+    path: str
+    #: ``env`` (CHUDWARE_OMP_BIN, pinned), ``official`` (omp's standard location) or ``path``.
+    source: str
+
+    @property
+    def pinned(self) -> bool:
+        return self.source == "env"
+
+
+_state_lock = threading.Lock()
+_status: dict[str, Any] = {"state": "idle"}
+_worker: threading.Thread | None = None
+_versions: dict[tuple, tuple[int, ...] | None] = {}
+
+
+# --------------------------------------------------------------------------- locating
+
+def executable_name() -> str:
+    return "omp.exe" if os.name == "nt" else "omp"
+
+
+def official_path() -> Path:
+    """Where omp's own installer puts the binary on this machine."""
+    configured = os.environ.get("PI_INSTALL_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser() / executable_name()
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+        return Path(local) / "omp" / executable_name()
+    return Path.home() / ".local" / "bin" / executable_name()
+
+
+def host_target() -> str:
+    """The build service's target name for this machine, as omp's installers derive it."""
+    machine = platform.machine().lower()
+    if sys.platform == "darwin":
+        try:
+            translated = subprocess.run(["sysctl", "-in", "hw.optional.arm64"], capture_output=True,
+                                        text=True, timeout=10).stdout.strip() == "1"
+        except (OSError, subprocess.SubprocessError):
+            translated = False
+        arch = "arm64" if translated or machine in {"arm64", "aarch64"} else "x86_64"
+        return f"macos-{arch}"
+    arch = "arm64" if machine in {"arm64", "aarch64"} else "x86_64" if machine in {"x86_64", "amd64"} else machine
+    if os.name == "nt":
+        return f"windows-{arch}"
+    if sys.platform.startswith("linux"):
+        musl = Path("/etc/alpine-release").exists()
+        if not musl:
+            try:
+                ldd = subprocess.run(["ldd", "--version"], capture_output=True, text=True, timeout=10)
+                musl = "musl" in (ldd.stdout + ldd.stderr).lower()
+            except (OSError, subprocess.SubprocessError):
+                musl = False
+        return f"linux-musl-{arch}" if musl else f"linux-{arch}"
+    raise OmpRuntimeError(f"omp has no prebuilt binary for {sys.platform}/{machine}")
+
+
+def _usable(path: Path) -> bool:
+    if not path.is_file() or (os.name != "nt" and not os.access(path, os.X_OK)):
+        return False
+    if path.suffix.lower() in {".js", ".mjs", ".cjs", ".ts", ".tsx"}:
+        return False
+    try:
+        head = path.read_bytes()[:256].lower()
+    except OSError:
+        return False
+    # A Bun source launcher (bun/npm global install shim) is not a compiled binary; on
+    # POSIX its target is the real install, which is what PATH resolution should find.
+    return not (head.startswith(b"#!") and b"bun" in head.splitlines()[0])
+
+
+def locate() -> Located | None:
+    """The omp this Chudware should run, or None when there is none.
+
+    Raises when ``CHUDWARE_OMP_BIN`` names something that is not a compiled omp, since a
+    pin must never silently fall back to another binary.
+    """
+    configured = os.environ.get("CHUDWARE_OMP_BIN", "").strip()
+    if configured:
+        path = Path(configured).expanduser()
+        if not _usable(path):
+            raise OmpRuntimeError(f"CHUDWARE_OMP_BIN is not a compiled omp executable: {path}")
+        return Located(str(path.resolve()), "env")
+    official = official_path()
+    if _usable(official):
+        return Located(str(official.resolve()), "official")
+    found = shutil.which("omp")
+    if found and _usable(Path(found)):
+        return Located(str(Path(found).resolve()), "path")
+    return None
+
+
+# --------------------------------------------------------------------------- versions
+
+def _identity(path: str) -> tuple | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (path, stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ino", 0))
+
+
+def parse_version(text: str) -> tuple[int, ...] | None:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def binary_version(path: str) -> tuple[int, ...] | None:
+    """``omp --version`` as a tuple, cached per file identity (an update changes it)."""
+    key = _identity(path)
+    if key is not None and key in _versions:
+        return _versions[key]
+    try:
+        completed = subprocess.run([path, "--version"], capture_output=True, text=True,
+                                   timeout=_VERSION_TIMEOUT_SECONDS, **_no_window())
+        version = parse_version(completed.stdout + completed.stderr) if completed.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    if key is not None:
+        _versions[key] = version
+    return version
+
+
+def _format(version: tuple[int, ...] | None) -> str:
+    return ".".join(str(part) for part in version) if version else "unknown"
+
+
+def _no_window() -> dict[str, Any]:
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+# --------------------------------------------------------------------------- status
+
+def _set_status(**fields: Any) -> None:
+    with _state_lock:
+        _status.clear()
+        _status.update(fields)
+
+
+def _progress(received: int, total: int) -> None:
+    with _state_lock:
+        _status["received"] = received
+        _status["total"] = total
+
+
+def status() -> dict[str, Any]:
+    """What the GUI shows: no network access, at most one ``omp --version``."""
+    with _state_lock:
+        current = dict(_status)
+    if current.get("state") in {"installing", "updating"}:
+        return current
+    try:
+        found = locate()
+    except OmpRuntimeError as exc:
+        return {"state": "failed", "error": str(exc)}
+    if found is None:
+        return {**current, "state": "failed" if current.get("state") == "failed" else "missing"}
+    version = binary_version(found.path)
+    ready = version is not None and version >= MIN_VERSION
+    result = {"state": "ready" if ready else "outdated", "path": found.path,
+              "source": found.source, "version": _format(version),
+              "required": _format(MIN_VERSION)}
+    if not ready and current.get("state") == "failed":
+        result["error"] = current.get("error")
+    return result
+
+
+# --------------------------------------------------------------------------- install
+
+def _state_dir() -> Path:
+    """Chudware's OMP state directory, the same one ``omp_settings.omp_dir`` names.
+
+    Resolved here with the standard library only: container builds and
+    ``install_cells.sh`` run this module with a bare ``python3``.
+    """
+    from services import paths
+    from services.agent import request_context as tenancy
+
+    return (tenancy.actor_state_root() if tenancy.in_cell() else Path(paths.ROOT)) / "omp"
+
+
+def _cross_process_lock() -> Path | None:
+    """An exclusive lock file so two Chudware processes never install or update at once."""
+    directory = _state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    lock = directory / "runtime.lock"
+    for _attempt in range(2):
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            return lock
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime < _LOCK_STALE_SECONDS:
+                    return None
+                lock.unlink()
+            except OSError:
+                return None
+    return None
+
+
+def _release(lock: Path | None) -> None:
+    if lock is not None:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+def latest_build(target: str | None = None) -> dict[str, Any]:
+    """The build service's latest stable omp for *target*: version, file name, sha256, URL."""
+    target = target or host_target()
+    url = f"{BUILD_SERVICE}/api/products/omp/latest/{target}?channel=stable"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            answer = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise OmpRuntimeError(f"Could not reach omp's build service ({exc}). {_MANUAL_INSTALL}") from exc
+    build, file = answer.get("build") or {}, answer.get("file") or {}
+    sha256 = str(file.get("sha256") or "").lower()
+    if not (build.get("version") and answer.get("download") and re.fullmatch(r"[0-9a-f]{64}", sha256)):
+        raise OmpRuntimeError(f"Unexpected answer from omp's build service for {target}")
+    return {"version": str(build["version"]), "name": str(file.get("name") or executable_name()),
+            "sha256": sha256, "size": int(file.get("size") or 0), "download": str(answer["download"])}
+
+
+def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
+    """Install the latest omp at its official location, exactly as omp's installer does.
+
+    The download lands beside the destination and only replaces it once its sha256
+    matches and it starts, so a bad download never leaves a broken omp behind.
+    """
+    build = latest_build()
+    destination = official_path()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    suffix = ".exe" if os.name == "nt" else ""
+    handle, temporary = tempfile.mkstemp(prefix=".omp.download.", suffix=suffix, dir=destination.parent)
+    os.close(handle)
+    try:
+        digest = hashlib.sha256()
+        received = 0
+        request = urllib.request.Request(build["download"], headers={"User-Agent": "Chudware"})
+        with urllib.request.urlopen(request, timeout=60) as response, open(temporary, "wb") as out:
+            total = int(response.headers.get("Content-Length") or build["size"] or 0)
+            while chunk := response.read(1 << 20):
+                out.write(chunk)
+                digest.update(chunk)
+                received += len(chunk)
+                if on_progress is not None:
+                    on_progress(received, total)
+        if digest.hexdigest() != build["sha256"]:
+            raise OmpRuntimeError(f"Checksum mismatch for {build['name']}; the download was discarded")
+        if os.name != "nt":
+            os.chmod(temporary, 0o755)
+        if parse_version(_run_version(temporary)) is None:
+            raise OmpRuntimeError(f"The downloaded omp {build['version']} does not start on this machine")
+        os.replace(temporary, destination)
+    except (OSError, ValueError) as exc:
+        raise OmpRuntimeError(f"Could not install omp ({exc}). {_MANUAL_INSTALL}") from exc
+    finally:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+    _LOG.info("Installed omp %s at %s", build["version"], destination)
+    return str(destination.resolve())
+
+
+def _run_version(path: str) -> str:
+    try:
+        completed = subprocess.run([path, "--version"], capture_output=True, text=True,
+                                   timeout=_VERSION_TIMEOUT_SECONDS, **_no_window())
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return completed.stdout + completed.stderr if completed.returncode == 0 else ""
+
+
+def update(path: str) -> tuple[bool, str]:
+    """Run omp's own updater on *path*: ``omp update`` handles every install method."""
+    try:
+        completed = subprocess.run([path, "update"], capture_output=True, text=True,
+                                   timeout=_UPDATE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+                                   **_no_window())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    output = (completed.stdout + completed.stderr).strip()
+    return completed.returncode == 0, output[-2000:]
+
+
+def _record_update(path: str, ok: bool, output: str) -> None:
+    state = {"checked_at": time.time(), "path": path, "ok": ok, "output": output[-500:]}
+    try:
+        target = _state_dir() / "runtime-update.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(state), encoding="utf-8")
+    except OSError as exc:
+        _LOG.debug("Could not record the omp update check (%s)", exc)
+
+
+def _update_due() -> bool:
+    try:
+        state = json.loads((_state_dir() / "runtime-update.json").read_text(encoding="utf-8"))
+        return time.time() - float(state["checked_at"]) >= UPDATE_INTERVAL_SECONDS
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+# --------------------------------------------------------------------------- ensure
+
+def _in_cell() -> bool:
+    from services.agent import request_context as tenancy
+
+    return tenancy.in_cell()
+
+
+def ensure(*, install_missing: bool = True) -> str | None:
+    """The omp to run, installed and raised to :data:`MIN_VERSION` when needed.
+
+    Returns None only when omp is missing and *install_missing* is false. A pinned
+    (``CHUDWARE_OMP_BIN``) or cell runtime is never installed or updated.
+    """
+    found = locate()
+    managed = not _in_cell()
+    if found is None:
+        if not install_missing or not managed:
+            if install_missing:
+                raise OmpRuntimeError(f"omp is not installed. {_MANUAL_INSTALL}")
+            return None
+        _run_exclusive("installing", lambda: install(on_progress=_progress))
+        found = locate()
+        if found is None:
+            raise OmpRuntimeError(f"omp was installed but cannot be found at {official_path()}")
+    version = binary_version(found.path)
+    if version is None or version < MIN_VERSION:
+        if found.pinned or not managed:
+            raise OmpRuntimeError(
+                f"omp {_format(version)} at {found.path} is older than {_format(MIN_VERSION)}, "
+                "the oldest version this Chudware supports")
+        _run_exclusive("updating", lambda: _update_now(found.path))
+        version = binary_version(found.path)
+        if version is None or version < MIN_VERSION:
+            raise OmpRuntimeError(
+                f"omp {_format(version)} at {found.path} could not be updated to "
+                f"{_format(MIN_VERSION)} or later; run `omp update` yourself. {_MANUAL_INSTALL}")
+    elif managed and not found.pinned:
+        update_in_background(found.path)
+    return found.path
+
+
+def _update_now(path: str) -> str:
+    ok, output = update(path)
+    _record_update(path, ok, output)
+    if not ok:
+        raise OmpRuntimeError(f"omp update failed: {output or 'no output'}")
+    return path
+
+
+def _run_exclusive(state: str, action: Callable[[], str]) -> str:
+    """Run an install or update once across threads and processes; wait out a peer's."""
+    global _worker
+    with _state_lock:
+        running = _worker if _worker is not None and _worker.is_alive() else None
+    if running is not None and running is not threading.current_thread():
+        running.join(timeout=_UPDATE_TIMEOUT_SECONDS)
+        return ""
+    deadline = time.monotonic() + _UPDATE_TIMEOUT_SECONDS
+    lock = _cross_process_lock()
+    while lock is None:
+        # Another Chudware process is installing or updating; its result serves us too.
+        if time.monotonic() >= deadline:
+            raise OmpRuntimeError("Timed out waiting for another Chudware process to set up omp")
+        time.sleep(1.0)
+        if state == "installing" and locate() is not None:
+            return ""
+        lock = _cross_process_lock()
+    _set_status(state=state)
+    try:
+        result = action()
+        _set_status(state="idle")
+        return result
+    except OmpRuntimeError as exc:
+        _set_status(state="failed", error=str(exc))
+        raise
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user as a setup failure
+        _set_status(state="failed", error=str(exc) or type(exc).__name__)
+        raise OmpRuntimeError(str(exc) or type(exc).__name__) from exc
+    finally:
+        _release(lock)
+
+
+def update_in_background(path: str) -> None:
+    """Start ``omp update`` on a daemon thread when the last check is old enough."""
+    if not _update_due():
+        return
+    _start_worker(lambda: _background_update(path))
+
+
+def _background_update(path: str) -> None:
+    lock = _cross_process_lock()
+    if lock is None:
+        return
+    try:
+        if not _update_due():
+            return
+        _set_status(state="updating")
+        ok, output = update(path)
+        _record_update(path, ok, output)
+        if ok:
+            _LOG.info("omp update: %s", output.splitlines()[-1] if output else "done")
+        else:
+            _LOG.warning("omp update failed: %s", output)
+    finally:
+        _set_status(state="idle")
+        _release(lock)
+
+
+def start_setup() -> dict[str, Any]:
+    """Install or update omp on a background thread (the GUI's setup); returns status."""
+    _start_worker(_setup)
+    return status()
+
+
+def _setup() -> None:
+    try:
+        ensure(install_missing=True)
+    except OmpRuntimeError as exc:
+        _LOG.warning("omp setup failed: %s", exc)
+
+
+def _start_worker(target: Callable[[], None]) -> None:
+    global _worker
+    with _state_lock:
+        if _worker is not None and _worker.is_alive():
+            return
+        _worker = threading.Thread(target=target, name="chudware-omp-runtime", daemon=True)
+        _worker.start()
+
+
+# --------------------------------------------------------------------------- CLI
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m services.agent.omp_runtime {path,install,ensure}`` for CI and images."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=("path", "install", "ensure"))
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "install":
+            print(install())
+        elif args.command == "ensure":
+            print(ensure(install_missing=True))
+        else:
+            found = locate()
+            if found is None:
+                print("omp is not installed", file=sys.stderr)
+                return 1
+            print(found.path)
+    except OmpRuntimeError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

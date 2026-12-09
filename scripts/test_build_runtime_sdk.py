@@ -24,7 +24,7 @@ from scripts.test_prepare_runtime_wheels import _wheel
 from services.installer.wheelhouse import WheelhouseError, pip_environment
 
 BASE = str(Path(sys._base_executable).absolute())
-SOURCE = {"repository": "https://github.com/can1357/oh-my-pi.git", "repository_commit": "413d278a87a69b453efabf8d1fedb9940385e8c6"}
+SOURCE = {"repository": "https://github.com/can1357/oh-my-pi.git", "repository_commit": "67e3ac158b31c811b126d7e0e201ce62c60001b7"}
 PUBLIC_BACKEND_SHA256 = "29b23c360f22f414dc7336bb39178cc7bcbf6021ed2733cde173f09dba19abb3"
 PUBLIC_BACKEND_URL = "https://files.pythonhosted.org/packages/5d/40/e1e72872c6354b306daef1703549e8e83b4d43cfea356311bf722a043752/setuptools-83.0.0-py3-none-any.whl"
 
@@ -51,14 +51,12 @@ def _archive(path, extra=(), *, dynamic=False):
 def _inputs(directory):
     archive = directory / "source.tar"
     _archive(archive)
-    native = directory / "native.lock"
-    native.write_bytes(preparation.canonical(SOURCE))
     backend = directory / "backend"
     entry = _wheel(backend, "setuptools", "83.0.0")
     review = {"schema": builder.BUILD_SCHEMA,
               "approval": {"decision": "approved", "reference": "disposable inert source/toolchain fixture review"},
               "source_archive_sha256": preparation._digest(archive), "source_subdirectory": "sdk/python/omp-rpc",
-              "omp_source": SOURCE, "native_lock_sha256": preparation._digest(native),
+              "omp_source": SOURCE,
               "base_python": {"executable_sha256": preparation._digest(Path(BASE).resolve()),
                               "version": ".".join(map(str, sys.version_info[:3])),
                               "identity_reference": "disposable selected base prerequisite; not a release-image attestation"},
@@ -66,7 +64,7 @@ def _inputs(directory):
     manifest = directory / "build-review.json"
     manifest.write_bytes(preparation.canonical(review))
     return Namespace(manifest=manifest, review_sha256=preparation._digest(manifest), source_archive=archive,
-                     omp_lock=native, wheel_directory=backend, output=directory / "built", timeout_seconds=120), review
+                     wheel_directory=backend, output=directory / "built", timeout_seconds=120), review
 
 
 def _rewrite(args, review):
@@ -77,13 +75,13 @@ def _rewrite(args, review):
 def _cli(args):
     return subprocess.run([BASE, "-I", "-S", str(Path(builder.__file__)), "build-sdk",
                            "--manifest", str(args.manifest), "--review-sha256", args.review_sha256,
-                           "--source-archive", str(args.source_archive), "--omp-lock", str(args.omp_lock),
+                           "--source-archive", str(args.source_archive),
                            "--wheel-directory", str(args.wheel_directory), "--output", str(args.output),
                            "--timeout-seconds", str(args.timeout_seconds)],
                           env=pip_environment(), check=False, capture_output=True, text=True, timeout=300)
 
 
-@pytest.mark.parametrize("failure", ["approval", "review-substitution", "source-substitution", "backend-substitution", "native-substitution",
+@pytest.mark.parametrize("failure", ["approval", "review-substitution", "source-substitution", "backend-substitution", "commit-substitution",
                                       "source-traversal", "source-repository", "base-substitution", "base-reference", "target-substitution", "epoch", "backend-version"])
 def test_cli_refuses_unapproved_substituted_or_incomplete_build_inputs(tmp_path, failure):
     args, review = _inputs(tmp_path)
@@ -93,6 +91,8 @@ def test_cli_refuses_unapproved_substituted_or_incomplete_build_inputs(tmp_path,
         review["source_subdirectory"] = "../outside"
     elif failure == "source-repository":
         review["omp_source"] = {**SOURCE, "repository": "https://fixture.invalid/unreviewed.git"}
+    elif failure == "commit-substitution":
+        review["omp_source"] = {**SOURCE, "repository_commit": "2" * 40}
     elif failure == "base-substitution":
         review["base_python"]["executable_sha256"] = "0" * 64
     elif failure == "base-reference":
@@ -112,8 +112,6 @@ def test_cli_refuses_unapproved_substituted_or_incomplete_build_inputs(tmp_path,
     elif failure == "backend-substitution":
         with (args.wheel_directory / builder.BACKEND_FILENAME).open("ab") as stream:
             stream.write(b"backend substitution")
-    elif failure == "native-substitution":
-        args.omp_lock.write_bytes(preparation.canonical({**SOURCE, "repository_commit": "2" * 40}))
     result = _cli(args)
     assert result.returncode == 1
     error = json.loads(result.stderr)

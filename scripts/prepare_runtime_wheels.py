@@ -9,7 +9,7 @@ requires that chosen document's digest via --review-sha256. This digest selects
 reviewed bytes; it is not a signature or proof of reviewer authority.
 
 Output is a new atomic bundle containing RUNTIME_WHEELS.lock, wheelhouse/,
-REVIEWED_RUNTIME.json, OMP_ARTIFACT.lock and declarations/. No environment
+REVIEWED_RUNTIME.json and declarations/. No environment
 is created or modified and no network, package resolver or build backend runs.
 Use the separately authenticated target base Python with -I -S for this tool.
 """
@@ -31,7 +31,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from services.installer.wheelhouse import (
-    MAX_WHEEL_BYTES, WheelhouseError, _bytes, _copy_wheel, _directory, _json, _keys,
+    MAX_WHEEL_BYTES, OMP_SOURCE, WheelhouseError, _bytes, _copy_wheel, _directory, _json, _keys,
     _packaging, _regular_file, _sha, _source_identity, local_path, target_key,
     verified_wheelhouse, verify_installed_runtime, verify_venv_interpreter,
 )
@@ -102,7 +102,7 @@ def _review(path: Path, digest: str, context: dict) -> tuple[dict, bytes]:
         raise WheelhouseError("reviewed manifest differs from the externally supplied digest")
     manifest = _document(raw)
     _keys(manifest, {"schema", "approval", "requirements_sha256", "additional_requirements_sha256",
-                     "native_lock_sha256", "omp_source", "target"}, "review manifest")
+                     "omp_source", "target"}, "review manifest")
     if manifest["schema"] != REVIEW_SCHEMA:
         raise WheelhouseError("input is not an operator review manifest")
     approval = manifest["approval"]
@@ -111,8 +111,8 @@ def _review(path: Path, digest: str, context: dict) -> tuple[dict, bytes]:
     if (approval["decision"] != "approved" or not isinstance(reference, str) or not reference.strip()
             or reference != reference.strip() or len(reference) > 512 or any(ord(char) < 32 for char in reference)):
         raise WheelhouseError("explicit operator approval and retained review reference are required; candidate is not approved")
-    if not _sha(manifest["requirements_sha256"]) or not _sha(manifest["native_lock_sha256"]):
-        raise WheelhouseError("invalid reviewed declaration/native lock digest")
+    if not _sha(manifest["requirements_sha256"]):
+        raise WheelhouseError("invalid reviewed declaration digest")
     additional = manifest["additional_requirements_sha256"]
     if (not isinstance(additional, list) or any(not _sha(value) for value in additional)
             or len(set(additional)) != len(additional)):
@@ -120,6 +120,8 @@ def _review(path: Path, digest: str, context: dict) -> tuple[dict, bytes]:
     source = manifest["omp_source"]
     _keys(source, {"repository", "repository_commit"}, "reviewed OMP source")
     _source_identity({"kind": "vcs", **source}, True, source)
+    if source != OMP_SOURCE:
+        raise WheelhouseError("reviewed omp-rpc source differs from the pinned OMP commit")
     target = manifest["target"]
     _keys(target, {"environment", "tags", "wheels"}, "reviewed target")
     if {key: target[key] for key in ("environment", "tags")} != context:
@@ -155,20 +157,14 @@ def runtime_lock(manifest: dict) -> dict:
             "targets": {target_key(manifest["target"]["environment"]): {"wheels": wheels}}}
 
 
-def _declaration_inputs(manifest: dict, requirements: Path, additional: list[Path], native: Path) -> tuple[bytes, list[bytes], bytes]:
+def _declaration_inputs(manifest: dict, requirements: Path, additional: list[Path]) -> tuple[bytes, list[bytes]]:
     root = _bytes(requirements)
     extras = [_bytes(path) for path in additional]
-    native_bytes = _bytes(native)
     if hashlib.sha256(root).hexdigest() != manifest["requirements_sha256"]:
         raise WheelhouseError("runtime declarations changed since operator review")
     if [hashlib.sha256(value).hexdigest() for value in extras] != manifest["additional_requirements_sha256"]:
         raise WheelhouseError("complete ordered release/gate declarations changed or omitted since operator review")
-    if hashlib.sha256(native_bytes).hexdigest() != manifest["native_lock_sha256"]:
-        raise WheelhouseError("native OMP lock changed since operator review")
-    native_document = _document(native_bytes)
-    if manifest["omp_source"] != {key: native_document.get(key) for key in manifest["omp_source"]}:
-        raise WheelhouseError("reviewed omp-rpc source differs from native OMP commit")
-    return root, extras, native_bytes
+    return root, extras
 
 
 def _output(path: Path) -> Path:
@@ -219,7 +215,7 @@ def _write(path: Path, value: bytes) -> None:
 def prepare(args) -> dict:
     context = target_context(args.target_context)
     manifest, raw = _review(args.manifest, args.review_sha256, context)
-    root, extras, native = _declaration_inputs(manifest, args.requirements, args.additional_requirements, args.omp_lock)
+    root, extras = _declaration_inputs(manifest, args.requirements, args.additional_requirements)
     wheel_directory = local_path(args.wheel_directory)
     expected = {entry["filename"] for entry in manifest["target"]["wheels"]}
     supplied = {path.name for path in wheel_directory.iterdir() if path.name.lower().endswith(".whl")}
@@ -232,7 +228,6 @@ def prepare(args) -> dict:
     try:
         _write(temporary / "REVIEWED_RUNTIME.json", raw)
         _write(temporary / "RUNTIME_WHEELS.lock", canonical(runtime_lock(manifest)))
-        _write(temporary / "OMP_ARTIFACT.lock", native)
         declarations = temporary / "declarations"
         declarations.mkdir()
         _write(declarations / "requirements.txt", root)
@@ -244,7 +239,7 @@ def prepare(args) -> dict:
         wheels = temporary / "wheelhouse"
         wheels.mkdir()
         with verified_wheelhouse(wheel_directory, declarations / "requirements.txt", temporary / "RUNTIME_WHEELS.lock",
-                                 temporary / "OMP_ARTIFACT.lock", context["environment"], set(context["tags"]),
+                                 context["environment"], set(context["tags"]),
                                  additional_requirements=additional) as identity:
             # Publish only authenticated snapshot bytes, never reread candidates.
             snapshot = identity["requirements"].parent
@@ -277,12 +272,10 @@ def candidate(args) -> dict:
                        "sha256": _digest(path), "source": None})
         if len(wheels) > 4096:
             raise WheelhouseError("too many candidate wheels")
-    native = _json(args.omp_lock)
     manifest = {"schema": REVIEW_SCHEMA, "approval": {"decision": "pending", "reference": None},
                 "requirements_sha256": _digest(args.requirements),
                 "additional_requirements_sha256": [_digest(path) for path in args.additional_requirements],
-                "native_lock_sha256": _digest(args.omp_lock),
-                "omp_source": {key: native.get(key) for key in ("repository", "repository_commit")},
+                "omp_source": dict(OMP_SOURCE),
                 "target": {**context, "wheels": wheels}}
     output = _output(args.output)
     descriptor, name = tempfile.mkstemp(prefix=".runtime-review-", dir=output.parent)
@@ -307,12 +300,11 @@ def validate_installed(args) -> dict:
     additional = [bundle / "declarations" / f"additional-{index:03d}.txt"
                   for index in range(len(manifest["additional_requirements_sha256"]))]
     requirements = bundle / "declarations/requirements.txt"
-    native = bundle / "OMP_ARTIFACT.lock"
-    _declaration_inputs(manifest, requirements, additional, native)
+    _declaration_inputs(manifest, requirements, additional)
     lock = bundle / "RUNTIME_WHEELS.lock"
     if _bytes(lock) != canonical(runtime_lock(manifest)):
         raise WheelhouseError("runtime lock differs from explicitly reviewed preparation manifest")
-    with verified_wheelhouse(bundle / "wheelhouse", requirements, lock, native,
+    with verified_wheelhouse(bundle / "wheelhouse", requirements, lock,
                              context["environment"], set(context["tags"]), additional_requirements=additional) as identity:
         verify_venv_interpreter(args.venv)
         verify_installed_runtime(args.venv, identity)
@@ -331,7 +323,6 @@ def main(argv=None) -> int:
         entry.add_argument("--requirements", type=Path, default=REPO / "requirements.txt")
         entry.add_argument("--additional-requirements", type=Path, action="append", default=[],
                            help="repeat for every explicitly reviewed release/gate declarations file, in review order")
-        entry.add_argument("--omp-lock", type=Path, default=REPO / "vendor/omp/OMP_ARTIFACT.lock")
         entry.add_argument("--target-context", type=Path, help="explicit exact cross-target context; defaults to this trusted base")
         if command == "prepare":
             entry.add_argument("--manifest", type=Path, required=True)

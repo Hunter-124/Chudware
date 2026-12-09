@@ -846,8 +846,8 @@ EMBEDDED PYTHON EVAL
   another tool. Forwarding helpers use a positional-only selector:
     async def cad(tool_name, /, **args):
   This leaves name= (and even tool_name=) available inside **args for the CAD tool.
-  The edit-part skill includes the complete checked transport helper. Its
-  details.xdev.inner is already decoded: structured results are objects or arrays,
+  The edit-part skill includes the complete checked transport helper. It returns the
+  result's details, already decoded: structured results are objects or arrays,
   while cad_guide and cad_skill results are plain text. Do not JSON-decode strings.
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
   results are at details._truncated.full_result.
@@ -857,9 +857,10 @@ EMBEDDED PYTHON EVAL
   not a second execution.
   Prefer summary/feature-filtered get_part reads; print only needed fields.
   Inspect diagnostic findings even when a completed validation reports ok:false.
-  Reading or writing an inactive CAD xd:// device enables it for the conversation,
-  subject to tool policy. Discover names with list_tool_categories. If explicitly using
-  enable_tools, wait for it to succeed before using that device in another call.
+  Running an inactive CAD tool (bash command or tool.<name>()) enables it for the
+  conversation, subject to tool policy; run it again afterwards. Discover names with
+  list_tool_categories. If explicitly using enable_tools, wait for it to succeed before
+  running that tool in another call.
 
 PRESENTATION & SAVE DISCIPLINE
   The part you create or edit opens in the viewport by itself, and only the newest AI
@@ -1619,9 +1620,8 @@ The bridge already decodes JSON objects/arrays; do not decode returned strings a
 ```python
 async def cad(tool_name, /, **args):
     import json
-    r = await tool.write({"path": "xd://" + tool_name, "content": json.dumps(args)})
-    if r.get("hasError"): raise RuntimeError(r.get("text", r))
-    v = r["details"]["xdev"]["inner"]
+    # A failed or refused call raises; ok:false is a normal reply, checked below.
+    v = (await getattr(tool, tool_name)(args))["details"]
     while True:
         if isinstance(v, dict) and "_truncated" in v:
             path = v["_truncated"].get("full_result")
@@ -2033,7 +2033,7 @@ def cad_guide_text(topic: str = "") -> str:
             "unchanged; conflicts remain for agent recovery. External file rewrites refresh "
             "open documents unless human edits need conflict resolution. Relative "
             "paths use the selected workspace, not the worker cwd.\n"
-            "The shared checked helper returns the already-decoded details.xdev.inner: "
+            "The shared checked helper returns the result's already-decoded details: "
             "cad_guide and cad_skill produce plain text, while structured tool results "
             "are objects or arrays. Do not JSON-decode returned strings. For diagnostic "
             "ok:false reports, inspect the findings without declaring them a pass."

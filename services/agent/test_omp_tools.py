@@ -1261,8 +1261,8 @@ class HostToolDispatchTests(unittest.TestCase):
         )
         result = dispatch_host_tool(binding, {"tools": ["measure_part"]}, None, None)
         self.assertEqual(result["added"], ["measure_part"])
-        self.assertIn("read xd://<tool_name>", result["tool_access"])
-        self.assertIn("write its JSON arguments", result["tool_access"])
+        self.assertIn("<tool_name> --help", result["tool_access"])
+        self.assertIn("<tool_name> - <<'JSON'", result["tool_access"])
         binding.context["enable_categories"] = lambda _tokens: {"ok": False, "error": "denied"}
         refused = dispatch_host_tool(binding, {"tools": ["measure_part"]}, None, None)
         self.assertEqual(refused, {"ok": False, "error": "denied"})
@@ -1295,8 +1295,8 @@ class HostToolDispatchTests(unittest.TestCase):
         self.assertIn("vessel_size", enabled_calls[0])
         self.assertTrue(result.startswith("[SKILL: piping-design"))
         self.assertIn("now loaded: duct_size, piping_solve", result)
-        self.assertIn("read xd://<tool_name>", result)
-        self.assertIn("write its JSON arguments", result)
+        self.assertIn("<tool_name> --help", result)
+        self.assertIn("<tool_name> - <<'JSON'", result)
 
         # A file inside the pack is reference reading, not a load: nothing mounts.
         dispatch_host_tool(skill, {"name": "piping-design", "path": "x.md"}, None, None)

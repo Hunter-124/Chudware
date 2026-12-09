@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { getBlobsDir } from "@oh-my-pi/pi-utils";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createSettingsHost } from "@oh-my-pi/pi-coding-agent/config/settings-ui";
-import { getSettingDef, getSettingsForTab, SETTING_TABS, type SettingDef, type SettingsDisplayEntry } from "@oh-my-pi/pi-tui/overlays/settings-defs";
+import { getSettingDef, getSettingsForTab, SETTING_TABS, type SettingDef, type SettingsDisplayEntry } from "@oh-my-pi/pi-coding-agent/config/settings-defs";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { findScopedSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
@@ -652,115 +652,119 @@ async function control(pi: ExtensionAPI, ctx: ExtensionContext, settings: Extens
   }
 }
 
+// The command words of a bash script: the first word of each simple command,
+// past leading variable assignments. Heredoc bodies are skipped, so JSON passed
+// on stdin is never mistaken for a command. Used only to refuse a run that
+// would race a same-batch enable, so an occasional miss is harmless.
+function commandNames(script: string): string[] {
+  const names: string[] = [];
+  let heredoc: string | undefined;
+  for (const line of script.split("\n")) {
+    if (heredoc !== undefined) {
+      if (line.trim() === heredoc) heredoc = undefined;
+      continue;
+    }
+    for (const match of line.matchAll(/(?:^|[;&|(`]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*([A-Za-z_][\w-]*)/g)) names.push(match[1]);
+    heredoc = /<<-?\s*['"]?([A-Za-z_]\w*)['"]?/.exec(line)?.[1];
+  }
+  return names;
+}
+
 export default async function cadExtension(pi: ExtensionAPI) {
   // Tool-call hooks run for the entire batch before execution. Never await an
   // enable here: doing so would prevent that same enable from starting.
-  const enabling = new Map<string, { names: Set<string>; failed: boolean }>();
-  const schemaReads = new Map<string, { name: string; signature: string; enable: { failed: boolean } }>();
+  const enabling = new Map<string, Set<string>>();
+  // Discoverable CAD tools run as commands inside OMP's `bash` (tools.commands).
+  // A bash run in the same batch as the enable_tools that mounts its command
+  // would race that enable, so refuse it; the model reruns it afterwards.
   pi.on("tool_call", (event, ctx) => {
     if (event.toolName === "enable_tools" && Array.isArray(event.input.tools)) {
-      enabling.set(event.toolCallId, {
-        names: new Set(event.input.tools.filter((name): name is string => typeof name === "string")),
-        failed: false,
-      });
+      enabling.set(event.toolCallId,
+        new Set(event.input.tools.filter((name): name is string => typeof name === "string")));
       return;
     }
-    if (event.toolName !== "read" && event.toolName !== "write") return;
-    const path = event.input.path;
-    const name = typeof path === "string" ? /^xd:\/\/([^/?#:]+)/.exec(path)?.[1] : undefined;
-    const descriptor = name && registered.get(name);
-    if (!name || !descriptor) return;
-    const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session;
-    if (!session || session.sessionManager !== ctx.sessionManager ||
-        session.getMountedXdevToolNames().includes(name) ||
-        session.agent.state.tools.some(tool => tool.name === name)) return;
-    const enable = [...enabling.values()].find(item => item.names.has(name));
-    if (!enable) return;
-    if (event.toolName === "write") {
-      return { block: true, reason: `Wait for enable_tools to succeed in an earlier turn, then write to xd://${name}.` };
-    }
-    schemaReads.set(event.toolCallId, { name, signature: descriptor.signature, enable });
-  });
-  pi.on("tool_result", async (event, ctx) => {
-    if (event.toolName === "enable_tools") {
-      const pending = enabling.get(event.toolCallId);
-      if (pending) {
-        const details = event.details as { ok?: boolean } | undefined;
-        pending.failed = event.isError || details?.ok === false;
-        enabling.delete(event.toolCallId);
-      }
-      return;
-    }
-    if (event.toolName !== "read" && event.toolName !== "write") return;
-    const pending = schemaReads.get(event.toolCallId);
-    schemaReads.delete(event.toolCallId);
-    const path = event.input.path;
-    const name = typeof path === "string" ? /^xd:\/\/([^/?#:]+)$/.exec(path)?.[1] : undefined;
-    if (!name || !event.content.some(block => block.type === "text" &&
-        (block.text.startsWith(`No such tool: xd://${name}.`) ||
-         block.text.startsWith(`No such tool device: xd://${name}.`) ||
-         block.text === "xd:// is not mounted in this session."))) return;
-    if (pending && !pending.enable.failed) {
-      const descriptor = JSON.parse(pending.signature) as Descriptor;
-      return { isError: false, content: [{ type: "text", text:
-        `xd://${name}\n\n${descriptor.description}\n\nJSON parameter schema:\n` +
-        `${JSON.stringify(descriptor.input_schema, null, 2)}\n\n` +
-        `Wait for enable_tools to succeed before writing JSON to xd://${name}.` }] };
-    }
+    if (event.toolName !== "bash" || typeof event.input.command !== "string" || !enabling.size) return;
+    const pending = new Set([...enabling.values()].flatMap(names => [...names]));
     const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session;
     if (!session || session.sessionManager !== ctx.sessionManager) return;
-    const fail = (message: string) => ({ isError: true, content: [{ type: "text" as const, text: message }] });
-    try {
-      let known = registered.has(name);
-      if (!known) {
-        const catalog = session.getToolByName("list_tool_categories");
-        if (!catalog) throw new Error("CAD tool catalog unavailable");
-        const result = await catalog.execute(`${event.toolCallId}-catalog`, { query: name, limit: 100 });
-        const details = result.details as { ok?: boolean; tools?: Array<{ name?: string }> } | undefined;
-        if (!details?.ok || !Array.isArray(details.tools)) throw new Error("CAD tool catalog unavailable");
-        known = details.tools.some(tool => tool.name === name);
-      }
-      if (!known) {
-        const distance = (a: string, b: string) => {
-          let row = Array.from({ length: b.length + 1 }, (_, i) => i);
-          for (let i = 0; i < a.length; i++) {
-            const next = [i + 1];
-            for (let j = 0; j < b.length; j++)
-              next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + (a[i] === b[j] ? 0 : 1)));
-            row = next;
-          }
-          return row[b.length];
-        };
-        const opKinds = ["add_feature", "edit_feature", "delete_feature", "set_suppressed", "reorder_feature", "rename",
-          "set_folder", "copy_feature", "asm_delete_component"];
-        if (opKinds.includes(name))
-          return fail(`\`${name}\` is an op inside add_features(ops=[{op:"${name}"}]), not a tool.`);
-        const suggestions = [...registered.keys()].map(candidate => ({ candidate, score: candidate.includes(name) || name.includes(candidate) ? -1 : distance(name, candidate) }))
-          .sort((a, b) => a.score - b.score || a.candidate.localeCompare(b.candidate))
-          .slice(0, 3).map(item => item.candidate);
-        return fail(`Unknown CAD tool xd://${name}.${suggestions.length ? ` Closest: ${suggestions.join(", ")}.` : ""} Use list_tool_categories to discover tools.`);
-      }
-      const enable = session.getToolByName("enable_tools");
-      if (!enable) throw new Error("CAD tool activation unavailable");
-      const enabled = await enable.execute(`${event.toolCallId}-enable`, { tools: [name] });
-      const details = enabled.details as { ok?: boolean; error?: string; reason?: string } | undefined;
-      if (enabled.isError || details?.ok !== true)
-        return fail(details?.error || details?.reason || enabled.content.filter(block => block.type === "text").map(block => block.text).join("\n") || "CAD tool activation failed");
-      if (!session.getMountedXdevToolNames().includes(name) &&
-          !session.agent.state.tools.some(tool => tool.name === name)) {
-        return fail(`Tool ${name} is unavailable under the current tool policy.`);
-      }
-      const transport = session.getToolByName(event.toolName);
-      if (!transport) throw new Error("CAD device transport unavailable");
-      const result = await transport.execute(`${event.toolCallId}-retry`, event.input);
-      return { content: result.content, details: result.details, isError: !!result.isError };
-    } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
+    const name = commandNames(event.input.command).find(candidate => pending.has(candidate) &&
+      registered.has(candidate) && !session.getMountedToolCommandNames().includes(candidate) &&
+      !session.agent.state.tools.some(tool => tool.name === candidate));
+    if (name) {
+      return { block: true, reason: `enable_tools is enabling ${name} in this same turn; ` +
+        `once it succeeds, run \`${name} --help\` and then the command.` };
     }
   });
+  // A CAD tool that is not enabled is not a bash command and not an Eval tool:
+  // the call fails with "command not found" or "registered but not available".
+  // Enable it for the conversation (subject to tool policy) and tell the model to
+  // run it again. Never rerun it here: the failed bash script or Eval cell may
+  // have done other work that must not repeat.
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.toolName === "enable_tools") {
+      enabling.delete(event.toolCallId);
+      return;
+    }
+    if (event.toolName !== "bash" && event.toolName !== "eval") return;
+    const text = event.content.filter(block => block.type === "text").map(block => block.text).join("\n");
+    const missing = event.toolName === "bash"
+      ? [...text.matchAll(/(?:^|\n)(?:[^\n:]*: )?(?:line \d+: )?([A-Za-z_][\w-]*): command not found/g)].map(match => match[1])
+      : [...text.matchAll(/(?:registered but not available in this session|Unknown tool from js runtime): ([A-Za-z_][\w-]*)/g)].map(match => match[1]);
+    const names = [...new Set(missing)];
+    if (!names.length) return;
+    const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session;
+    if (!session || session.sessionManager !== ctx.sessionManager) return;
+    const notes: string[] = [];
+    for (const name of names) {
+      const note = await enableMissing(session, name, `${event.toolCallId}-${name}`);
+      if (note) notes.push(note);
+    }
+    if (!notes.length) return;
+    return { content: [...event.content, { type: "text" as const, text: `\n[Chudware] ${notes.join("\n[Chudware] ")}` }],
+      details: event.details, isError: event.isError };
+  });
+  // Explain a missing command that names a CAD tool or a CAD op; anything else
+  // (an ordinary shell command) is left alone.
+  async function enableMissing(session: any, name: string, callId: string): Promise<string | undefined> {
+    const opKinds = ["add_feature", "edit_feature", "delete_feature", "set_suppressed", "reorder_feature", "rename",
+      "set_folder", "copy_feature", "asm_delete_component"];
+    if (opKinds.includes(name)) return `\`${name}\` is an op inside add_features(ops=[{op:"${name}"}]), not a tool.`;
+    if (!registered.has(name)) {
+      const distance = (a: string, b: string) => {
+        let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+        for (let i = 0; i < a.length; i++) {
+          const next = [i + 1];
+          for (let j = 0; j < b.length; j++)
+            next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + (a[i] === b[j] ? 0 : 1)));
+          row = next;
+        }
+        return row[b.length];
+      };
+      const close = [...registered.keys()].map(candidate => ({ candidate, score: distance(name, candidate) }))
+        .filter(item => item.score <= 2).sort((a, b) => a.score - b.score || a.candidate.localeCompare(b.candidate))
+        .slice(0, 3).map(item => item.candidate);
+      return close.length ? `\`${name}\` is not a CAD tool. Closest: ${close.join(", ")}. Use list_tool_categories to discover tools.` : undefined;
+    }
+    if (session.getMountedToolCommandNames().includes(name) || session.agent.state.tools.some((tool: any) => tool.name === name))
+      return undefined;
+    try {
+      const enable = session.getToolByName("enable_tools");
+      if (!enable) throw new Error("CAD tool activation unavailable");
+      const enabled = await enable.execute(`${callId}-enable`, { tools: [name] });
+      const details = enabled.details as { ok?: boolean; error?: string; reason?: string } | undefined;
+      if (enabled.isError || details?.ok !== true) {
+        return `${name} could not be enabled: ${details?.error || details?.reason ||
+          enabled.content.filter((block: any) => block.type === "text").map((block: any) => block.text).join(" ") || "CAD tool activation failed"}`;
+      }
+      if (!session.getMountedToolCommandNames().includes(name) && !session.agent.state.tools.some((tool: any) => tool.name === name))
+        return `Tool ${name} is unavailable under the current tool policy.`;
+      return `${name} was not enabled, so that call did not run. It is enabled now: run \`${name} --help\` for its arguments, then run it again.`;
+    } catch (error) {
+      return `${name} could not be enabled: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
   pi.on("turn_end", () => {
     enabling.clear();
-    schemaReads.clear();
   });
   // OMP's omitted Eval deadline is 30s, shorter than CAD's 45s synchronous
   // solve-to-job handoff. Use the supported input-revision hook so the effective
@@ -772,10 +776,10 @@ export default async function cadExtension(pi: ExtensionAPI) {
     }
   });
   // OMP's Eval description renders the live bridge names, including mounted
-  // devices. A mount would therefore rewrite the provider tool array even
+  // tool commands. A mount would therefore rewrite the provider tool array even
   // when Eval's schema and the system prompt are unchanged. Keep the provider
   // description independent of that changing roster; enabled tools announce
-  // their names and xd:// schema access in the enable_tools result instead.
+  // their names and `<name> --help` usage in the enable_tools result instead.
   pi.on("before_provider_request", event => {
     const payload = event.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
@@ -787,9 +791,10 @@ export default async function cadExtension(pi: ExtensionAPI) {
       const item = tool as Record<string, unknown>;
       if ((item.name !== "eval" && item.name !== "_eval") || typeof item.description !== "string") return tool;
       const description = item.description.replace(/^Session tool names: [^\n]*$/m,
-        "Enabled session tools are available via `tool.<name>`; read their xd:// documentation for schemas. " +
+        "Enabled session tools are available via `await tool.<name>(args)`, which returns {text, details}; " +
+        "run `<name> --help` in bash for a tool's arguments. " +
         "tool.X failing with 'registered but not available' means call enable_tools(tools=[...]) first. " +
-        "A refused call returns {ok:false, error, ...}: check ok first; oversized results are at details._truncated.full_result.");
+        "A refused CAD call returns details {ok:false, error, ...}: check ok first; oversized results are at details._truncated.full_result.");
       if (description === item.description) return tool;
       changed = true;
       return { ...item, description };
@@ -880,43 +885,34 @@ export default async function cadExtension(pi: ExtensionAPI) {
     registered.set(tool.name, { signature, loadMode });
   }
   // A non-forced OMP update preserves its base prompt and announces mount
-  // deltas. If that base already advertises a tool that is now unavailable,
+  // deltas. If that base already advertises a CAD tool that is now unavailable,
   // however, retaining it would leave a stale catalog. Examine only the
-  // runtime-generated inventory/device sections, not arbitrary project text.
+  // runtime-generated inventory/command sections, not arbitrary project text,
+  // and only names this extension registered.
   function stalePromptCatalog(prompt: readonly string[], topLevel: ReadonlySet<string>, mounted: ReadonlySet<string>): boolean {
-    let section: "inventory" | "devices" | undefined;
-    let inlineDevice: string | undefined;
+    let section: "inventory" | "commands" | undefined;
     let catalogList = false;
     for (const line of (prompt[0] ?? "").split("\n")) {
-      if (section === "devices" && inlineDevice) {
-        if (line === `Execute by writing JSON to xd://${inlineDevice}.`) {
-          if (!mounted.has(inlineDevice)) return true;
-          inlineDevice = undefined;
-        }
-        continue;
-      }
       if (line === "# Tool Inventory") { section = "inventory"; catalogList = false; continue; }
-      if (line === "# xd:// Tool Devices") { section = "devices"; catalogList = false; continue; }
-      if (line.startsWith("§ ") || line.startsWith("# ")) {
+      if (line === "# Tool Commands") { section = "commands"; catalogList = false; continue; }
+      if (line.startsWith("§ ") || line.startsWith("⁂ ") || line.startsWith("# ")) {
         section = undefined;
         catalogList = false;
         continue;
       }
       if (section === "inventory") {
+        // `- label: \`name\``, a `type name = (` declaration, or OMP 19's default
+        // single comma-separated line of names.
         const compact = /^- (?:[^`]*: )?`([^`]+)`$/.exec(line);
         const declaration = /^type (\S+) = \(/.exec(line);
-        const name = compact?.[1] ?? declaration?.[1];
-        if (name && !topLevel.has(name)) return true;
-      } else if (section === "devices") {
-        if (line === "## Additional devices (docs on demand)") { catalogList = true; continue; }
-        if (catalogList) {
-          const entry = /^- xd:\/\/(\S+) — /.exec(line);
-          if (entry && !mounted.has(entry[1])) return true;
-          if (!line) catalogList = false;
-          continue;
-        }
-        const heading = /^## (\S+)(?: — .+)?$/.exec(line);
-        if (heading) inlineDevice = heading[1];
+        const names = compact || declaration ? [(compact ?? declaration)![1]]
+          : /^[A-Za-z_][\w-]*(?:, [A-Za-z_][\w-]*)*$/.test(line) ? line.split(", ") : [];
+        if (names.some(name => registered.has(name) && !topLevel.has(name))) return true;
+      } else if (section === "commands") {
+        if (line === "## More commands (help on demand)") { catalogList = true; continue; }
+        const entry = catalogList ? /^- `([^`]+)` — /.exec(line) : /^## ([A-Za-z_][\w-]*)$/.exec(line);
+        if (catalogList && !line) catalogList = false;
+        if (entry && registered.has(entry[1]) && !mounted.has(entry[1])) return true;
       }
     }
     return false;
@@ -938,12 +934,17 @@ export default async function cadExtension(pi: ExtensionAPI) {
     }
     // OMP can revive a child with an explicit toolNames list but without the
     // saved mounted partition. Its SDK pins those startup names top-level for
-    // the lifetime of that session; they remain callable through xd://.
+    // the lifetime of that session; they stay callable as top-level tools.
     const childPinned = new Set(ctx.agent.kind === "sub"
       ? session.agent.state.tools.filter(tool => registered.get(tool.name)?.loadMode === "discoverable")
         .map(tool => tool.name)
       : []);
-    const wantsMount = (name: string) => registered.get(name)?.loadMode === "discoverable" && !childPinned.has(name);
+    // Discoverable tools become bash commands only while bash is enabled and
+    // tools.commands is on; otherwise OMP keeps every enabled tool top-level.
+    const mountsCommands = () => session.getEnabledToolNames().includes("bash") &&
+      lookup("tools.commands")?.get(session.settings) !== false;
+    const wantsMount = (name: string) => mountsCommands() &&
+      registered.get(name)?.loadMode === "discoverable" && !childPinned.has(name);
     if (ctx.agent.kind === "sub") {
       // The child admission checks below use this same owning session.
       let preparing = false;
@@ -1011,7 +1012,7 @@ export default async function cadExtension(pi: ExtensionAPI) {
         const priorNames = new Set(registered.keys());
         const nextNames = new Set(next.tools.map(tool => tool.name));
         const currentEnabled = new Set(session.getEnabledToolNames());
-        const currentMounted = new Set(session.getMountedXdevToolNames());
+        const currentMounted = new Set(session.getMountedToolCommandNames());
         const selected = next.tools.filter(tool => tool.active !== false);
         const selectedNames = new Set(selected.map(tool => tool.name));
         const drifted = next.tools.some(tool =>
@@ -1033,7 +1034,7 @@ export default async function cadExtension(pi: ExtensionAPI) {
           // await is also the registration and enable_tools return barrier.
           await session.setActiveToolPresentation(enabled, mounted);
           const actualEnabled = new Set(session.getEnabledToolNames());
-          const actualMounted = new Set(session.getMountedXdevToolNames());
+          const actualMounted = new Set(session.getMountedToolCommandNames());
           if (next.tools.some(tool =>
             actualEnabled.has(tool.name) !== selectedNames.has(tool.name) ||
             actualMounted.has(tool.name) !== (selectedNames.has(tool.name) && wantsMount(tool.name))) ||

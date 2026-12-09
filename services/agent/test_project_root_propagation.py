@@ -46,8 +46,8 @@ export default function (pi) {
         if (!evalTool) throw new Error("Eval unavailable for " + label);
         const part = `parts/${label}.draw+`;
         const figure = `figures/${label}.png`;
-        const py = `import json\na = await tool.write({"path": "xd://export_part", "content": json.dumps({"fmt": "draw+", "doc_id": "dwg", "path": ${JSON.stringify(part)}})})\nassert a["details"]["xdev"]["inner"]["ok"], a\nb = await tool.write({"path": "xd://render_part", "content": json.dumps({"doc_id": "dwg", "save_path": ${JSON.stringify(figure)}})})\nassert b["details"]["xdev"]["inner"]["ok"], b\nprint("root-eval-ok")`;
-        const js = `const a = await tool.write({path: "xd://export_part", content: JSON.stringify({fmt: "draw+", doc_id: "dwg", path: ${JSON.stringify(part)}})});\nif (!a.details.xdev.inner.ok) throw new Error(JSON.stringify(a));\nconst b = await tool.write({path: "xd://render_part", content: JSON.stringify({doc_id: "dwg", save_path: ${JSON.stringify(figure)}})});\nif (!b.details.xdev.inner.ok) throw new Error(JSON.stringify(b));\nprint("child-eval-ok");`;
+        const py = `a = await tool.export_part({"fmt": "draw+", "doc_id": "dwg", "path": ${JSON.stringify(part)}})\nassert a["details"]["ok"], a\nb = await tool.render_part({"doc_id": "dwg", "save_path": ${JSON.stringify(figure)}})\nassert b["details"]["ok"], b\nprint("root-eval-ok")`;
+        const js = `const a = await tool.export_part({fmt: "draw+", doc_id: "dwg", path: ${JSON.stringify(part)}});\nif (!a.details.ok) throw new Error(JSON.stringify(a));\nconst b = await tool.render_part({doc_id: "dwg", save_path: ${JSON.stringify(figure)}});\nif (!b.details.ok) throw new Error(JSON.stringify(b));\nprint("child-eval-ok");`;
         const result = await evalTool.execute(`${label}-eval`, {
           language, code: language === "py" ? py : js, timeout: 60,
         });
@@ -74,7 +74,7 @@ def test_installed_omp_root_and_child_eval_keep_selected_project(tmp_path, monke
     from services.agent import config
     from services.agent.omp_bridge import ExtensionBridge
     from services.agent.omp_host import (
-        CAD_SESSION_TOOLS, _binary_supports_flag, _CAD_MEMORY_SETTINGS, _CAD_SESSION_SETTINGS,
+        CAD_SESSION_TOOLS, _binary_supports_flag, _NO_MCP_ARGS, _CAD_MEMORY_SETTINGS, _CAD_SESSION_SETTINGS,
     )
     from services.agent.omp_tools import build_host_tools
     from services.mcp import cad_exchange_tools, cad_render_tools, core_bridge
@@ -92,6 +92,8 @@ def test_installed_omp_root_and_child_eval_keep_selected_project(tmp_path, monke
                            ("XDG_DATA_HOME", tmp_path / "data"),
                            ("XDG_CACHE_HOME", tmp_path / "cache")):
         monkeypatch.setenv(key, str(directory))
+    # The runtime refuses to start without a selectable model; no request is ever sent.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder")
     monkeypatch.setattr(config, "get_tool_options", lambda *_: {})
     monkeypatch.setattr(config, "tool_timeout_s_default", lambda: 0)
     monkeypatch.setattr(cad_exchange_tools, "_doc", lambda doc_id=None: doc_id or "dwg")
@@ -145,9 +147,7 @@ def test_installed_omp_root_and_child_eval_keep_selected_project(tmp_path, monke
     overlay = tmp_path / "settings.yml"
     overlay.write_text(_CAD_SESSION_SETTINGS + _CAD_MEMORY_SETTINGS["off"], encoding="utf-8")
     binary = str(Path(configured).expanduser().resolve(strict=True))
-    extra = ["--no-lsp"]
-    if _binary_supports_flag(binary, "--no-mcp"):
-        extra.append("--no-mcp")
+    extra = ["--no-lsp", *_NO_MCP_ARGS]
     if _binary_supports_flag(binary, "--config"):
         extra.extend(["--config", str(overlay)])
     extra.extend(["--no-extensions", "--trusted-extension",
@@ -180,7 +180,8 @@ def test_installed_omp_root_and_child_eval_keep_selected_project(tmp_path, monke
             assert (root / "parts" / f'{row["label"]}.draw+').read_bytes() == b"fixture drawing"
             assert (root / "figures" / f'{row["label"]}.png').is_file()
         assert [call[0] for call in calls] == ["export_part", "render_part"] * 2
-        assert all(call[3].startswith("js-write-") for call in calls)
+        # OMP 19 names an Eval-bridged call js-<tool>-<uuid>.
+        assert all(call[3].startswith(f"js-{call[0]}-") for call in calls), calls
         assert [call[1] for call in calls] == [rows[0]["agent"]["id"]] * 2 + [rows[1]["agent"]["id"]] * 2
         assert calls[2][2] == calls[3][2] == rows[0]["agent"]["id"]
         assert not (tmp_path / "parts").exists()

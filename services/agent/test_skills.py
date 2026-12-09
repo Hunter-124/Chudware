@@ -12,19 +12,30 @@ import pytest
 from services.agent import skills as sk
 from services.mcp.cad_guide import cad_guide_text
 
+
+class _EvalTool:
+    """OMP 19's Eval bridge: ``await tool.<name>(args)`` returns ``{text, details}``."""
+
+    def __init__(self, call):
+        self._call = call
+
+    def __getattr__(self, name):
+        async def run(args):
+            return {"text": "", "details": await self._call(name, args)}
+        return run
+
 def test_edit_part_helper_recovers_spilled_text(tmp_path):
     import asyncio
     import json
-    from types import SimpleNamespace
 
     code = cad_guide_text("eval-helper").split("```python\n", 1)[1].split("\n```", 1)[0]
     saved = tmp_path / 'reply "quoted".json'
     saved.write_text(json.dumps("complete guide"), encoding="utf-8")
     notice = ("\n\n[TRUNCATED: original text is 100 UTF-8 bytes; full_result="
               + json.dumps(str(saved)) + "; load the complete JSON string]")
-    async def write(_):
-        return {"details": {"xdev": {"inner": "prefix" + notice}}}
-    namespace = {"tool": SimpleNamespace(write=write)}
+    async def call(_name, _args):
+        return "prefix" + notice
+    namespace = {"tool": _EvalTool(call)}
     exec(code, namespace)
     assert asyncio.run(namespace["cad"]("cad_guide", topic="edit_part")) == "complete guide"
 
@@ -32,37 +43,35 @@ def test_edit_part_helper_recovers_spilled_text(tmp_path):
 def test_edit_part_helper_returns_auto_backgrounded_receipt():
     import asyncio
     import json
-    from types import SimpleNamespace
 
     code = cad_guide_text("eval-helper").split("```python\n", 1)[1].split("\n```", 1)[0]
     receipt = {"ok": True, "auto_backgrounded": True, "job_id": "job-1", "status": "running"}
     calls = []
 
-    async def write(request):
-        calls.append((request["path"], json.loads(request["content"])))
-        return {"details": {"xdev": {"inner": receipt}}}
+    async def call(name, args):
+        calls.append((name, args))
+        return receipt
 
-    namespace = {"tool": SimpleNamespace(write=write)}
+    namespace = {"tool": _EvalTool(call)}
     exec(code, namespace)
     assert asyncio.run(namespace["cad"]("add_features", name="part")) == receipt
-    assert calls == [("xd://add_features", {"name": "part"})]
+    assert calls == [("add_features", {"name": "part"})]
 
 
 @pytest.mark.parametrize("failed", [False, True])
 def test_edit_part_helper_checks_spilled_structured_result(tmp_path, failed):
     import asyncio
     import json
-    from types import SimpleNamespace
 
     code = cad_guide_text("eval-helper").split("```python\n", 1)[1].split("\n```", 1)[0]
     result = {"ok": not failed, "error": "batch rejected"} if failed else {"ok": True, "features": [{"id": "f1"}]}
     saved = tmp_path / "result.json"
     saved.write_text(json.dumps(result), encoding="utf-8")
 
-    async def write(_):
-        return {"details": {"xdev": {"inner": {"_truncated": {"full_result": str(saved)}}}}}
+    async def call(_name, _args):
+        return {"_truncated": {"full_result": str(saved)}}
 
-    namespace = {"tool": SimpleNamespace(write=write)}
+    namespace = {"tool": _EvalTool(call)}
     exec(code, namespace)
     if failed:
         with pytest.raises(RuntimeError) as exc:
@@ -74,15 +83,14 @@ def test_edit_part_helper_checks_spilled_structured_result(tmp_path, failed):
 
 def test_edit_part_helper_raises_failed_reply():
     import asyncio
-    from types import SimpleNamespace
 
     code = cad_guide_text("eval-helper").split("```python\n", 1)[1].split("\n```", 1)[0]
     failure = {"ok": False, "status": "done", "result": {"ok": False, "error": "batch rejected"}}
 
-    async def write(request):
-        return {"details": {"xdev": {"inner": failure}}}
+    async def call(_name, _args):
+        return failure
 
-    namespace = {"tool": SimpleNamespace(write=write)}
+    namespace = {"tool": _EvalTool(call)}
     exec(code, namespace)
     with pytest.raises(RuntimeError) as exc:
         asyncio.run(namespace["cad"]("add_features"))

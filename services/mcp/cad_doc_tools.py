@@ -8010,7 +8010,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         "primitives", "transform", "regions" (centroid), "material" and
         "asm_edit_component" cover the conventions agents most often got wrong.
         "add_features" returns the complete mutation reference. The result is text;
-        embedded Eval's details.xdev.inner is already decoded, not JSON to parse.
+        embedded Eval's tool.cad_guide() details are already decoded, not JSON to parse.
         Hyphens and underscores are interchangeable in topics (edit-part = edit_part).
         "feature_history" covers insertion, reorder and rollback with exact op shapes.
         "sketch_fully_define", "sketch_add_constraint", "sketch_set_dim", "check_sketch"

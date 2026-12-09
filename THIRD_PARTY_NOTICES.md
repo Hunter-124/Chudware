@@ -33,7 +33,6 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | [`extern/glad/LICENSE`](extern/glad/LICENSE) | glad-generated OpenGL loader and `KHR/khrplatform.h` |
 | [`extern/mapbox/LICENSE`](extern/mapbox/LICENSE) | `earcut.hpp` |
 | [`vendor/sldprt/LICENSE`](vendor/sldprt/LICENSE), [`vendor/sldprt/NOTICE`](vendor/sldprt/NOTICE) | sldprt native SolidWorks reader |
-| [`vendor/omp/OMP-LICENSE`](vendor/omp/OMP-LICENSE), [`vendor/omp/OMP-THIRD-PARTY-NOTICES.txt`](vendor/omp/OMP-THIRD-PARTY-NOTICES.txt) | Official OMP agent runtime and its bundled dependencies |
 | `core/firmware/renode/TimedSTM32CAN.cs`, `core/firmware/templates_embedded.cpp` | Renode-derived material (MIT text inline) |
 | `services/civil/data/epanet_net1.inp` | EPANET, WNTR and NumPy notices (inline) |
 | [License texts for adapted code](#license-texts-for-adapted-code) (below) | NumPy, PCG64, Julia and ezdxf code adapted into first-party files |
@@ -79,15 +78,15 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 ## 2. Agent runtime (Oh My Pi)
 
 The optional native online-agent runtime is the official MIT-licensed Oh My Pi,
-run as a separate process. Source revision, native binary URLs and SHA-256 digests,
-and notice digests are recorded in `vendor/omp/OMP_ARTIFACT.lock`. Preserve both
-locked notices with any payload containing the runtime. The recommended browser
-container ships neither the binary nor the optional SDK.
+run as a separate process. Chudware does not redistribute it: it uses the user's
+official `omp` install, or installs the latest stable release from omp's own build
+service (SHA-256-checked) and keeps it current with omp's updater. The omp binary
+carries its own license and third-party notices. The self-hosted browser container
+installs the official release at image build time.
 
 | Component | Version | License (SPDX) | How incorporated | Upstream |
 |---|---|---|---|---|
-| Oh My Pi (`omp`) | 18.13.3, commit `413d278a87a69b453efabf8d1fedb9940385e8c6` | MIT | pinned prebuilt executable, separate RPC subprocess | https://github.com/can1357/oh-my-pi |
-| Bundled runtime and packages | as included in OMP 18.13.3 | see `vendor/omp/OMP-THIRD-PARTY-NOTICES.txt` | inside the executable | see locked notices |
+| Oh My Pi (`omp`) | 19.4.9 or newer | MIT | separately installed official executable, separate RPC subprocess; not redistributed | https://github.com/can1357/oh-my-pi |
 | omp-rpc | 0.1.0 | MIT | Python SDK built from the immutable hash-pinned upstream source archive in `requirements.txt` | https://github.com/can1357/oh-my-pi |
 
 ## 3. Python runtime packages (`requirements.txt`)

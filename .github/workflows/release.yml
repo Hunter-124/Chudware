@@ -165,14 +165,6 @@ jobs:
             -r requirements.txt -r packaging/requirements-release.txt
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
 
-      - name: Fetch the pinned OMP runtime
-        run: |
-          set -euo pipefail
-          "${CHUDWARE_RELEASE_PYTHON}" scripts/pin_omp.py ensure --target linux-x86_64 \
-            --cache-dir "${RUNNER_TEMP}/omp" > "${RUNNER_TEMP}/omp.json"
-          omp_bin="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["path"])' "${RUNNER_TEMP}/omp.json")"
-          echo "CHUDWARE_OMP_BIN=${omp_bin}" >> "$GITHUB_ENV"
-
       - name: Build core and host at the release version
         run: |
           set -euo pipefail
@@ -212,19 +204,17 @@ jobs:
             --protected-assets-dir "${HOST_BUILD_DIR}/generated/protected-assets" \
             --host-bin "${HOST_BUILD_DIR}/bin/chudware" \
             --hostd-bin "build/${CORE_PRESET}/bin/chudware-hostd" \
-            --libchudware-bin "build/${CORE_PRESET}/bin/libchudware.so" \
-            --omp-bin "${CHUDWARE_OMP_BIN}"
+            --libchudware-bin "build/${CORE_PRESET}/bin/libchudware.so"
 
           # The finalizer re-checks the test results and locked inputs bound here.
           cp "${RUNNER_TEMP}/test-results/"* "${out}/"
-          mkdir -p "${out}/packaging" "${out}/vendor/omp"
+          mkdir -p "${out}/packaging"
           cp CMakePresets.json "${out}/CMakePresets.json"
           cp packaging/requirements-release.txt "${out}/packaging/requirements-release.txt"
-          cp vendor/omp/OMP_ARTIFACT.lock "${out}/vendor/omp/OMP_ARTIFACT.lock"
           python3 - "${out}" <<'PY'
           import hashlib, json, os, pathlib, sys
           root = pathlib.Path(sys.argv[1])
-          names = ('CMakePresets.json', 'packaging/requirements-release.txt', 'vendor/omp/OMP_ARTIFACT.lock',
+          names = ('CMakePresets.json', 'packaging/requirements-release.txt',
                    'test-results.json', 'core-junit.xml', 'host-junit.xml', 'core-ctest.log', 'host-ctest.log')
           handoff = {
               'schema': 'chudware-offline-handoff-v1',
@@ -476,14 +466,6 @@ jobs:
           & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Fetch the pinned OMP runtime
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $evidence = & $env:CHUDWARE_RELEASE_PYTHON scripts\pin_omp.py ensure --target windows-x86_64 `
-            --cache-dir (Join-Path $env:RUNNER_TEMP 'omp')
-          $omp = ($evidence | ConvertFrom-Json).path
-          "CHUDWARE_OMP_BIN=$omp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
       - name: Seed the pinned ONNX Runtime archive
         uses: ./.github/actions/seed-onnxruntime
         with:
@@ -576,7 +558,6 @@ jobs:
             --host-bin $hostBin --hostd-bin $hostdBin `
             --worker-bin "$sidecars/chudware-worker.exe" `
             --mcp-bin "$sidecars/chudware-mcp.exe" `
-            --omp-bin "$sidecars/omp.exe" `
             --uninstall-helper-bin "$env:HOST_BUILD_DIR/bin/chudware-uninstall-helper.exe"
           $request = Get-ChildItem -Path $out -Recurse -Filter 'payload-manifest.v1.preimage' | Select-Object -First 1
           if (-not $request) { throw 'payload signing preimage missing' }
@@ -652,14 +633,6 @@ jobs:
           "${venv}/bin/python" -m pip install --disable-pip-version-check \
             -r requirements.txt -r packaging/requirements-release.txt
           echo "CHUDWARE_RELEASE_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
-
-      - name: Fetch the pinned OMP runtime
-        run: |
-          set -euo pipefail
-          "${CHUDWARE_RELEASE_PYTHON}" scripts/pin_omp.py ensure --target "macos-${RELEASE_ARCH}" \
-            --cache-dir "${RUNNER_TEMP}/omp" > "${RUNNER_TEMP}/omp.json"
-          omp_bin="$("${CHUDWARE_RELEASE_PYTHON}" -c 'import json,sys; print(json.load(open(sys.argv[1]))["path"])' "${RUNNER_TEMP}/omp.json")"
-          echo "CHUDWARE_OMP_BIN=${omp_bin}" >> "$GITHUB_ENV"
 
       - name: Import the signing certificate and notarization credentials
         id: signing
@@ -737,7 +710,7 @@ jobs:
           out="${RUNNER_TEMP}/prepared"
           mkdir -p "${out}"
           packaging/macos/build_app.sh --prepare-signing \
-            --key-id "${CHUDWARE_RELEASE_KEY_ID}" --omp-bin "${CHUDWARE_OMP_BIN}" --out "${out}"
+            --key-id "${CHUDWARE_RELEASE_KEY_ID}" --out "${out}"
           request="$(find "${out}" -type f -name '*payload-signing-request.bin' -print -quit)"
           test -s "${request}" || { echo '::error::payload signing request missing'; exit 1; }
           "${CHUDWARE_RELEASE_PYTHON}" packaging/ci_sign.py --expect-public-key "${CHUDWARE_RELEASE_PUBLIC_KEY}" \

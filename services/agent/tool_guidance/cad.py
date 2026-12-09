@@ -357,7 +357,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "2D sketch operations such as 'sketch_fully_define' resolve to 'sketch'. "
             "Hyphens and underscores are interchangeable. 'overview' and 'ops' contain "
             "the full cheatsheet; 'add_features' is the complete mutation reference. "
-            "The reply is plain text; Eval's details.xdev.inner is already decoded. "
+            "The reply is plain text; Eval's tool.cad_guide() result has it, already decoded, in details. "
             "A refused call returns {ok:false, error, ...}: check ok first; oversized results are at "
             "details._truncated.full_result. If tool.X fails with 'registered but not available', "
             "call enable_tools(tools=[...]) first. "
@@ -372,7 +372,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "the first tool of that workflow (cad_skill(name=\"assembly-merge\") "
             "before import_part on foreign CAD, cad_skill(name=\"simulate\") before "
             "an FEA release run). path=\"<file>\" reads a resource inside the pack. "
-            "The reply is plain text; use Eval's already-decoded details.xdev.inner directly."
+            "The reply is plain text; use the already-decoded details of Eval's tool.cad_skill() result directly."
         ),
     },
     "check_feature_overlap": {

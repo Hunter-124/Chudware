@@ -44,12 +44,6 @@
 !scripts/
 !scripts/check_web_parity.py
 !scripts/test_suites.json
-!scripts/pin_omp.py
-!vendor/
-!vendor/omp/
-!vendor/omp/OMP_ARTIFACT.lock
-!vendor/omp/OMP-LICENSE
-!vendor/omp/OMP-THIRD-PARTY-NOTICES.txt
 # Runtime-only helpers are copied after compilation, not into its cache key.
 !web/
 !web/gateway/

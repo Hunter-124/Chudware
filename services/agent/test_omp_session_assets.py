@@ -369,14 +369,12 @@ finally:
 def test_official_runtime_cold_resume_hydrates_exact_image(tmp_path):
     configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
     if not configured:
-        pytest.skip("set CHUDWARE_OMP_TEST_BIN to the digest-pinned official OMP artifact")
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official omp executable")
     pytest.importorskip("omp_rpc")
-    from scripts.pin_omp import host_target, load_lock
+    from services.agent.omp_runtime import MIN_VERSION, binary_version
 
     binary = Path(configured).expanduser().resolve(strict=True)
-    target = os.environ.get("CHUDWARE_OMP_TEST_TARGET") or host_target()
-    with binary.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").hexdigest() == load_lock()["artifacts"][target]["sha256"]
+    assert (binary_version(str(binary)) or ()) >= MIN_VERSION
     repo = Path(__file__).resolve().parents[2]
     sessions = tmp_path / "sessions"
     sessions.mkdir()
@@ -408,6 +406,8 @@ def test_official_runtime_cold_resume_hydrates_exact_image(tmp_path):
                 "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
                 "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
                 "CHUDWARE_OMP_BIN": str(binary), "OMP_ASSET_TEST_ROOT": str(tmp_path),
+                # The runtime needs a selectable model to start; no request is ever sent.
+                "ANTHROPIC_API_KEY": "placeholder",
                 "OMP_ASSET_PRESENT_HASH": _digest(present), "OMP_ASSET_CORRUPT_HASH": _digest(corrupt),
                 "OMP_ASSET_MISSING_HASH": _digest(missing),
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
@@ -481,14 +481,12 @@ finally:
 def test_official_import_rejects_same_length_destination_race(tmp_path, historical):
     configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
     if not configured:
-        pytest.skip("set CHUDWARE_OMP_TEST_BIN to the digest-pinned official OMP artifact")
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official omp executable")
     pytest.importorskip("omp_rpc")
-    from scripts.pin_omp import host_target, load_lock
+    from services.agent.omp_runtime import MIN_VERSION, binary_version
 
     binary = Path(configured).expanduser().resolve(strict=True)
-    target = os.environ.get("CHUDWARE_OMP_TEST_TARGET") or host_target()
-    with binary.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").hexdigest() == load_lock()["artifacts"][target]["sha256"]
+    assert (binary_version(str(binary)) or ()) >= MIN_VERSION
     repo = Path(__file__).resolve().parents[2]
     home = tmp_path / "home"
     legacy = home / ".chudcode" / "agent" / "blobs"
@@ -523,6 +521,8 @@ def test_official_import_rejects_same_length_destination_race(tmp_path, historic
                 "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
                 "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
                 "CHUDWARE_OMP_BIN": str(binary), "OMP_ASSET_TEST_ROOT": str(tmp_path),
+                # The runtime needs a selectable model to start; no request is ever sent.
+                "ANTHROPIC_API_KEY": "placeholder",
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _RACE_RUNNER], cwd=tmp_path,
                                env=env, capture_output=True, text=True, check=False, timeout=150)
@@ -575,14 +575,12 @@ finally:
 def test_official_projection_uses_branch_compaction_reset_native_and_frame_budget(tmp_path):
     configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
     if not configured:
-        pytest.skip("set CHUDWARE_OMP_TEST_BIN to the digest-pinned official OMP artifact")
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official omp executable")
     pytest.importorskip("omp_rpc")
-    from scripts.pin_omp import host_target, load_lock
+    from services.agent.omp_runtime import MIN_VERSION, binary_version
 
     binary = Path(configured).expanduser().resolve(strict=True)
-    target = os.environ.get("CHUDWARE_OMP_TEST_TARGET") or host_target()
-    with binary.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").hexdigest() == load_lock()["artifacts"][target]["sha256"]
+    assert (binary_version(str(binary)) or ()) >= MIN_VERSION
     repo = Path(__file__).resolve().parents[2]
     home, sessions, agent = tmp_path / "home", tmp_path / "sessions", tmp_path / "agent"
     home.mkdir()
@@ -699,6 +697,8 @@ def test_official_projection_uses_branch_compaction_reset_native_and_frame_budge
                 "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
                 "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
                 "CHUDWARE_OMP_BIN": str(binary), "OMP_ASSET_TEST_ROOT": str(tmp_path),
+                # The runtime needs a selectable model to start; no request is ever sent.
+                "ANTHROPIC_API_KEY": "placeholder",
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _PROJECTION_RUNNER], cwd=tmp_path,
                                env=env, capture_output=True, text=True, check=False, timeout=150)

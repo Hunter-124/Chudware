@@ -1,0 +1,74 @@
+# Daily compatibility check against the latest official Oh My Pi (omp) release.
+#
+# Chudware does not ship omp: installed apps run the user's official omp, which omp's own
+# updater keeps current. An upstream release that breaks the trusted CAD extension
+# (services/agent/omp_extension.ts), the prompt templates or the RPC protocol would reach
+# users without any Chudware change, so this job installs the latest stable omp exactly as
+# Chudware does (services/agent/omp_runtime.py) and runs the opt-in real-binary tests.
+name: omp-compat
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omp-compat
+  cancel-in-progress: false
+
+jobs:
+  official-omp:
+    name: CAD extension on the latest official omp
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install the Python runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The product's pinned runtime: the host and session-asset probes import the
+          # worker and CAD tool modules, not only the omp-rpc SDK.
+          python -m pip install --disable-pip-version-check -r requirements.txt pytest==9.1.1
+          python -c 'import omp_rpc, yaml, jsonschema'
+
+      - name: Install the latest official omp
+        shell: bash
+        run: |
+          set -euo pipefail
+          omp_bin="$(PI_INSTALL_DIR="${RUNNER_TEMP}/omp" python -m services.agent.omp_runtime install)"
+          "${omp_bin}" --version
+          {
+            echo "CHUDWARE_OMP_TEST_BIN=${omp_bin}"
+            echo "CHUDWARE_OMP_INSTALLED_TEST_BIN=${omp_bin}"
+            echo "CHUDWARE_OMP_BIN=${omp_bin}"
+          } >> "$GITHUB_ENV"
+
+      - name: Run the real-omp tests
+        shell: bash
+        # Every opt-in test that drives a real omp binary: the CAD extension and its
+        # prompt-cache guarantees, tool restore across workers, project roots, assets.
+        run: >-
+          python -m pytest -q -p no:cacheprovider -rs
+          services/agent/test_omp_extension.py
+          services/agent/test_project_root_propagation.py
+          services/agent/test_omp_session_assets.py
+          services/agent/test_omp_host.py
+          -k "official or installed"

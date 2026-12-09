@@ -23,7 +23,7 @@ from services.installer import wheelhouse
 
 SCRIPT = Path(preparation.__file__)
 BASE = str(Path(sys._base_executable).absolute())
-SOURCE = {"repository": wheelhouse.OMP_REPOSITORY, "repository_commit": "413d278a87a69b453efabf8d1fedb9940385e8c6"}
+SOURCE = dict(wheelhouse.OMP_SOURCE)
 SDK_VERSION = "0.1.0"
 
 
@@ -60,8 +60,6 @@ def _inputs(directory):
     release.write_text("inert-release[verify]==1.0\n")
     gate = directory / "gate.txt"
     gate.write_text("inert-gate==1.0\n")
-    native = directory / "OMP_ARTIFACT.lock"
-    native.write_bytes(preparation.canonical(SOURCE))
     wheels = directory / "candidates"
     entries = [_wheel(wheels, "omp-rpc", SDK_VERSION, (
         f"inert-target==1.0; sys_platform == '{platform}'", "inert-optional==1.0; extra == 'optional'")),
@@ -72,13 +70,13 @@ def _inputs(directory):
                 "approval": {"decision": "approved", "reference": "disposable inert-fixture explicit operator review"},
                 "requirements_sha256": wheelhouse._digest(requirements),
                 "additional_requirements_sha256": [wheelhouse._digest(release), wheelhouse._digest(gate)],
-                "native_lock_sha256": wheelhouse._digest(native), "omp_source": SOURCE,
+                "omp_source": SOURCE,
                 "target": {**context, "wheels": entries}}
     review = directory / "review.json"
     review.write_bytes(preparation.canonical(manifest))
     return Namespace(manifest=review, review_sha256=wheelhouse._digest(review), wheel_directory=wheels,
                      output=directory / "prepared", requirements=requirements, additional_requirements=[release, gate],
-                     omp_lock=native, target_context=None), manifest
+                     target_context=None), manifest
 
 
 @pytest.fixture
@@ -94,7 +92,7 @@ def _rewrite(args, manifest):
 def _cli_args(args):
     command = ["prepare", "--manifest", str(args.manifest), "--review-sha256", args.review_sha256,
                "--wheel-directory", str(args.wheel_directory), "--output", str(args.output),
-               "--requirements", str(args.requirements), "--omp-lock", str(args.omp_lock)]
+               "--requirements", str(args.requirements)]
     for path in args.additional_requirements:
         command.extend(("--additional-requirements", str(path)))
     if args.target_context:
@@ -131,7 +129,7 @@ def test_cli_preparation_install_and_base_authenticated_validation_offline(input
     python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     additional = [args.output / "declarations/additional-000.txt", args.output / "declarations/additional-001.txt"]
     with wheelhouse.verified_wheelhouse(args.output / "wheelhouse", args.output / "declarations/requirements.txt",
-                                       args.output / "RUNTIME_WHEELS.lock", args.output / "OMP_ARTIFACT.lock",
+                                       args.output / "RUNTIME_WHEELS.lock",
                                        additional_requirements=additional) as identity:
         install = subprocess.run(wheelhouse.install_command(python, identity["requirements"]), check=False,
                                  env=wheelhouse.pip_environment(), capture_output=True, text=True, timeout=120)
@@ -184,7 +182,7 @@ def test_invalid_operator_review_rejected_before_copy(inputs, monkeypatch, failu
     _unchanged_failure(args)
 
 
-@pytest.mark.parametrize("failure", ["changed-root", "changed-release", "omitted-gate", "reordered-additional", "native-changed", "sdk-source", "target-environment", "target-tags"])
+@pytest.mark.parametrize("failure", ["changed-root", "changed-release", "omitted-gate", "reordered-additional", "omp-source", "sdk-source", "target-environment", "target-tags"])
 def test_reviewed_declarations_source_and_exact_target_cannot_be_substituted(inputs, failure):
     args, manifest = inputs
     if failure == "changed-root":
@@ -195,8 +193,10 @@ def test_reviewed_declarations_source_and_exact_target_cannot_be_substituted(inp
         args.additional_requirements.pop()
     elif failure == "reordered-additional":
         args.additional_requirements.reverse()
-    elif failure == "native-changed":
-        args.omp_lock.write_bytes(preparation.canonical({**SOURCE, "repository_commit": "2" * 40}))
+    elif failure == "omp-source":
+        manifest["omp_source"] = {**SOURCE, "repository_commit": "2" * 40}
+        manifest["target"]["wheels"][0]["source"]["repository_commit"] = "2" * 40
+        _rewrite(args, manifest)
     elif failure == "sdk-source":
         manifest["target"]["wheels"][0]["source"]["repository_commit"] = "2" * 40
         _rewrite(args, manifest)

@@ -31,13 +31,6 @@ SCHEMA = "chudware-payload-v1"
 PRODUCT = "Chudware"
 KINDS = frozenset({"executable", "library", "worker", "policy", "resource"})
 _METADATA_NAMES = frozenset({MANIFEST_NAME, SIGNATURE_NAME})
-_OMP_RESOURCE_NAMES = frozenset(
-    {
-        "omp_artifact.lock",
-        "omp-license",
-        "omp-third-party-notices.txt",
-    }
-)
 _KEY_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 _SOURCE_SUFFIXES = frozenset(
     {
@@ -249,10 +242,6 @@ def default_kind(relative: str) -> str:
         "chudware-mcp.exe",
     }:
         return "worker"
-    if name in {"omp", "omp.exe"}:
-        return "executable"
-    if name in _OMP_RESOURCE_NAMES:
-        return "resource"
     if suffix in {".dll", ".so", ".dylib"} or ".so." in name:
         return "library"
     if suffix in {".exe", ".ps1", ".bat", ".cmd"} or name in {"chudware", "appimage"}:

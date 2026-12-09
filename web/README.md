@@ -41,7 +41,8 @@ size; omit `--depth 1` for the repository's complete development history.
   Keep disk space for the image, its unpacked layers, saved models and backups.
   Default runtime limits are four CPUs and 8 GiB RAM; leave room for the host OS
   and size larger workloads separately. These limits are not measured minimums.
-- The image ships the OMP runtime (`CHUDWARE_OMP_BIN`) and the general Python workers, but
+- The image ships the latest official OMP runtime at build time (`CHUDWARE_OMP_BIN`; cells
+  never update it, so rebuild the image for a newer omp) and the general Python workers, but
   a single-operator container has **no provider credential route**: online Copilot stays
   unavailable there because provider keys are never passed into a cell. The one exception is
   the [public demo mode](#public-demo-mode), whose session containers reach only a fixed,
@@ -514,7 +515,7 @@ Tests/check guidance is in [CONTRIBUTING.md](../CONTRIBUTING.md#checks).
 
 This is the existing Linux operator-managed path, **not a prerequisite for Compose**.
 It requires a systemd user manager and root-provisioned filesystem quotas. Its installer
-also installs the optional official OMP SDK/runtime from the pinned upstream assets,
+also installs the optional official OMP SDK and the latest official omp runtime,
 even though online Copilot remains unsupported in browser cells.
 Do not change its quota admission to bypass a failed proof.
 
@@ -542,20 +543,20 @@ systemd drop-ins. This boundary has not been audited for hostile multi-user serv
 - `/usr/bin/bwrap`, unprivileged user namespaces, `/usr/bin/python3` and `git`.
 - XFS or ext4 with project quotas enabled, holding the workspace and `<home>/cells`.
   A cell refuses to start without an enforced quota.
-- Network access to the pinned upstream SDK source archive and native runtime release assets
-  (or `CHUDWARE_OMP_BIN` pointing to an artifact the lock can verify).
+- Network access to the pinned upstream SDK source archive and omp's official build service
+  (or `CHUDWARE_OMP_BIN` pointing to a local omp binary).
 
 ```sh
 ./build.sh daemon
 web/deploy/install_cells.sh
 ```
 
-The installer stages the engine, verified optional-agent binary/notices, full worker
+The installer stages the engine, the optional-agent binary, full worker
 venv, services/prompts, policy and launchers under `<home>/releases/<timestamp>/cell`,
 then updates `<home>/current`. It also creates the gateway venv, default runtime config
 and systemd user units. It honors `CHUDWARE_WEB_HOME`, `CHUDWARE_WORKSPACE_ROOT`,
-`CHUDWARE_ENGINE_DIR` and `CHUDWARE_OMP_BIN`. Without the latter it downloads and verifies
-the locked runtime asset. Build/stage the browser client separately as described above.
+`CHUDWARE_ENGINE_DIR` and `CHUDWARE_OMP_BIN`. Without the latter it installs the latest
+official omp (sha256-checked against omp's build service). Build/stage the browser client separately as described above.
 
 ### Provision quotas
 

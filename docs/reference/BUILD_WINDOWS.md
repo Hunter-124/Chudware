@@ -215,14 +215,15 @@ After building and provisioning above, run from the checkout root in PowerShell:
 ```powershell
 $env:CHUDWARE_REPO = (Get-Location).Path
 $env:CHUDWARE_PYTHON = "$PWD\.venv-mcp\Scripts\python.exe"
-$runtime = & $env:CHUDWARE_PYTHON scripts\pin_omp.py ensure --target windows-x86_64 --cache-dir "$env:LOCALAPPDATA\Chudware\omp"
+& $env:CHUDWARE_PYTHON -m services.agent.omp_runtime ensure
 if ($LASTEXITCODE -ne 0) { throw "OMP provisioning failed" }
-$env:CHUDWARE_OMP_BIN = ($runtime | ConvertFrom-Json).path
 & .\dist\Chudware\chudware.exe
 ```
 
-The first `ensure` downloads the pinned executable; subsequent launches verify the
-cache. Provider login is a separate user action in Settings; provisioning does not
+`ensure` uses your official `omp` install (`%LOCALAPPDATA%\omp\omp.exe` or `omp` on
+`PATH`), installs the latest release from omp's build service when there is none, and
+updates one older than Chudware supports. Set `CHUDWARE_OMP_BIN` only to pin an exact
+binary. Provider login is a separate user action in Settings; provisioning does not
 authenticate or send a prompt. These environment variables apply to this shell and its
 children, not every application on the machine. Keep the checkout root as `CHUDWARE_REPO`
 when running a staged developer build so Python services resolve from the complete source tree.

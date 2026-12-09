@@ -1,7 +1,8 @@
 # Build protected production sidecars into a builder-owned output directory. Configure host and
 # hostd with -DCHUDWARE_DEVELOPER_BUILD=OFF first, and generate protected assets under
-# host/build-win/generated/protected-assets. Pass outputs via --worker-bin/--mcp-bin/
-# --omp-bin before hashing the immutable Windows payload.
+# host/build-win/generated/protected-assets. Pass outputs via --worker-bin/--mcp-bin
+# before hashing the immutable Windows payload. omp itself is not shipped: Chudware uses
+# the user's official install (services/agent/omp_runtime.py).
 # -Python / CHUDWARE_RELEASE_PYTHON is the release compiler venv interpreter (requirements.txt +
 # packaging/requirements-release.txt). When CHUDWARE_WHEELHOUSE names a reviewed offline
 # wheelhouse, -BasePython / CHUDWARE_BASE_PYTHON authenticates that venv against it first.
@@ -15,7 +16,6 @@ param(
     # Engine library whose advisor closure is carried into the GUI runtime root. Defaults to
     # the first libchudware.dll found beside the host/hostd binaries or in the core build trees.
     [string]$EngineBinary = "",
-    [string]$OmpBinary = $env:CHUDWARE_OMP_BIN,
     # Compile just this sidecar (chudware-worker or chudware-mcp) into -OutputDir and stop.
     # Needs only the source tree and the release Python, so CI compiles the two in parallel
     # jobs while the engine builds; each takes hours on a hosted runner.
@@ -104,27 +104,6 @@ function Get-VerifiedBinaryBuildDir([string]$Binary, [string]$Label) {
     $buildDir = [IO.Path]::GetFullPath((Join-Path (Split-Path $resolved -Parent) ".."))
     Assert-ProductionCache $buildDir $Label
     return $buildDir
-}
-
-function Stage-OMP([string]$Destination) {
-    if (-not $OmpBinary) {
-        throw "CHUDWARE_OMP_BIN or -OmpBinary is required"
-    }
-    Invoke-ReleasePython @(
-        (Join-Path $Root "scripts\pin_omp.py"),
-        "stage",
-        "--target", "windows-x86_64",
-        "--input", $OmpBinary,
-        "--output", $Destination
-    )
-    $destinationDir = Split-Path -Parent $Destination
-    Invoke-ReleasePython @(
-        (Join-Path $Root "scripts\pin_omp.py"),
-        "stage-notices",
-        "--output-dir", $destinationDir
-    )
-    Copy-Item -LiteralPath (Join-Path $Root "vendor\omp\OMP_ARTIFACT.lock") `
-        -Destination (Join-Path $destinationDir "OMP_ARTIFACT.lock") -Force
 }
 
 function Generate-ProtectedAssets {
@@ -348,7 +327,6 @@ foreach ($name in $SidecarModules.Keys) {
         Build-PythonSidecar $SidecarModules[$name] $name
     }
 }
-Stage-OMP (Join-Path $OutputDir "omp.exe")
 Copy-Item -LiteralPath (Join-Path $Root "services\agent\omp_extension.ts") -Destination (Join-Path $OutputDir "omp_extension.ts") -Force
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).
 $SldprtOut = Join-Path $OutputDir "sldprt"

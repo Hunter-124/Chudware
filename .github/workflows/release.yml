@@ -42,6 +42,11 @@ env:
   # against it before signing, and the verifiers below use it.
   CHUDWARE_RELEASE_PUBLIC_KEY: 10NNxn9NbhHNTIztm167zPLhR3tZSdUtdoW2ykOgEPY=
   PYTHON_VERSION: '3.13'
+  # Pinned sources such as doctest hold paths past 260 characters under the self-hosted
+  # Windows runner's work directory; Git refuses them unless core.longpaths is set.
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.longpaths
+  GIT_CONFIG_VALUE_0: 'true'
 
 jobs:
   plan:
@@ -109,8 +114,10 @@ jobs:
     container:
       image: fedora:44
       # Docker gives /dev/shm 64 MB; the engine and its tests hand geometry over
-      # POSIX shared memory and die with SIGBUS once that fills.
-      options: --init --shm-size=4g
+      # POSIX shared memory and die with SIGBUS once that fills. --privileged lets the SCAD
+      # tests' bubblewrap sandbox mount its own /proc; the container is rootless, so this
+      # grants nothing beyond the unprivileged runner account.
+      options: --init --shm-size=4g --privileged
     timeout-minutes: 330
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}

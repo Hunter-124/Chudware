@@ -475,7 +475,7 @@ stage_omp "$MACOS/omp"
 cp "$REPO/services/agent/omp_extension.ts" "$MACOS/omp_extension.ts"
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).
 mkdir -p "$MACOS/sldprt"
-cp -R "$REPO/vendor/sldprt/src" "$REPO/vendor/sldprt/chudware_driver.js" "$REPO/vendor/sldprt/LICENSE" \
+cp -R "$REPO/vendor/sldprt/src" "$REPO/vendor/sldprt/chudware_driver.js" "$REPO/vendor/sldprt/chudware_provenance.js" "$REPO/vendor/sldprt/LICENSE" \
     "$REPO/vendor/sldprt/NOTICE" "$REPO/vendor/sldprt/SLDPRT_ARTIFACT.lock" "$MACOS/sldprt/"
 cp "$REPO/services/agent/prompts/omp_cad_system.md" "$MACOS/omp_cad_system.md"
 

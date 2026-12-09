@@ -39,6 +39,9 @@ from typing import Optional, Any
 # ---------------------------------------------------------------------------
 # Sketch-segment GetType() codes (swSketchSegments_e).
 SEG_LINE, SEG_ARC, SEG_ELLIPSE, SEG_SPLINE, SEG_TEXT, SEG_PARABOLA = 0, 1, 2, 3, 4, 5
+# swSketchRelationEntityTypes_e (ISketchRelation.GetEntitiesType) -> segment type; 2 is a point.
+REL_ENT_POINT = 2
+REL_ENT_SEG = {3: SEG_LINE, 4: SEG_ARC, 5: SEG_ELLIPSE, 6: SEG_PARABOLA, 7: SEG_SPLINE}
 
 # Sketch relation (constraint) type code -> our engine constraint type (None = recognised but has
 # no engine equivalent / is implicit and safely droppable).
@@ -267,9 +270,9 @@ def _extract_segment(seg, idx: int) -> tuple[SWEntity | None, str | None, list[t
         ex, ey = _pt(ep)
         start = math.degrees(math.atan2(sy - cy, sx - cx)) % 360.0
         end = math.degrees(math.atan2(ey - cy, ex - cx)) % 360.0
-        # SolidWorks arc direction: GetDirection() -> +1 (ccw) / -1 (cw) about the sketch normal.
+        # ISketchArc.GetRotationDir(): +1 counter-clockwise, -1 clockwise about the sketch normal.
         try:
-            ccw = arc.GetDirection() > 0
+            ccw = arc.GetRotationDir() > 0
         except Exception:  # noqa: BLE001
             ccw = True
         handles = [(_pt_id(c), "center"), (_pt_id(sp), "start"), (_pt_id(ep), "end")]
@@ -297,7 +300,9 @@ def _extract_relations(sk, point_map: dict, seg_map: dict,
                        warnings: list[str]) -> list[SWConstraint]:
     """Pull geometric relations (constraints), resolving each operand to a precise engine handle.
 
-    point_map: SW sketch-point id -> "e<n>.p1|p2|center|start|end"; seg_map: SW segment id -> "e<n>".
+    point_map: SW sketch-point id -> "e<n>.p1|p2|center|start|end"; seg_map: (segment type, SW
+    segment id) -> "e<n>" (lines and arcs number their ids separately, and a segment's id can
+    equal a point's, so each operand is looked up by the type GetEntitiesType reports).
     A relation whose operand resolves to neither is dropped (noted) rather than emitted wrong."""
     out: list[SWConstraint] = []
     try:
@@ -328,16 +333,23 @@ def _extract_relations(sk, point_map: dict, seg_map: dict,
             ents = r.GetEntities() or []
         except Exception:  # noqa: BLE001
             ents = []
+        try:
+            types = list(r.GetEntitiesType() or [])
+        except Exception:  # noqa: BLE001
+            types = []
         refs: list[str] = []
         unresolved = False
-        for e in ents:
+        for i, e in enumerate(ents):
             # A relation operand is a sketch POINT (corner/centre) or a whole SEGMENT.
-            pid = _id_of(_cast(e, "ISketchPoint"))
-            if pid in point_map:
-                refs.append(point_map[pid]); continue
-            sid = _id_of(_cast(e, "ISketchSegment"))
-            if sid in seg_map:
-                refs.append(seg_map[sid]); continue
+            t = types[i] if i < len(types) else None
+            if t == REL_ENT_POINT:
+                ref = point_map.get(_id_of(_cast(e, "ISketchPoint")))
+            elif t in REL_ENT_SEG:
+                ref = seg_map.get((REL_ENT_SEG[t], _id_of(_cast(e, "ISketchSegment"))))
+            else:
+                ref = None
+            if ref:
+                refs.append(ref); continue
             unresolved = True
         if unresolved and not refs:
             # operands were model edges/external geometry we didn't import — skip this relation.
@@ -459,7 +471,7 @@ def _extract_sketch(feat) -> SWFeature:
             f.params.setdefault("seg_errors", []).append(reason)
             continue
         if ent.sw_id:
-            seg_map[ent.sw_id] = ent.id
+            seg_map[(seg.GetType(), ent.sw_id)] = ent.id
         for pid, sub in handles:
             if pid is not None:
                 point_map[pid] = f"{ent.id}.{sub}"

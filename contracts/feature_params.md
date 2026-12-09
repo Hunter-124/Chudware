@@ -1011,3 +1011,19 @@ Amends the SolidWorks import lanes above and adds the export contract (`services
   more than two face boundaries) than its target had carries a `warning` naming the count: the
   tool only touched a body face along a line (tangent or flush), leaving material that meets
   itself with zero thickness. The cut still applies; other CAD systems (SolidWorks) refuse it.
+
+## SolidWorks native feature provenance (append-only, 2026-12-09)
+
+Amends the SolidWorks / Parasolid import lanes above for `.sldprt` on the native lane:
+
+- The native reader also writes a feature-provenance sidecar beside its intermediate STEP
+  (`vendor/sldprt/chudware_provenance.js`), and `solidworks_source.feature_provenance` names
+  it. It lists every face of the part's Parasolid body with its surface, area, an interior
+  sample point and outward normal (SolidWorks model space, mm), its neighbouring faces, and the
+  SolidWorks feature records of its `FACE_ID_2001` attribute (`records: [{tag, feature,
+  index}]`, outermost first; `feature` is the FeatureManager id). It also carries the raw
+  `swXmlContents/KeyWords` XML (`keywords`, `null` for OLE2 parts).
+- Provenance is informative: when it cannot be read the import still succeeds and
+  `solidworks_source.feature_provenance_error` says why. Parasolid sources have none.
+- SolidWorks COM lanes run only with `CHUDWARE_SOLIDWORKS_COM=1`; otherwise they are skipped
+  and named in `warnings` like any other lane.

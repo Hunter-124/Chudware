@@ -1,6 +1,7 @@
 // SolidWorks / Parasolid source resolution — see sldprt_native.h.
 #include "doc/sldprt_native.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -30,6 +31,12 @@ constexpr char kPathSep = ':';
 std::string env_or_empty(const char* name) {
     const char* v = std::getenv(name);
     return v ? std::string(v) : std::string();
+}
+
+std::string lower_ext(const std::string& path) {
+    std::string e = fs::u8path(path).extension().u8string();
+    for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return e;
 }
 
 bool is_file(const fs::path& p) {
@@ -157,8 +164,18 @@ json sldprt_native_export_step(const std::string& src_path) {
     util::ProcessOptions opts;
     opts.timeout = converter_timeout();
     if (rt->bun_be_bun) opts.env["BUN_BE_BUN"] = "1";
-    const util::ProcessResult r =
-        util::run_process({rt->exe.u8string(), driver.u8string(), src_path, out.u8string()}, opts);
+    std::vector<std::string> argv = {rt->exe.u8string(), driver.u8string(), src_path,
+                                     out.u8string()};
+    // A part also gets its feature provenance (face -> SolidWorks feature ids, KeyWords), which
+    // the services-side feature-tree reader uses; a Parasolid file has none.
+    const bool part = lower_ext(src_path) == ".sldprt";
+    fs::path prov = out;
+    prov.replace_extension(".provenance.json");
+    if (part) {
+        argv.push_back("--provenance");
+        argv.push_back(prov.u8string());
+    }
+    const util::ProcessResult r = util::run_process(argv, opts);
     const json detail = {{"path", src_path}, {"runtime", rt->exe.u8string()}};
     if (!r.error.empty())
         throw OpError("import_failed", "native SolidWorks reader could not start: " + r.error, detail);
@@ -194,6 +211,10 @@ SolidWorksSource resolve_solidworks_source(const std::string& path, const std::s
             src.fidelity = "exact_native_brep";
             src.provenance = {{"reader", "sldprt (vendored)"}};
             if (r.contains("saved") && r["saved"].is_object()) src.provenance["saved"] = r["saved"];
+            if (r.contains("provenance") && r["provenance"].is_string())
+                src.provenance["feature_provenance"] = r["provenance"];
+            if (r.contains("provenance_error") && r["provenance_error"].is_string())
+                src.provenance["feature_provenance_error"] = r["provenance_error"];
             if (r.contains("report") && r["report"].is_object()) {
                 const json& rep = r["report"];
                 for (const char* k : {"uncertaintyMM", "faces", "bodies", "surfaces"})

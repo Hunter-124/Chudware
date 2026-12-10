@@ -6,7 +6,9 @@
 For every part: ``import_part`` (SolidWorks COM off, so the native lanes run): the exact native
 body, then the part's own feature tree read from the file and rebuilt. Records whether the tree
 was adopted (``feature_source``), why not, and the volumes of the exact body, the rebuild and,
-with ``--oracle-dir``, what SolidWorks itself measured (``com_dump``'s mass properties).
+with ``--oracle-dir``, what SolidWorks itself measured (``com_dump``'s mass properties). An
+adopted tree is also compared in place with the exact body (``overlap``): equal volume alone
+does not prove the same solid.
 
 With ``--export-dir`` (and ``CHUDWARE_SOLIDWORKS_COM=1`` for that step only), every adopted tree
 is sent back with ``export_solidworks(method="com")``: SolidWorks rebuilds it as native features
@@ -75,6 +77,25 @@ def _tree_kinds(doc_id) -> list[str]:
     return [f.get("type") for f in tree.get("features") or []]
 
 
+def _overlap(exact_doc, tree_doc):
+    """How the rebuilt tree sits on the exact body (eval_compare: match_pct, missing/extra mm^3).
+    The exact body keeps SolidWorks' Y-up frame and the tree is rebuilt Z-up, so the exact one
+    is turned +90 degrees about X first (its document is closed after the run)."""
+    try:
+        first = sorted(M.cb.call("doc_tree", {"doc_id": exact_doc})["owner_map"])[0]
+        M.cb.call("doc_apply_ops", {"doc_id": exact_doc, "ops": [{"op": "add_feature", "feature": {
+            "type": "transform", "params": {"body": first, "angle": 90.0, "axis": [1, 0, 0]}}}]})
+        r = M.cb.call("eval_compare", {"doc_a": exact_doc, "doc_b": tree_doc})
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)[:200]}
+    out = {k: r.get(k) for k in ("match_pct", "missing_mm3", "extra_mm3")}
+    # The kernel's booleans can fail on a pair (common 0): the parts must then add up again.
+    va, common, missing = (r.get(k) or 0.0 for k in ("volume_a_mm3", "common_mm3", "missing_mm3"))
+    if abs(common + missing - va) > 1e-3 * max(va, 1.0):
+        out = {"error": "the comparison booleans failed on this pair"}
+    return out
+
+
 def roundtrip(tools: dict, path: str, sw_volume, export_dir: str | None) -> dict:
     row: dict = {"part": path, "sw_volume_mm3": sw_volume}
     t0 = time.time()
@@ -91,6 +112,8 @@ def roundtrip(tools: dict, path: str, sw_volume, export_dir: str | None) -> dict
     if row["feature_source"]:
         row["rebuilt_volume_mm3"] = _volume(doc)
         row["kinds"] = _tree_kinds(doc)
+        if ref and ref != doc:
+            row["overlap"] = _overlap(ref, doc)
     if export_dir and row["feature_source"] == "solidworks_tree":
         out = os.path.join(export_dir, Path(path).stem + ".SLDPRT")
         os.environ["CHUDWARE_SOLIDWORKS_COM"] = "1"
@@ -149,7 +172,8 @@ def main() -> int:
             f.write(json.dumps(row) + "\n")
         print(json.dumps({k: row.get(k) for k in ("part", "feature_source", "why_not_tree",
                                                     "exact_volume_mm3", "rebuilt_volume_mm3",
-                                                    "sw_volume_mm3", "error")})[:400], flush=True)
+                                                    "sw_volume_mm3", "overlap", "error")})[:450],
+              flush=True)
     return 0
 
 

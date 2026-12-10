@@ -1714,29 +1714,37 @@ class Geometry:
 
     def instances(self, feature_id: int) -> dict[int, list[float]]:
         """{instance: centroid of its faces' sample points}; 0 is the seed. A pattern's copy
-        faces carry the pattern's record (index = instance) over the seed face's record."""
-        groups: dict[int, list] = {}
-        seed_keys = set()
+        faces carry the pattern's record (index = instance) over the seed face's record. Later
+        features can consume a different face of each copy, so every centroid is taken over
+        the seed faces all of the instances still have (else over each one's own faces)."""
+        groups: dict[int, dict] = {}    # instance -> {(seed feature, face): [points]}
+        full = set()                    # the seed faces' (feature, index[:2]) as copied
         for f in self._made_by(feature_id):
             p = self.face_point(f)
             if len(f["records"]) < 2 or p is None:
                 continue
-            idx = f["records"][0]["index"]
-            k = idx[0] if idx else 1
-            groups.setdefault(k, []).append(p)
-            seed_keys.add((f["records"][1]["feature"], tuple(f["records"][1]["index"][:2])))
-        def seed_points(n):
-            pts = [self.face_point(f) for f in self.faces.values()
-                   if f.get("records") and (f["records"][0]["feature"],
-                                            tuple(f["records"][0]["index"][:n])) in keys]
-            return [p for p in pts if p is not None]
-        keys = seed_keys
-        seeds = seed_points(2)
+            idx, seed = f["records"][0]["index"], f["records"][1]
+            groups.setdefault(idx[0] if idx else 1, {}).setdefault(
+                (seed["feature"], tuple(seed["index"][:1])), []).append(p)
+            full.add((seed["feature"], tuple(seed["index"][:2])))
+        def seed_faces(n):
+            out: dict = {}
+            for f in self.faces.values():
+                rec = f.get("records")
+                if not rec or (rec[0]["feature"], tuple(rec[0]["index"][:n])) not in keys:
+                    continue
+                p = self.face_point(f)
+                if p is not None:
+                    out.setdefault((rec[0]["feature"], tuple(rec[0]["index"][:1])), []).append(p)
+            return out
+        keys = full
+        seeds = seed_faces(2)
         if not seeds:
             # Older files number each face copy apart (index[1]): match the seed's first index.
-            keys = {(fid, idx[:1]) for fid, idx in seed_keys}
-            seeds = seed_points(1)
-        out = {k: _mean(v) for k, v in groups.items()}
+            keys = {(fid, idx[:1]) for fid, idx in full}
+            seeds = seed_faces(1)
         if seeds:
-            out[0] = _mean(seeds)
-        return out
+            groups[0] = seeds
+        common = set.intersection(*(set(g) for g in groups.values())) if groups else set()
+        return {k: _mean([p for key in (common or g) for p in g[key]])
+                for k, g in groups.items()}

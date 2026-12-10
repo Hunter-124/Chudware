@@ -586,6 +586,11 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                 unsupported.append(SWUnsupported(
                     src, "ProfileFeature", f"its open profile is closed around the side "
                     f"{f.sw_name} removes (lines added past the part)", severity="degraded"))
+            if part.by_name[src].params.get("text") and not _loops(part.by_name[src]):
+                unsupported.append(SWUnsupported(
+                    f.sw_name, f.sw_type, f"its profile {src} is sketch text, whose letter "
+                    f"outlines the file does not store (they come from the font)"))
+                continue
             profile = [{"kind": "region", "sketch": f"${sketch_op_index[src]}", "centroid": c,
                         "hint_index": 0} for c in _region_points(part.by_name[src])]
             ops.append({"op": "add_feature",

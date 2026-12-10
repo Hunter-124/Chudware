@@ -244,3 +244,16 @@ def test_a_revolve_turns_about_the_centerline_on_its_faces_axis():
     sk.entities = [SWEntity("e0", "line", True, {"p1": [-3.556, 0.0], "p2": [-3.556, 9.0]}),
                    SWEntity("e1", "line", True, {"p1": [0.0, 0.0], "p2": [0.0, 9.0]})]
     assert geo.revolve_axis(5, sk, sk.entities) == "e1"
+
+
+def test_an_extrude_of_sketch_text_is_refused_by_name():
+    from services.sw_import.sw_feature_import import SWFeature, SWPart
+    part = SWPart(name="p", path="p.sldprt", is_assembly=False)
+    sk = SWFeature("Sketch22", "ProfileFeature", "sketch", params={"text": True})
+    sk.plane = {"principal": "top", "rot": [1, 0, 0, 0, 0, 1, 0, -1, 0], "trans_mm": [0, 0, 0]}
+    cut = SWFeature("Cut-Extrude4", "ICE", "cut", params={"end": "blind", "depth": 1.0})
+    part.features = [sk, cut]
+    part.by_name = {x.sw_name: x for x in part.features}
+    out = translate(part)
+    assert [u.sw_name for u in out["unsupported"] if u.severity == "blocking"] == ["Cut-Extrude4"]
+    assert "sketch text" in out["unsupported"][-1].reason

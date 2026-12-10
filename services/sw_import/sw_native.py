@@ -363,6 +363,8 @@ def decode_sketch(rec: FeatureRecord, region: bytes,
     # wins, the file's (class kind, usual offset) covers classes this sketch gives none for.
     tag_kind = {**(tags or {}), **handle_table([region])}
     f.constraints = _relations(region, tag_kind, seg_name, handle_of_point)
+    if b"utCharFormat_c" in region:     # a sketch text's character format
+        f.params["text"] = True
     f.params["native"] = {"points": len(pts), "segments": len(order),
                           "external_refs": sorted({e.ext_ref for e in pts if e.ext_ref})}
     return f, problems

@@ -2291,9 +2291,10 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // body offsets with no engine round trip, that one release bakes the gesture (the baked mesh
 // replaces the offsets), and that the camera framing never moves. Captures collapsed / drag
 // preview / baked / exploded / collapsed again plus explode_report.json beside --ui-screenshot;
-// exits non-zero on failure.
+// exits non-zero on failure. CHUDWARE_SHOT=docview stops after the collapsed capture (any document,
+// parts too), with a 30-minute open allowance for large assemblies.
 struct ExplodeShot {
-    bool init = false, want = false, done = false, failed = false;
+    bool init = false, want = false, done = false, failed = false, viewOnly = false;
     int step = 0, settle = 0, captureWait = 0, shotNo = 0;
     double started = 0.0, stepStart = 0.0;
     std::string dir, capture, pendingShot;
@@ -2317,14 +2318,16 @@ void explodeTick(AppState& st) {
     if (!E.init) {
         E.init = true;
         const char* mode = std::getenv("CHUDWARE_SHOT");
-        E.want = st.shot && mode && std::strcmp(mode, "explode") == 0;
+        E.viewOnly = st.shot && mode && std::strcmp(mode, "docview") == 0;
+        E.want = E.viewOnly || (st.shot && mode && std::strcmp(mode, "explode") == 0);
         if (!E.want) return;
         E.started = E.stepStart = pipingNow();
         E.report = {{"scenario", "explode"}, {"ok", false}, {"captures", nlohmann::json::array()},
                     {"checks", nlohmann::json::array()}};
     }
     if (!E.want || E.done || E.dir.empty() || !st.asmPanels || !st.renderer) return;
-    if (pipingNow() - E.started > 900 || pipingNow() - E.stepStart > 300) {
+    const double stepLimit = E.viewOnly ? 1800 : 300;
+    if (pipingNow() - E.started > 900 + (E.viewOnly ? 1800 : 0) || pipingNow() - E.stepStart > stepLimit) {
         explodeFail("timeout", {{"seconds", pipingNow() - E.started}}); return;
     }
     if (!st.workerStarted || st.frame < 5 || !E.capture.empty()) return;
@@ -2374,9 +2377,14 @@ void explodeTick(AppState& st) {
         E.center0 = r.modelCenter();
         E.report["center_collapsed"] = centerJson();
         shoot("collapsed");
-        next(2);
+        next(E.viewOnly ? 90 : 2);
         return;
     }
+    case 90:  // docview: the collapsed capture is the whole run
+        E.report["feature_status"] = st.docMirror.featureStatus();
+        E.report["ok"] = true;
+        E.done = true;
+        return;
     case 2:
         ap.handleCommand(st, "asm_explode");
         next(3);
@@ -22043,12 +22051,21 @@ void ScenarioRunner::tick(AppState& st) {
     if (st.wantFea && st.workerStarted && !st.feaShotDone && st.frame >= 5) {
         StudyShot& F = g_feaShot;
         constexpr float kDensity = 0.2f;
-        constexpr double kReadyTimeoutS = 30.0, kRunTimeoutS = 30.0, kResultTimeoutS = 90.0;
+        constexpr double kReadyTimeoutS = 30.0;
+        const double kRunTimeoutS = std::getenv("CHUDWARE_SHOT_DOC") ? 600.0 : 30.0;
+        const double kResultTimeoutS = std::getenv("CHUDWARE_SHOT_DOC") ? 1200.0 : 90.0;  // real parts solve longer
         if (st.simManager) st.simManager->tick(st);  // pump so completion lands while we wait
         if (feaSettle > 0) { --feaSettle; }
         else switch (feaStep) {
-            case 0: {  // New part + box
+            case 0: {  // New part + box, or $CHUDWARE_SHOT_DOC's own saved static study
                 F.t0 = pipingNow();
+                if (const char* doc = std::getenv("CHUDWARE_SHOT_DOC"); doc && *doc) {
+                    st.requestOpenPath = doc;
+                    std::printf("fea: opening %s\n", doc);
+                    std::fflush(stdout);
+                    F.stepStart = pipingNow();
+                    feaStep = 50; break;
+                }
                 int rev = 0;
                 const std::string why = studyShotBox(st, F, "Box1", 60.0, 40.0, 10.0, rev);
                 if (!why.empty()) { studyShotFail(F, "fea", "box", why); feaStep = 99; break; }
@@ -22127,6 +22144,34 @@ void ScenarioRunner::tick(AppState& st) {
                 F.stepStart = pipingNow();
                 F.lastTry = 0.0;
                 feaSettle = 2; feaStep = 2; break;
+            }
+            case 50: {  // saved doc: opened, meshed, and its studies listed in the Simulate workspace
+                if (pipingNow() - F.stepStart > 300.0) {
+                    studyShotFail(F, "fea", "open", "the document or its saved studies did not load");
+                    feaStep = 99; break;
+                }
+                if (!st.docMirror.hasDoc() || !st.hasDocMesh || st.rpc.busy() || !st.simManager) break;
+                F.docId = st.docMirror.docId();
+                st.activeWorkspace = AppState::Workspace::Simulate;
+                st.leftPaneTab = AppState::LP_Simulation;
+                st.showRibbon = true;
+                st.showSimulationTools = true;
+                st.ribbonTab = kSaTabStatic;
+                ui::SimManager& sm = *st.simManager;
+                if (sm.studyCount() == 0) break;
+                if (sm.activeStudyId().empty()) {
+                    const char* id = std::getenv("CHUDWARE_SHOT_STUDY");
+                    if (!id || !sm.selectStudyById(st, id)) {
+                        studyShotFail(F, "fea", "study", "set CHUDWARE_SHOT_STUDY to a saved study id");
+                        feaStep = 99; break;
+                    }
+                }
+                st.yaw = 35; st.pitch = 28;
+                std::printf("fea: saved study %s on doc=%s\n", sm.activeStudyId().c_str(), F.docId.c_str());
+                std::fflush(stdout);
+                F.stepStart = pipingNow();
+                F.lastTry = 0.0;
+                feaSettle = 10; feaStep = 2; break;
             }
             case 2: {  // Run (retried while the engine finishes the setup saves)
                 if (st.docMirror.docId() != F.docId || !st.simManager) {

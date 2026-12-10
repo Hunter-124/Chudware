@@ -7,6 +7,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -5614,3 +5615,45 @@ def test_official_omp_helper_completion_starts_with_no_tools(tmp_path):
     assert "tools" in seen, seen["outcome"]  # the runtime started and the extension answered
     assert [tool["name"] for tool in seen["tools"] if tool["available"]] == []
     assert "RpcProcessExitError" not in seen["outcome"], seen["outcome"]
+
+
+def test_carried_steers_outlive_close_but_are_capped_per_owner(monkeypatch):
+    monkeypatch.setattr(omp_host_module, "_CARRIED_STEER_SESSIONS", 2)
+    host = OmpSessionHost(client_factory=FakeFactory())
+    other = omp_host_module._Steer("theirs", [])
+    other.owner = ("other", "tenant")
+    with host._lock:
+        host._carry_steers_locked("foreign", [other])
+        for key in ("a", "b", "a", "c"):
+            host._carry_steers_locked(key, [omp_host_module._Steer(key, [])])
+    host.close_session("a")
+    assert {key: len(value) for key, value in host._carried_steers.items()} == {
+        "foreign": 1, "a": 2, "c": 1}
+
+
+def test_prestart_cancels_expire_only_after_their_ttl():
+    now = [0.0]
+    host = OmpSessionHost(client_factory=FakeFactory(), clock=lambda: now[0])
+    try:
+        host.cancel("never-starts", allow_prestart=True)
+        now[0] = omp_host_module._PRESTART_CANCEL_TTL_SECONDS + 1
+        host.cancel("early", allow_prestart=True)
+        assert set(host._prestart_cancels) == {"early"}
+        stopped, _ = run(host, "a", "early")
+        assert stopped["cancelled"] and not host._prestart_cancels
+    finally:
+        host.shutdown()
+
+
+def test_failed_stop_still_removes_the_credential_directory(tmp_path):
+    directory = tempfile.TemporaryDirectory(dir=tmp_path)
+
+    class Client:
+        _chudware_tempdir = directory
+
+        def stop(self):
+            return False
+
+    with pytest.raises(RuntimeError, match="surviving process"):
+        omp_host_module._teardown_client(Client())
+    assert not Path(directory.name).exists()

@@ -224,3 +224,51 @@ def test_get_job_reports_elapsed_and_flags_an_overdue_rebuild(kind, age_s, overd
     assert out["elapsed_s"] == pytest.approx(age_s, abs=5)
     assert out.get("overdue", False) is overdue
     assert ("cannot interrupt" in out.get("note", "")) is overdue
+
+
+def test_a_document_gate_is_shared_while_in_use_then_released():
+    key = {"doc_id": "gate-lifetime"}
+    gate = srv._gate_for(key)
+    inside, order = threading.Event(), []
+
+    def waiter():
+        mine = srv._gate_for(key)
+        inside.set()
+        with mine:
+            order.append("waiter")
+
+    with gate:
+        thread = threading.Thread(target=waiter)
+        thread.start()
+        assert inside.wait(5)
+        assert srv._gate_for(key) is gate
+        order.append("holder")
+    thread.join(5)
+    assert order == ["holder", "waiter"]
+    del gate, thread
+    import gc
+    gc.collect()
+    assert "gate-lifetime" not in srv._DOC_GATES
+
+
+def test_mutations_of_one_document_never_overlap():
+    mcp = FastMCP("gate-test")
+    running, peak = [], []
+
+    @mcp.tool()
+    def mutate(doc_id: str) -> str:
+        running.append(1)
+        peak.append(len(running))
+        time.sleep(0.01)
+        running.pop()
+        return "ok"
+
+    srv._install_threaded_dispatch(mcp)
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            for _ in range(12):
+                tg.start_soon(mcp.call_tool, "mutate", {"doc_id": "same"})
+
+    anyio.run(main)
+    assert len(peak) == 12 and max(peak) == 1

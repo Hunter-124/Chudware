@@ -44,6 +44,7 @@ import platform
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -326,23 +327,86 @@ def _append_line(path: Path, record: dict) -> None:
 
 
 def _read_lines(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    out: list[dict] = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-                if isinstance(rec, dict):
-                    out.append(rec)
-            except Exception:  # noqa: BLE001 — skip torn/corrupt lines
-                continue
-    except Exception:  # noqa: BLE001
-        return out
+        return _parse_lines(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — absent/unreadable
+        return []
+
+
+def _parse_lines(text: str) -> list[dict]:
+    out: list[dict] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+            if isinstance(rec, dict):
+                out.append(rec)
+        except Exception:  # noqa: BLE001 — skip torn/corrupt lines
+            continue
     return out
+
+
+# The GUI polls ``list_sessions`` every few seconds and records are never deleted, so
+# each file is parsed once per (inode, mtime, size) rather than once per poll.
+_PARSE_CACHE_MAX = 16384
+_PARSE_RACY_NS = 2_000_000_000
+_PARSE_CACHE: "OrderedDict[str, tuple[tuple[int, int, int], Any]]" = OrderedDict()
+_PARSE_CACHE_LOCK = threading.Lock()
+
+
+def _parsed(path: Path, parse: Callable[[str], Any], absent: Any = None) -> Any:
+    """``parse(text of path)``, reused while the file is unchanged; treat as read-only.
+
+    ``absent`` when the file is missing or unreadable.
+    """
+    name = str(path)
+    try:
+        st = path.stat()
+    except OSError:
+        with _PARSE_CACHE_LOCK:
+            _PARSE_CACHE.pop(name, None)
+        return absent
+    key = (st.st_ino, st.st_mtime_ns, st.st_size)
+    with _PARSE_CACHE_LOCK:
+        hit = _PARSE_CACHE.get(name)
+        if hit is not None and hit[0] == key:
+            _PARSE_CACHE.move_to_end(name)
+            return hit[1]
+    try:
+        value = parse(path.read_text(encoding="utf-8"))
+    except OSError:  # possibly transient (EMFILE, replaced underneath): never cached
+        return absent
+    except UnicodeDecodeError:
+        value = absent
+    with _PARSE_CACHE_LOCK:
+        # A file this fresh can be rewritten within the same timestamp tick.
+        if time.time_ns() - st.st_mtime_ns > _PARSE_RACY_NS:
+            _PARSE_CACHE[name] = (key, value)
+            _PARSE_CACHE.move_to_end(name)
+            while len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
+                _PARSE_CACHE.popitem(last=False)
+        else:
+            _PARSE_CACHE.pop(name, None)
+    return value
+
+
+def _forget_vanished(directory: Path) -> None:
+    """Drop cached entries of *directory* whose files no longer exist."""
+    present = set(os.listdir(directory))
+    with _PARSE_CACHE_LOCK:
+        for name in list(_PARSE_CACHE):
+            parent, base = os.path.split(name)
+            if parent == str(directory) and base not in present:
+                del _PARSE_CACHE[name]
+
+
+def _parse_meta(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except Exception:  # noqa: BLE001 — torn/corrupt record
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -467,12 +531,10 @@ def list_sessions(limit: int = 50, *, project_dir: str | None = None) -> list[di
         for p in directory.glob("*.json"):
             if p.suffixes[-2:-1] == [".tmp"]:
                 continue
-            try:
-                meta = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001
-                continue
+            meta = _parsed(p, _parse_meta)
             if not isinstance(meta, dict) or meta.get("schema") != SCHEMA:
                 continue
+            meta = dict(meta)  # the cached record stays pristine
             if request_context.in_cell() and meta.get("tenant_owner") != list(request_context.owner_key()):
                 continue
             sid = meta.get("id", "")
@@ -498,8 +560,12 @@ def list_sessions(limit: int = 50, *, project_dir: str | None = None) -> list[di
             ):
                 continue
             meta["pending_steers"] = len(pending_steers(sid)) if sid else 0
-            meta["transcript_len"] = len(_read_lines(_transcript_path(sid))) if sid else 0
+            meta["transcript_len"] = (
+                _parsed(_transcript_path(sid), lambda text: len(_parse_lines(text)), 0)
+                if sid else 0
+            )
             sessions.append(meta)
+        _forget_vanished(directory)
     except Exception:  # noqa: BLE001
         pass
     sessions.sort(key=lambda m: str(m.get("updated_ts", "")), reverse=True)
@@ -620,9 +686,14 @@ def pending_steers(subagent_id: str) -> list[dict]:
         return []
     if request_context.in_cell() and get_session(sid) is None:
         raise KeyError("not_found")
+    # Copies: a caller may edit the records it gets back.
+    return [dict(s) for s in _parsed(_steer_path(sid), _unconsumed_steers, ())]
+
+
+def _unconsumed_steers(text: str) -> list[dict]:
     consumed: set[str] = set()
     steers: list[dict] = []
-    for rec in _read_lines(_steer_path(sid)):
+    for rec in _parse_lines(text):
         if rec.get("kind") == "steer" and rec.get("steer_id"):
             steers.append(rec)
         elif rec.get("kind") == "consumed" and rec.get("steer_id"):

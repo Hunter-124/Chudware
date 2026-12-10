@@ -404,3 +404,34 @@ def test_visual_compare_identical_revisions_against_the_real_engine(tmp_path):
     assert res["match_pct"] == pytest.approx(100.0, abs=0.5)
     # An unchanged pair still gets an image, so the UI never shows a blank pane.
     assert Path(res["diff_3d"]).is_file()
+
+
+def test_compare_dirs_keep_the_newest_and_anything_recent(tmp_path, monkeypatch):
+    import os
+    import time
+
+    monkeypatch.setattr(compare_mod.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(compare_mod, "_KEEP_COMPARE_DIRS", 2)
+    now = time.time()
+
+    def make(name, age):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "a.png").write_bytes(b"png")
+        os.utime(path, (now - age, now - age))
+        return path
+
+    old = compare_mod._COMPARE_MIN_AGE_S
+    oldest = make("chudware_plm_compare_oldest", old + 300)
+    recent = make("chudware_plm_compare_recent", 60)
+    newest = make("chudware_plm_compare_newest", 5)
+    foreign = make("unrelated_dir", old + 300)
+    link = tmp_path / "chudware_plm_compare_link"
+    link.symlink_to(foreign, target_is_directory=True)
+
+    made = Path(compare_mod.new_compare_dir())
+
+    assert made.parent == tmp_path and made.is_dir()
+    assert not oldest.exists()
+    assert (recent / "a.png").is_file() and (newest / "a.png").is_file()
+    assert link.is_symlink() and (foreign / "a.png").is_file()

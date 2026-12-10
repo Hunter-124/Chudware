@@ -33,6 +33,7 @@ Config (``config.json`` key ``plm.ai_vc``)::
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
@@ -100,14 +101,17 @@ def load_ai_vc_config(cfg: dict | None = None) -> dict[str, Any]:
 # provenance registry (in-process; also persisted beside each doc chain)
 # ---------------------------------------------------------------------------
 
-_AUTHORED_BY: dict[str, str] = {}  # doc_id -> agent|user|mixed
+# Both maps drop their least recently recorded entry past the cap. Not cleared on
+# document close: a reopened doc_id would then lose its agent/mixed attribution.
+_PROVENANCE_MAX = 4096
+_AUTHORED_BY: OrderedDict[str, str] = OrderedDict()  # doc_id -> agent|user|mixed
 _SESSION_TURN: dict[str, Any] = {
     "session_id": None,
     "turn_id": 0,
     "msg_idx": None,
     "doc_id": None,
 }
-_SESSION_SAVED: dict[tuple[str, str, str], dict[str, Any]] = {}
+_SESSION_SAVED: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
 _SAVE_SESSION: ContextVar[str | None] = ContextVar("ai_vc_save_session", default=None)
 
 
@@ -135,22 +139,23 @@ def get_session_context() -> dict[str, Any]:
     return dict(_SESSION_TURN)
 
 
+def _record_bounded(table: OrderedDict, key: Any, value: Any) -> None:
+    table[key] = value
+    table.move_to_end(key)
+    while len(table) > _PROVENANCE_MAX:
+        table.popitem(last=False)
+
+
 def stamp_authored(doc_id: str, by: str = "agent") -> str:
     """Record provenance for *doc_id*. agent-on-user → mixed. Returns new value."""
     if not doc_id:
         return "user"
     by = by if by in ("agent", "user", "mixed") else "agent"
     prev = _AUTHORED_BY.get(doc_id)
-    if prev is None:
-        _AUTHORED_BY[doc_id] = by
-    elif prev == by:
-        pass
-    elif prev == "mixed" or by == "mixed":
-        _AUTHORED_BY[doc_id] = "mixed"
-    else:
-        # agent edit on user doc (or vice versa) → mixed
-        _AUTHORED_BY[doc_id] = "mixed"
-    return _AUTHORED_BY[doc_id]
+    # agent edit on user doc (or vice versa) → mixed; mixed stays mixed
+    value = by if prev is None or prev == by else "mixed"
+    _record_bounded(_AUTHORED_BY, doc_id, value)
+    return value
 
 
 def get_authored_by(doc_id: str | None) -> str:
@@ -263,7 +268,8 @@ def note_session_saved(doc_id: str, path: str, session_id: str | None = None) ->
         return
     fingerprint = file_fingerprint(path)
     if fingerprint:
-        _SESSION_SAVED[(str(session), str(doc_id), os.path.realpath(path))] = fingerprint
+        _record_bounded(
+            _SESSION_SAVED, (str(session), str(doc_id), os.path.realpath(path)), fingerprint)
 
 
 def _fingerprints_differ(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -1726,7 +1732,7 @@ def on_ai_tool_success(
 def mark_user_doc(doc_id: str) -> None:
     """Explicitly mark a doc as user-authored (e.g. opened from disk by human)."""
     if doc_id and doc_id not in _AUTHORED_BY:
-        _AUTHORED_BY[doc_id] = "user"
+        _record_bounded(_AUTHORED_BY, doc_id, "user")
 
 
 # ---------------------------------------------------------------------------

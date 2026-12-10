@@ -31,7 +31,7 @@ GUI extras beyond the MCP twins (additive, worker-seam only):
   (configurable part-number scheme; "back to rev X (discard draft)").
 
 Ease-of-use law (contract §8.1): no git vocabulary in any string a user could
-see. Registered append-only in ``engine/worker.py``, following the
+see. Registered in ``services/worker_main.py``, following the
 services.deliverables.worker_rpc / services.parts.worker_rpc / dag.worker_rpc precedent.
 """
 from __future__ import annotations
@@ -505,10 +505,8 @@ def _plm_compare(params: dict, _emit: Callable) -> dict:
         out: dict[str, Any] = {"ok": True, "doc_diff": sem["doc_diff"],
                                "summary": sem["summary"]}
         if bool((params or {}).get("visual")):
-            import tempfile
-
             od = str((params or {}).get("out_dir", "") or "")
-            od = od or tempfile.mkdtemp(prefix="chudware_plm_compare_")
+            od = od or compare_mod.new_compare_dir()
             raw_views = (params or {}).get("views")
             views = ([str(x) for x in raw_views]
                      if isinstance(raw_views, (list, tuple)) and raw_views else None)

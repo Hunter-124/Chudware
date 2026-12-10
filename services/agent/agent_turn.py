@@ -7925,6 +7925,7 @@ def _drawing_export_review_block(calls: list, args: dict | None) -> str | None:
 # present so parallel turns in the same mission share the flag; falls back to a
 # process-local set for standalone turns without a run_id.
 _OP_VOCAB_INJECTED_RUNS: set[str] = set()
+_OP_VOCAB_INJECTED_MAX = 4096
 
 
 #: A feature-schema rejection, as distinct from an unknown OP name: the op was
@@ -8008,6 +8009,8 @@ def _maybe_inject_op_vocab_cheatsheet(
         unknown_op = _ov.is_unknown_op_error(result)
     except Exception:  # noqa: BLE001
         unknown_op = False
+    if len(_OP_VOCAB_INJECTED_RUNS) >= _OP_VOCAB_INJECTED_MAX:
+        _OP_VOCAB_INJECTED_RUNS.clear()  # worst case: a live run sees its hint twice
     if not unknown_op:
         if not _is_feature_schema_error(result):
             return None

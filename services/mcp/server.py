@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import atexit
 import functools
+import glob
 import os
 import signal
 import sys
 import tempfile
 import threading
 import time
+from weakref import WeakValueDictionary
 
 _MALLOC_CHECKED = False
 
@@ -1713,7 +1715,8 @@ _UNGATED_TOOLS = frozenset({"wait_job", "get_job"})
 # as new_part/import_part). The engine already orders edits per document, and the in-app
 # agent runs edits on different documents side by side; one process-wide lock made
 # subagents building different parts wait on each other (a one-op transform took 86 s).
-_DOC_GATES: dict[str, threading.Lock] = {}
+# Weak: a gate lives exactly as long as some call holds or waits on it.
+_DOC_GATES: "WeakValueDictionary[str, threading.Lock]" = WeakValueDictionary()
 _DOC_GATES_LOCK = threading.Lock()
 
 
@@ -1769,7 +1772,8 @@ def _install_threaded_dispatch(server) -> None:
             def body():
                 if not gated:
                     return fn(**kwargs)
-                with _gate_for(kwargs):
+                gate = _gate_for(kwargs)  # keep a reference: the registry's is weak
+                with gate:
                     if abandoned.is_set():
                         return None  # cancelled while queued: never run it
                     return fn(**kwargs)
@@ -1789,6 +1793,43 @@ def _install_threaded_dispatch(server) -> None:
     manager._chudware_threaded = True
 
 
+_NATIVE_LOG_MAX_BYTES = 32 * 1024 * 1024
+_NATIVE_LOG_CHECK_S = 60.0
+
+
+def _remove_dead_native_logs(directory: str) -> None:
+    """Delete the native logs of MCP servers that are gone."""
+    for path in glob.glob(os.path.join(glob.escape(directory), "chudware-mcp-native-*.log")):
+        try:
+            pid = int(os.path.basename(path)[len("chudware-mcp-native-"):-len(".log")])
+            if os.name != "nt":
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    continue
+            os.unlink(path)  # Windows refuses while the owner has it open
+        except (OSError, ValueError, OverflowError):
+            continue
+
+
+def _cap_native_log(log_fd: int) -> None:
+    """Empty the native log once it is too big. fd 1 is never touched: it shares this
+    append-mode file, so its next write simply lands at the new end."""
+    try:
+        if os.fstat(log_fd).st_size > _NATIVE_LOG_MAX_BYTES:
+            os.ftruncate(log_fd, 0)
+    except OSError:
+        pass
+
+
+def _watch_native_log(log_fd: int) -> None:
+    while True:
+        time.sleep(_NATIVE_LOG_CHECK_S)
+        _cap_native_log(log_fd)
+
+
 def _install_clean_stdout():
     """Point the process's native stdout (fd 1) at a log file and return a private handle to
     the REAL stdout pipe for the MCP transport.
@@ -1806,11 +1847,14 @@ def _install_clean_stdout():
         from io import FileIO, TextIOWrapper
 
         real_fd = os.dup(1)  # the genuine JSON-RPC pipe to the MCP client
-        log_path = os.path.join(tempfile.gettempdir(), "chudware-mcp-native.log")
-        log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        _remove_dead_native_logs(tempfile.gettempdir())
+        log_path = os.path.join(tempfile.gettempdir(),
+                                f"chudware-mcp-native-{os.getpid()}.log")
+        log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o644)
         os.dup2(log_fd, 1)  # fd 1 -> log; sys.stdout follows, so stray prints are harmless too
-        os.close(log_fd)
         real_stream = anyio.wrap_file(TextIOWrapper(FileIO(real_fd, mode="w"), encoding="utf-8"))
+        threading.Thread(target=_watch_native_log, args=(log_fd,),
+                         name="chudware-native-log-cap", daemon=True).start()
         return real_stream
     except Exception:
         return None

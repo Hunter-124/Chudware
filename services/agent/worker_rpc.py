@@ -1677,6 +1677,8 @@ OFFICE_METHODS: dict[str, Callable] = {
 _ATTACH_MAX = 32
 _HISTORY_SEED_LOCK = threading.Lock()
 _HISTORY_SEEDED_SESSIONS: set[str] = set()
+#: Recent sessions only; the seed file outlives an evicted entry.
+_SESSION_DAEMON_GENERATIONS_MAX = 1024
 _SESSION_DAEMON_GENERATIONS: dict[str, dict] = {}
 
 
@@ -1731,7 +1733,10 @@ def _remember_daemon_generation(session_id: str, sessions_dir: str,
         return
     key = scoped_key(session_id)
     with _HISTORY_SEED_LOCK:
+        _SESSION_DAEMON_GENERATIONS.pop(key, None)
         _SESSION_DAEMON_GENERATIONS[key] = dict(generation)
+        while len(_SESSION_DAEMON_GENERATIONS) > _SESSION_DAEMON_GENERATIONS_MAX:
+            del _SESSION_DAEMON_GENERATIONS[next(iter(_SESSION_DAEMON_GENERATIONS))]
     path = _generation_seed_path(sessions_dir, key)
     if path is None:
         return

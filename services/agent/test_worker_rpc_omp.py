@@ -2051,3 +2051,14 @@ def test_connection_test_reports_the_reply_or_the_runtime_reason(monkeypatch):
     monkeypatch.setattr(worker_rpc, "get_default_omp_host", lambda: Host(""))
     assert handler({}, lambda *_: None)["ok"] is False
     assert handler({"providerId": "anthropic"}, lambda *_: None)["ok"] is False
+
+
+def test_daemon_generations_are_bounded_and_evicted_ones_reload_from_disk(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(worker_rpc, "_SESSION_DAEMON_GENERATIONS_MAX", 2)
+    worker_rpc._SESSION_DAEMON_GENERATIONS.clear()
+    for n in range(4):
+        worker_rpc._remember_daemon_generation(f"s{n}", str(tmp_path), {"pid": n + 1})
+    assert len(worker_rpc._SESSION_DAEMON_GENERATIONS) == 2
+    assert worker_rpc._previous_daemon_generation("s0", str(tmp_path)) == {"pid": 1}
+    worker_rpc._SESSION_DAEMON_GENERATIONS.clear()

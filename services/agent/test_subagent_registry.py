@@ -1163,3 +1163,82 @@ def test_cell_delegation_uses_registry_minted_id_for_nodes_controls_and_spawn(
         assert reg.request_terminate(child.id)
         assert reg.terminate_requested(child.id)
         assert reg.get_session("caller-chosen") is None
+
+
+def _age(directory):
+    """Backdate every registry file past the cache's same-tick guard."""
+    for path in directory.iterdir():
+        st = path.stat()
+        os.utime(path, ns=(st.st_mtime_ns - 10**10, st.st_mtime_ns - 10**10))
+
+
+def test_list_sessions_reparses_only_changed_files(monkeypatch):
+    for sid in ("dg_one", "dg_two"):
+        reg.register_session(sid, role="sketcher")
+        reg.append_transcript(sid, "user", "hello")
+    directory = reg.subagents_dir()
+    _age(directory)
+    first = reg.list_sessions()
+
+    reads = []
+    real = reg.Path.read_text
+
+    def counting(self, *args, **kwargs):
+        reads.append(self.name)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(reg.Path, "read_text", counting)
+    first[0]["role"] = "mutated by caller"  # must not reach the cache
+    again = reg.list_sessions()
+    assert not [n for n in reads if n.endswith((".json", ".jsonl"))]
+    assert [m["role"] for m in again] == ["sketcher", "sketcher"]
+    assert [m["transcript_len"] for m in again] == [1, 1]
+
+    reg.append_transcript("dg_one", "subagent", "more")
+    reg.queue_steer("dg_one", "left")
+    reads.clear()
+    by_id = {m["id"]: m for m in reg.list_sessions()}
+    assert (by_id["dg_one"]["transcript_len"], by_id["dg_one"]["pending_steers"]) == (2, 1)
+    assert not [n for n in reads if n.startswith("dg_two")]
+
+
+def test_list_sessions_notices_a_dead_runner_behind_an_unchanged_record(monkeypatch):
+    reg.register_session("dg_dead", role="sketcher", status="running")
+    _age(reg.subagents_dir())
+    assert reg.list_sessions()[0]["status"] == "running"
+    monkeypatch.setattr(reg, "_runner_gone", lambda meta: (
+        "gone" if meta["status"] in reg.LIVE_STATUSES else ""))
+    assert reg.list_sessions()[0]["status"] == "abandoned"
+
+
+def test_parse_cache_forgets_vanished_files_and_is_bounded(monkeypatch):
+    for sid in ("dg_gone", "dg_kept"):
+        reg.register_session(sid, role="sketcher")
+    directory = reg.subagents_dir()
+    _age(directory)
+    reg.list_sessions()
+    gone = str(directory / "dg_gone.json")
+    assert gone in reg._PARSE_CACHE
+    os.unlink(gone)
+    assert [m["id"] for m in reg.list_sessions()] == ["dg_kept"]
+    assert gone not in reg._PARSE_CACHE
+
+    monkeypatch.setattr(reg, "_PARSE_CACHE_MAX", 2)
+    for n in range(4):
+        reg.register_session(f"dg_{n}", role="sketcher")
+    _age(directory)
+    assert len(reg.list_sessions()) == 5
+    assert len(reg._PARSE_CACHE) <= 2
+
+
+def test_a_transient_read_failure_is_not_cached(monkeypatch):
+    reg.register_session("dg_flaky", role="sketcher")
+    _age(reg.subagents_dir())
+
+    def fail(self, *args, **kwargs):
+        raise OSError("too many open files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reg.Path, "read_text", fail)
+        assert reg.list_sessions() == []
+    assert [m["id"] for m in reg.list_sessions()] == ["dg_flaky"]

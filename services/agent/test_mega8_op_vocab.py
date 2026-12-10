@@ -133,3 +133,13 @@ def test_middleware_live_in_run_turn():
     assert rejected and all(c.get("ok") is False for c in rejected), calls
 
 
+def test_injected_run_registry_is_bounded(monkeypatch):
+    from services.agent import agent_turn as at
+
+    monkeypatch.setattr(at, "_OP_VOCAB_INJECTED_MAX", 4)
+    at._OP_VOCAB_INJECTED_RUNS.clear()
+    error = {"ok": False, "error": "unknown op 'box'"}
+    for n in range(20):
+        assert at._maybe_inject_op_vocab_cheatsheet("add_features", error, run_id=f"r{n}")
+        assert len(at._OP_VOCAB_INJECTED_RUNS) <= 4
+    at._OP_VOCAB_INJECTED_RUNS.clear()

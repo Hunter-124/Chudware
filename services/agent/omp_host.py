@@ -727,6 +727,13 @@ def _turn_claim(session: _Session, run: _Run):
         session.turn_lock.release()
 
 
+# Conversations per owner whose withdrawn steers wait for a next prompt; closing a session
+# is not deleting it, so only age out the oldest.
+_CARRIED_STEER_SESSIONS = 64
+# A Stop can outrun its queued turn; past this the turn is not coming.
+_PRESTART_CANCEL_TTL_SECONDS = 3600.0
+
+
 class OmpSessionHost:
     """Own one persistent ``RpcClient`` process per Chudware conversation.
 
@@ -752,7 +759,8 @@ class OmpSessionHost:
         # session id: the transcript already shows them, so they ride with that
         # conversation's next prompt.
         self._carried_steers: dict[str, list[_Steer]] = {}
-        self._prestart_cancels: dict[str, tuple[dict[str, str] | None, str | None, bool]] = {}
+        self._prestart_cancels: dict[
+            str, tuple[dict[str, str] | None, str | None, bool, float]] = {}
         self._lock = threading.RLock()
         # One service process owns catalog and authentication SDK operations.
         self._service_client: Any = None
@@ -1326,9 +1334,7 @@ class OmpSessionHost:
                         session.closed = True
                         session.client._omp_force_stop = True
                         if carried:
-                            self._carried_steers[session_key] = [
-                                *carried, *self._carried_steers.get(session_key, [])
-                            ]
+                            self._carry_steers_locked(session_key, carried, first=True)
                     raise
                 with self._lock:
                     pending_steers = tuple(run.pending_steers)
@@ -1552,6 +1558,18 @@ class OmpSessionHost:
             )
             self._runs[run_key] = run
         return run
+
+    def _carry_steers_locked(self, session_key: str, steers: list[_Steer], *,
+                             first: bool = False) -> None:
+        """Hold withdrawn steers for the conversation's next prompt, newest holder last."""
+        held = self._carried_steers.pop(session_key, [])
+        self._carried_steers[session_key] = [*steers, *held] if first else [*held, *steers]
+        owner = steers[0].owner
+        owned = [key for key, value in self._carried_steers.items()
+                 if value[0].owner == owner]
+        for key in owned[:-_CARRIED_STEER_SESSIONS]:
+            del self._carried_steers[key]
+            _LOG.warning("Dropped undelivered messages of a long-idle conversation")
 
     def _retire_run(self, run: _Run, session: _Session | None) -> None:
         """Release the run's session claim and record it as completed."""
@@ -1962,7 +1980,12 @@ class OmpSessionHost:
                             identity = _credential_identity(credential_params) if restricted else None
                         except ValueError:
                             return _not_found()
-                        self._prestart_cancels.setdefault(key, (delegate, identity, restricted))
+                        now = self._clock()
+                        for stale in [k for k, entry in self._prestart_cancels.items()
+                                      if now - entry[3] > _PRESTART_CANCEL_TTL_SECONDS]:
+                            del self._prestart_cancels[stale]
+                        self._prestart_cancels.setdefault(
+                            key, (delegate, identity, restricted, now))
                         return {
                             "ok": True, "run_id": run_id, "cancelled": True, "active": False,
                             **({"reason": "manager_stop", "control_delegate": delegate} if delegate else {}),
@@ -2016,7 +2039,7 @@ class OmpSessionHost:
                 carried = list(run.pending_steers)
                 run.pending_steers.clear()
                 if carried:
-                    self._carried_steers.setdefault(run.session_key, []).extend(carried)
+                    self._carry_steers_locked(run.session_key, carried)
         if should_abort:
             try:
                 restored = _json_value(_bounded_call(client.abort_and_restore_queue,
@@ -2041,7 +2064,7 @@ class OmpSessionHost:
                     carried.extend(run.pending_steers)
                     run.pending_steers.clear()
                     if carried:
-                        self._carried_steers.setdefault(run.session_key, []).extend(carried)
+                        self._carry_steers_locked(run.session_key, carried)
             except Exception as exc:
                 with self._lock:
                     session = self._sessions.get(run.session_key)
@@ -2053,7 +2076,7 @@ class OmpSessionHost:
                     run.undelivered.clear()
                     run.pending_steers.clear()
                     if carried:
-                        self._carried_steers.setdefault(run.session_key, []).extend(carried)
+                        self._carry_steers_locked(run.session_key, carried)
                 return {"ok": False, "run_id": run.run_id, "cancelled": True,
                         "active": True, "reason": str(exc),
                         "carried_steer_ids": [s.steer_id for s in carried if s.steer_id]}
@@ -4578,32 +4601,35 @@ def _teardown_client(client: Any) -> None:
                 process.kill()
         except OSError:
             pass
-    if getattr(client, "_omp_force_stop", False):
-        kill_owned_process()
-    bridge = getattr(client, "_omp_bridge", None)
-    if bridge is not None:
-        bridge.stop()
-        client._omp_bridge = None
-    bridge_dir = getattr(client, "_omp_bridge_dir", None)
-    if bridge_dir is not None:
-        _cleanup_tempdir(bridge_dir)
-        client._omp_bridge_dir = None
-    stop = getattr(client, "stop", None)
-    if callable(stop):
-        try:
-            stopped = _bounded_call(stop, 3.0)
-            if stopped is False:
-                raise RuntimeError("OMP process teardown left a surviving process")
-        except _BoundedCallTimeout:
+    try:
+        if getattr(client, "_omp_force_stop", False):
             kill_owned_process()
-            raise RuntimeError("OMP process teardown did not settle") from None
-        except Exception as exc:
-            _LOG.warning("OMP RPC client teardown failed (%s)", type(exc).__name__)
-            raise
-    tempdir = getattr(client, "_chudware_tempdir", None)
-    if tempdir is not None:
-        _cleanup_tempdir(tempdir)
-        client._chudware_tempdir = None
+        bridge = getattr(client, "_omp_bridge", None)
+        if bridge is not None:
+            bridge.stop()
+            client._omp_bridge = None
+        bridge_dir = getattr(client, "_omp_bridge_dir", None)
+        if bridge_dir is not None:
+            _cleanup_tempdir(bridge_dir)
+            client._omp_bridge_dir = None
+        stop = getattr(client, "stop", None)
+        if callable(stop):
+            try:
+                stopped = _bounded_call(stop, 3.0)
+                if stopped is False:
+                    raise RuntimeError("OMP process teardown left a surviving process")
+            except _BoundedCallTimeout:
+                kill_owned_process()
+                raise RuntimeError("OMP process teardown did not settle") from None
+            except Exception as exc:
+                _LOG.warning("OMP RPC client teardown failed (%s)", type(exc).__name__)
+                raise
+    finally:
+        # It holds the client's credentials: remove it even when the stop failed.
+        tempdir = getattr(client, "_chudware_tempdir", None)
+        if tempdir is not None:
+            _cleanup_tempdir(tempdir)
+            client._chudware_tempdir = None
 
 
 def _nonempty_string(value: Any) -> str | None:

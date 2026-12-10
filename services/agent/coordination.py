@@ -21,6 +21,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from weakref import WeakValueDictionary
 
 COORDINATION_SCHEMA = "aicad.coordination/2"
 DEFAULT_PROGRESS_LIMIT = 50
@@ -400,8 +401,10 @@ class CoordinationBoard:
             pass
 
 
-# Process-local board registry (one board per run_id).
-_BOARDS: dict[str, CoordinationBoard] = {}
+# Process-local board registry (one board per run_id). Weak: a dispatch keeps its run's
+# board alive, and every operation reloads the sidecar, so a board made again for a
+# resumed run still sees that run's claims and notes.
+_BOARDS: "WeakValueDictionary[str, CoordinationBoard]" = WeakValueDictionary()
 _BOARDS_LOCK = threading.RLock()
 
 

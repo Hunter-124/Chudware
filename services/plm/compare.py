@@ -27,6 +27,11 @@ feature in tree order.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import stat
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -283,6 +288,35 @@ def _is_unknown_method(exc: BaseException) -> bool:
 def _kind_of(doc: dict[str, Any]) -> str:
     schema = str(doc.get("schema", ""))
     return schema.split("/", 1)[0].rsplit(".", 1)[-1]  # part | asm | drawing | pcb | …
+
+
+_COMPARE_PREFIX = "chudware_plm_compare_"
+_KEEP_COMPARE_DIRS = 8
+_COMPARE_MIN_AGE_S = 3600.0
+
+
+def new_compare_dir() -> str:
+    """Make a temp directory for one visual compare, dropping old ones of ours.
+
+    The caller loads the images after the reply, so a directory cannot be deleted
+    with the request. Only directories past the newest few AND untouched for an
+    hour go, which also leaves any other running process's current compare alone.
+    """
+    old: list[tuple[float, Path]] = []
+    for path in Path(tempfile.gettempdir()).glob(_COMPARE_PREFIX + "*"):
+        try:
+            st = path.lstat()
+        except OSError:
+            continue
+        # The temp directory is shared: never follow a link or touch another user's.
+        if stat.S_ISDIR(st.st_mode) and (os.name == "nt" or st.st_uid == os.getuid()):
+            old.append((st.st_mtime, path))
+    old.sort(reverse=True)
+    cutoff = time.time() - _COMPARE_MIN_AGE_S
+    for mtime, path in old[_KEEP_COMPARE_DIRS - 1:]:
+        if mtime < cutoff:
+            shutil.rmtree(path, ignore_errors=True)
+    return tempfile.mkdtemp(prefix=_COMPARE_PREFIX)
 
 
 def visual_compare(doc_a: dict[str, Any], doc_b: dict[str, Any],

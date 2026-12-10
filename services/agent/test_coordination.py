@@ -141,3 +141,18 @@ def test_get_board_registry_dedupes_within_process():
     b2 = get_board("run_registry", persist=False)
     assert b1 is b2
     clear_boards()
+
+
+def test_registry_releases_finished_boards_and_a_resumed_run_keeps_its_claims(tmp_path):
+    import gc
+
+    from services.agent import coordination
+
+    board = get_board("run_resumed", runs_dir=tmp_path)
+    board.register_claim("a", ["doc"], "edit")
+    assert get_board("run_resumed", runs_dir=tmp_path) is board
+    del board
+    gc.collect()
+    assert "run_resumed" not in coordination._BOARDS
+    resumed = get_board("run_resumed", runs_dir=tmp_path)
+    assert [c["agent_id"] for c in resumed.board_snapshot()["claims"]] == ["a"]

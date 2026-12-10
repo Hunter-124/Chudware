@@ -468,9 +468,7 @@ def register_plm_tools(mcp: FastMCP) -> None:
                     sem = plm_compare_mod.semantic_compare(doc_a, doc_b)
                     fields = {"doc_diff": sem["doc_diff"], "summary": sem["summary"]}
                     if visual:
-                        import tempfile
-
-                        od = out_dir or tempfile.mkdtemp(prefix="chudware_plm_compare_")
+                        od = out_dir or plm_compare_mod.new_compare_dir()
                         want = [s.strip() for s in views.split(",") if s.strip()] or None
                         fields["eval_compare"] = plm_compare_mod.visual_compare(
                             doc_a, doc_b, od, want)

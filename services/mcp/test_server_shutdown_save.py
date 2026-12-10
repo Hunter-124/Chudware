@@ -303,3 +303,39 @@ def test_lite_keeps_the_design_ledger_and_the_task_list():
     assert {"ledger_get", "ledger_note", "task_list"} <= names
     assert "delegate" not in names
     assert "dag_plan" not in names and "mission_start" not in names  # still gated
+
+
+def test_native_log_is_private_capped_and_never_unhooks_stdout(tmp_path):
+    """In a child, because the redirect replaces the process's real fd 1."""
+    import subprocess
+    import sys
+
+    script = """
+import os, sys
+from services.mcp import server as S
+S._NATIVE_LOG_MAX_BYTES = 1000
+S._NATIVE_LOG_CHECK_S = 0.05
+real = S._install_clean_stdout()
+path = os.path.join(os.environ["TMPDIR"], f"chudware-mcp-native-{os.getpid()}.log")
+os.write(1, b"x" * 5000)
+import time
+for _ in range(200):
+    if os.path.getsize(path) == 0:
+        break
+    time.sleep(0.05)
+os.write(1, b"after")
+assert open(path, "rb").read() == b"after", os.path.getsize(path)
+real.wrapped.write("protocol")
+real.wrapped.flush()
+"""
+    stale = tmp_path / "chudware-mcp-native-999999999.log"
+    mine = tmp_path / f"chudware-mcp-native-{os.getpid()}.log"
+    unrelated = tmp_path / "chudware-mcp-native-notes.log"
+    for path in (stale, mine, unrelated):
+        path.write_text("log")
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120,
+        env={**os.environ, "TMPDIR": str(tmp_path), "PYTHONPATH": os.getcwd()})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "protocol"
+    assert not stale.exists() and mine.exists() and unrelated.exists()

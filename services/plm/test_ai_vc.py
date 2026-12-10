@@ -105,6 +105,24 @@ def test_provenance_agent_user_mixed():
     assert ai_vc.stamp_authored("d2", "agent") == "mixed"
 
 
+def test_provenance_maps_drop_only_the_least_recently_recorded(monkeypatch, tmp_path):
+    ai_vc.clear_provenance()
+    monkeypatch.setattr(ai_vc, "_PROVENANCE_MAX", 2)
+    ai_vc.stamp_authored("d1", "agent")
+    ai_vc.mark_user_doc("d2")
+    ai_vc.stamp_authored("d1", "agent")  # refreshes d1, so d2 is the oldest
+    ai_vc.stamp_authored("d3", "agent")
+    assert dict(ai_vc._AUTHORED_BY) == {"d1": "agent", "d3": "agent"}
+
+    monkeypatch.setattr(ai_vc, "_SESSION_SAVED", type(ai_vc._SESSION_SAVED)())
+    saved = tmp_path / "saved.part"
+    saved.write_bytes(b"x")
+    for doc in ("d1", "d2", "d3"):
+        ai_vc.note_session_saved(doc, str(saved), session_id="s")
+    assert [key[1] for key in ai_vc._SESSION_SAVED] == ["d2", "d3"]
+    ai_vc.clear_provenance()
+
+
 # ---------------------------------------------------------------------------
 # idempotent checkpoint ids
 # ---------------------------------------------------------------------------

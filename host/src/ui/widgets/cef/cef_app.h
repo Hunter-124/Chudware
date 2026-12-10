@@ -42,13 +42,17 @@ bool initialized();
 bool init_failed();
 
 // Call once per GLFW frame. Pumps only when CEF's deadline has arrived, except
-// while CreateBrowser is in flight (continuous pumping avoids stuck "Loading").
+// while CreateBrowser is in flight (continuous pumping avoids stuck "Loading")
+// and while a page is on screen (at least every ~33 ms; see note_view_drawn).
 // No-op until initialize(). Returns true if it pumped this call.
 bool pump_if_due();
 
 // Bound the GUI loop's idle wait: -1 means no work pending, 0 means pump now,
 // otherwise the number of milliseconds until the next scheduled pump.
 int msUntilDue();
+
+// CefWebView::draw calls this each frame it is on screen (GUI thread).
+void note_view_drawn();
 
 // GUI installs anim::wakeLoop; standalone CEF helper leaves this unset.
 void setWakeCallback(void (*wake)());

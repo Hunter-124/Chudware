@@ -50,6 +50,17 @@ std::atomic<int> g_live_browsers{0};
 // > 0 we pump every frame, independent of the next scheduled deadline.
 std::atomic<int> g_creating{0};
 
+// While a page is on screen the GUI thread pumps at least every kMaxPumpDelayMs,
+// as cefclient's MainMessageLoopExternalPump does: CEF does not schedule all of
+// its work through OnScheduleMessagePumpWork, so pumping only on its deadlines
+// can leave a shown page blank and the process unable to exit. The pump rides on
+// frames the loop renders anyway (it never waits more than 50 ms), so this adds
+// no frames. GUI thread only.
+long long g_view_drawn = -1;                       // when a CefWebView last drew
+long long g_last_pump  = -1;
+constexpr long long kMaxPumpDelayMs = 1000 / 30;   // cefclient's kMaxTimerDelay
+constexpr long long kViewVisibleMs  = 250;         // a view counts as shown this long
+
 long long now_ms() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -387,11 +398,19 @@ bool pump_if_due() {
     // Do not treat a future deadline (or a merely live browser) as work due now.
     // Creation is the exception: under-pumping it historically wedged the panel
     // on "Loading" before OnAfterCreated could settle the in-flight counter.
-    if (msUntilDue() != 0) return false;
+    // A page on screen is the other: see g_view_drawn.
+    const long long now = now_ms();
+    const bool shown_overdue = g_initialized && g_view_drawn >= 0 &&
+                               now - g_view_drawn < kViewVisibleMs &&
+                               now - g_last_pump >= kMaxPumpDelayMs;
+    if (msUntilDue() != 0 && !shown_overdue) return false;
     g_pump_due.exchange(-1, std::memory_order_relaxed);  // CEF reschedules the next
+    g_last_pump = now;
     CefDoMessageLoopWork();
     return true;
 }
+
+void note_view_drawn() { g_view_drawn = now_ms(); }
 
 void shutdown() {
     if (!g_initialized) return;

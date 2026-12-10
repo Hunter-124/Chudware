@@ -1411,6 +1411,7 @@ bool CefWebView::draw(AppState& /*st*/, ImVec2 avail) {
     }
     impl_->lastDrawFrame = ImGui::GetFrameCount();
     impl_->setVisible(true);
+    cef::note_view_drawn();
 
     ImDrawList* dl  = ImGui::GetWindowDrawList();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();

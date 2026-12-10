@@ -490,7 +490,7 @@ def test_a_tree_feature_that_left_no_face_is_suppressed_when_the_part_needs_it(
     def unavailable(_path):
         raise SolidWorksUnavailable("SolidWorks COM automation is unavailable")
 
-    cut = {"op": "add_feature", "sw_optional": True,
+    cut = {"op": "add_feature", "sw_optional": "Extrusion",
            "feature": {"type": "extrude", "name": "Cut-Extrude1", "params": {"mode": "cut"}}}
     monkeypatch.setattr(sw_translate, "resolve", unavailable)
     monkeypatch.setattr(sw_translate, "resolve_native", lambda path, prov: {
@@ -524,7 +524,8 @@ def test_a_tree_feature_that_left_no_face_is_suppressed_when_the_part_needs_it(
     assert out["feature_source"] == "solidworks_tree", out
     assert len(applied) == 2 and all("sw_optional" not in op for op in applied[0])
     assert "suppressed" not in applied[0][1]["feature"]["params"]
-    assert any(d["sw_name"] == "Cut-Extrude1" for d in out["degraded"])
+    assert any(d["sw_name"] == "Cut-Extrude1" and d["sw_type"] == "Extrusion"
+               for d in out["degraded"])
 
 
 def test_solidworks_com_failure_continues_to_native_import(exchange, tmp_path, monkeypatch):

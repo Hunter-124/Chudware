@@ -90,9 +90,16 @@ def _overlap(exact_doc, tree_doc):
         return {"error": str(e)[:200]}
     out = {k: r.get(k) for k in ("match_pct", "missing_mm3", "extra_mm3")}
     # The kernel's booleans can fail on a pair (common 0): the parts must then add up again.
-    va, common, missing = (r.get(k) or 0.0 for k in ("volume_a_mm3", "common_mm3", "missing_mm3"))
-    if abs(common + missing - va) > 1e-3 * max(va, 1.0):
-        out = {"error": "the comparison booleans failed on this pair"}
+    va, vb, common, missing, extra = (r.get(k) or 0.0 for k in (
+        "volume_a_mm3", "volume_b_mm3", "common_mm3", "missing_mm3", "extra_mm3"))
+    if max(abs(common + missing - va), abs(common + extra - vb)) > 1e-3 * max(va, vb, 1.0):
+        return {"error": "the comparison booleans failed on this pair"}
+    if common <= 0.0 < min(va, vb):
+        # Disjoint bodies sharing a centre of mass: the intersection failed, not the rebuild.
+        ca, cb_ = (M.cb.call("eval_mass", {"doc_id": x, "density_g_cm3": 1.0}).get("com")
+                   for x in (exact_doc, tree_doc))
+        if ca and cb_ and sum((p - q) ** 2 for p, q in zip(ca, cb_)) ** 0.5 < 1e-3:
+            return {"error": "the comparison booleans failed on this pair"}
     return out
 
 

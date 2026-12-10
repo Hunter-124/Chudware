@@ -597,7 +597,7 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                         "feature": {"type": "extrude", "name": f.sw_name,
                                     "params": params, "refs": {"profile": profile}}})
             if f.params.get("no_faces"):
-                ops[-1]["sw_optional"] = True   # suppressed unless the part needs it
+                ops[-1]["sw_optional"] = f.sw_type  # suppressed unless the part needs it
             _record(f.sw_name)
 
         elif f.kind == "revolve":
@@ -769,6 +769,8 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                 "type": "sweep", "name": f.sw_name,
                 "params": {"mode": f.params["mode"], "orientation": "follow_path"},
                 "refs": {"profile": profile, "path": f"${sketch_op_index[path]}"}}})
+            if f.params.get("no_faces"):
+                ops[-1]["sw_optional"] = f.sw_type  # suppressed unless the part needs it
             _record(f.sw_name)
 
         elif f.kind == "draft" and "walls" in f.params:

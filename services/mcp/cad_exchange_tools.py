@@ -94,7 +94,7 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
     # A feature that left no face of its own was either suppressed or had its faces replaced by
     # later ones: it is rebuilt, and suppressed if the part comes out wrong with it.
     ops = copy.deepcopy(ops)
-    optional = [op for op in ops if op.pop("sw_optional", None)]
+    optional = [(op, t) for op in ops if (t := op.pop("sw_optional", None))]
     stuck: list = []
     first_why = None    # a retry's failure is reported as the tree's own first one
     while True:
@@ -106,9 +106,9 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
         first_why = first_why or why
         cb.call("doc_close", {"doc_id": d})
         if optional:
-            for op in optional:
+            for op, sw_type in optional:
                 op["feature"]["params"]["suppressed"] = True
-                degraded.append({"sw_name": op["feature"].get("name"), "sw_type": "Extrusion",
+                degraded.append({"sw_name": op["feature"].get("name"), "sw_type": sw_type,
                                  "reason": "it left no face in the part, so it is taken as "
                                            "suppressed"})
             optional = []

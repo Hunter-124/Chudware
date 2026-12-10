@@ -7,6 +7,7 @@ the native import writes it. No SolidWorks is needed to run these.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -257,3 +258,25 @@ def test_an_extrude_of_sketch_text_is_refused_by_name():
     out = translate(part)
     assert [u.sw_name for u in out["unsupported"] if u.severity == "blocking"] == ["Cut-Extrude4"]
     assert "sketch text" in out["unsupported"][-1].reason
+
+
+def test_a_boss_without_a_depth_ends_at_the_parallel_face_its_walls_meet():
+    # Walls of feature 3, extruded down from z = 25.4, meet a floor at z = 12.7 (feature 2)
+    # and the face they started on (feature 1); a slanted face does not count.
+    plane = lambda fid, feat, z, n: {"id": fid, "records": [{"feature": feat, "tag": 1,  # noqa
+                                                             "index": [0]}],
+                                     "neighbours": [], "surface": {
+                                         "type": "plane", "origin": [0, 0, z], "normal": n}}
+    faces = [plane(1, 1, 25.4, [0, 0, 1]), plane(2, 2, 12.7, [0, 0, 1]),
+             plane(4, 2, 5.0, [0, 0.6, 0.8]),
+             {"id": 3, "records": [{"feature": 3, "tag": 74, "index": [1]}],
+              "neighbours": [1, 2, 4],
+              "surface": {"type": "plane", "origin": [0, 6.35, 20], "normal": [0, 1, 0]}}]
+    geo = sw_native.Geometry({"faces": faces, "edges": []}, {})
+    assert geo.end_plane_offset(3, [0, 0, 25.4], [0, 0, -1]) == pytest.approx(12.7)
+    assert geo.end_plane_offset(3, [0, 0, 25.4], [0, 0, 1]) is None
+
+
+def test_a_point_turns_right_handed_about_an_axis():
+    q = sw_native._rotate_about([2, 1, 5], [1, 1, 0], [0, 0, 1], math.pi / 2)
+    assert q == pytest.approx([1, 2, 5])

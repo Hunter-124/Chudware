@@ -558,7 +558,7 @@ _REFERENCE_TYPES = {"Point", "Coordinate System"}
 
 # Features whose result shows as faces of the body (their FACE_ID records).
 _FACE_MAKING_KINDS = {"extrude", "cut", "revolve", "fillet", "chamfer", "hole",
-                      "linear_pattern", "circular_pattern", "mirror"}
+                      "linear_pattern", "circular_pattern", "mirror", "sweep"}
 
 
 def _kind_of(k: C.KwNode) -> tuple[str, Optional[str]]:
@@ -621,7 +621,7 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
         gone = SWUnsupported(k.name, sw_type, "it left no face in the part (suppressed, or "
                              "removed by later features), so it is not rebuilt",
                              severity="degraded")
-        if no_faces and kind not in ("extrude", "cut"):
+        if no_faces and kind not in ("extrude", "cut", "sweep"):
             # Suppressed, or every face it made was removed later: nothing of it to rebuild.
             part.unsupported.append(gone)
             continue
@@ -633,7 +633,7 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
             f = None
         if no_faces and any(u.sw_name == k.name and u.severity != "degraded"
                             for u in part.unsupported[seen:]):
-            # An extrusion read from faces it no longer has: left out, as when suppressed
+            # A feature read from faces it no longer has: left out, as when suppressed
             del part.unsupported[seen:]
             part.unsupported.append(gone)
             continue
@@ -769,10 +769,20 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
         # SolidWorks' "From: Offset": the extrusion starts off its sketch plane.
         if abs(start) > tol:
             f.params["start_offset"] = round(start, 6)
+        # No depth (Up To Next / Vertex / Surface / Body) but a flat end cap parallel to the
+        # sketch: the extrusion ends there, which is a blind depth.
+        if not depth and caps[1] * way - start > tol:
+            f.params.update(end="blind", depth=round(caps[1] * way - start, 6))
     else:
         side = geo.side_offset(rec.kw.id, origin, n)
         if side is not None:
             f.params["reversed"] = side < 0
+        # A boss has no Through All: without a depth it runs up to a face, found by its walls.
+        if not depth and f.kind == "extrude":
+            e = [-c for c in n] if f.params["reversed"] else n
+            t = geo.end_plane_offset(rec.kw.id, origin, e)
+            if t is not None:
+                f.params.update(end="blind", depth=round(t, 6))
         # Through All both ways: the feature's faces reach past both sides of its sketch plane
         if not depth and geo.both_sides(rec.kw.id, origin, n):
             f.params["both_ways"] = True
@@ -827,11 +837,16 @@ def _draft(f, params, geo, part) -> Optional[str]:
     if geo is None:
         return "draft faces need the part's body provenance"
     walls, heights, pulls = [], set(), set()
+    seeds: dict = {}    # (feature, tag, index[:1]) of a drafted wall -> its wall point
+    copies = []         # pattern copies of walls, placed from their seed's afterwards
     for face in geo.faces.values():
         sf, recs = face["surface"], face.get("records") or []
         if sf.get("type") != "plane" or not recs or not face.get("normal"):
             continue
         e = part.by_name.get(geo.names.get(recs[0]["feature"]))
+        if e is not None and e.kind in ("circular_pattern", "linear_pattern") and len(recs) > 1:
+            copies.append((face, e))
+            continue
         if e is None or e.kind not in ("extrude", "cut") or "draft_deg" in e.params:
             continue
         sk = next((x for x in reversed(part.features[:part.features.index(e)])
@@ -860,8 +875,34 @@ def _draft(f, params, geo, part) -> Optional[str]:
         # Picked on the undrafted wall at the face's own height, clear of the neutral cap
         up = _dot(_sub(face["sample_mm"], hinge[1]), n)
         walls.append({"point": [hinge[1][i] + up * n[i] for i in range(3)], "normal": m})
+        seeds[(recs[0]["feature"], recs[0]["tag"], tuple(recs[0]["index"][:1]))] = (
+            walls[-1]["point"], n)
         heights.add(round(_dot(hinge[1], n), 6))
         pulls.add(tuple(round(c, 9) for c in n))
+    # A wall of a pattern copy (the draft comes after the pattern) is its seed wall moved by
+    # the pattern, as long as the move keeps the pull direction and the neutral height.
+    for face, pat in copies:
+        recs = face["records"]
+        seed = seeds.get((recs[1]["feature"], recs[1]["tag"], tuple(recs[1]["index"][:1])))
+        k = recs[0]["index"][0] if recs[0]["index"] else None
+        if seed is None or not k:
+            continue
+        (q, n), m = seed, _unit(face["normal"])
+        pp = pat.params
+        if pat.kind == "circular_pattern" and pp.get("axis_model"):
+            ax = pp["axis_model"]
+            if abs(abs(_dot(ax, n)) - 1) > 1e-6:
+                continue
+            q = _rotate_about(q, pp["axis_origin_model"], ax,
+                              math.radians(pp["angle_deg"] / pp["count"] * k))
+        elif pat.kind == "linear_pattern" and pp.get("dir1_model") and k < pp["count1"]:
+            d = pp["dir1_model"]
+            if abs(_dot(d, n)) > 1e-6:
+                continue
+            q = [q[i] + d[i] * pp["spacing1"] * k for i in range(3)]
+        else:
+            continue
+        walls.append({"point": q, "normal": m})
     if not walls:
         return "found no drafted wall of an extrude in the body"
     if len(pulls) != 1:
@@ -881,6 +922,14 @@ def _draft(f, params, geo, part) -> Optional[str]:
         {"point": [round(c, 6) for c in w["point"]],
          "toward_pull": _dot(w["normal"], pull) > 0} for w in walls])
     return None
+
+
+def _rotate_about(p, origin, axis, angle):
+    """p turned by angle (radians, right-handed) about the line through origin along axis."""
+    k, v = _unit(axis), _sub(p, origin)
+    c, s, kv = math.cos(angle), math.sin(angle), _dot(k, v)
+    r = [v[i] * c + _cross(k, v)[i] * s + k[i] * kv * (1 - c) for i in range(3)]
+    return [origin[i] + r[i] for i in range(3)]
 
 
 def _open_chain(sketch) -> Optional[list]:
@@ -1049,7 +1098,9 @@ def _circular_pattern(f, rec, params, geo, sketch) -> Optional[str]:
     # The instance-1 angle measured about the axis is the step (SolidWorks keeps either the step
     # or, with equal spacing, the total sweep). The engine's angle is the step times the count.
     a1 = _angle_about(_sub(pts[0], centre), _sub(pts[1], centre), axis)
-    f.params["angle_deg"] = round(math.degrees(a1) * n, 6)
+    total = math.degrees(a1) * n
+    # Equal spacing about a full turn, measured from rounded instance points
+    f.params["angle_deg"] = 360.0 if abs(total - 360.0) < 1e-3 else round(total, 6)
     f.params["axis_model"] = [round(c, 9) for c in axis]
     f.params["axis_origin_model"] = [round(c, 6) for c in centre]
     if not f.params["seed_names"]:
@@ -1520,6 +1571,21 @@ class Geometry:
               for f in self._made_by(feature_id) for e in self.edges_of.get(f["id"], [])
               if e.get("midpoint_chord_mm")]
         return bool(ts) and min(ts) < -tol and max(ts) > tol
+
+    def end_plane_offset(self, feature_id: int, origin, e, tol: float = 1e-3) -> Optional[float]:
+        """Where an extrusion without a depth or an end cap stops (Up To Next / Surface): the
+        farthest plane parallel to its sketch that borders its own side faces, as an offset
+        along its direction e. None when no such plane lies ahead of the sketch."""
+        own = self._made_by(feature_id)
+        ids = {f["id"] for f in own}
+        ts = []
+        for f in own:
+            for nb in f.get("neighbours") or []:
+                g = self.faces.get(nb)
+                s = g["surface"] if g and nb not in ids else {}
+                if s.get("type") == "plane" and abs(abs(_dot(s["normal"], e)) - 1) < 1e-6:
+                    ts.append(_dot(_sub(s["origin"], origin), e))
+        return max(ts) if ts and max(ts) > tol else None
 
     def side_offset(self, feature_id: int, origin, n) -> Optional[float]:
         pts = [p for p in (self.face_point(f) for f in self._made_by(feature_id)) if p]

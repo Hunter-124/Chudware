@@ -761,30 +761,30 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
 
 
 def _referenced(region: bytes, part: SWPart) -> list:
-    """The features a record selects, in its order: each reference is the marker a0 41 00 00
-    and then the FeatureManager id, matched against the features read so far."""
+    """The features a record selects, in its order: each reference is eight zero bytes, the
+    word a0 41 00 00 and then the FeatureManager id, matched against the features read so far.
+    Older files write the word as zeros, which zero padding can mimic, so that form is read
+    only when the marked one finds fewer than two."""
     by_id = {getattr(x, "kw_id", None): x for x in part.features}
-    out = []
-    for m in re.finditer(rb"\xa0\x41\x00\x00(....)", region, re.S):
-        x = by_id.get(struct.unpack("<I", m.group(1))[0])
-        if x is not None and x not in out:
-            out.append(x)
+    for word in (rb"\xa0\x41", rb"\x00\x00"):
+        out = []
+        for m in re.finditer(rb"(?=\x00{8}" + word + rb"\x00\x00(....))", region, re.S):
+            x = by_id.get(struct.unpack("<I", m.group(1))[0])
+            if x is not None and x not in out:
+                out.append(x)
+        if len(out) >= 2:
+            break
     return out
 
 
 def _sweep(f, region, part) -> Optional[str]:
     """A sweep of a profile sketch along a path sketch, which its record selects in that order."""
     f.params["mode"] = "cut" if f.sw_type == "SweepCut" else "boss"
-    refs = _referenced(region, part)
+    refs = [x for x in _referenced(region, part) if x.kind == "sketch"]
     if len(refs) < 2:
         return ("sweep profile or path is not a sketch read here (a circular profile, or a "
                 "path curve or helix, is not rebuilt yet)")
-    profile, path = refs[0], refs[1]
-    if profile.kind != "sketch":
-        return f"sweep profile {profile.sw_name} is not a sketch"
-    if path.kind != "sketch":
-        return f"sweep path {path.sw_name} is a {path.sw_type}, not a sketch (not rebuilt yet)"
-    f.params.update(profile=profile.sw_name, path=path.sw_name)
+    f.params.update(profile=refs[0].sw_name, path=refs[1].sw_name)
     return None
 
 

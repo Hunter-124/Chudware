@@ -1313,9 +1313,11 @@ class Geometry:
     def _edge_middle(self, face: dict, supports: list[dict], p):
         """For two planes the edge is a line: the middle of the edge face's extent along it."""
         s1, s2 = supports[0]["surface"], supports[1]["surface"]
-        if s1.get("type") != "plane" or s2.get("type") != "plane":
+        if p is None or s1.get("type") != "plane" or s2.get("type") != "plane":
             return p
         d = _unit(_cross(s1["normal"], s2["normal"]))
+        if d is None:   # parallel planes: no line between them
+            return p
         ts = [_dot(_sub(e["midpoint_chord_mm"], p), d) for e in self.edges_of.get(face["id"], [])
               if e.get("midpoint_chord_mm")]
         if not ts:

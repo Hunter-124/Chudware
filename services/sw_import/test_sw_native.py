@@ -163,7 +163,7 @@ def test_an_open_profile_cut_is_closed_around_the_side_its_walls_face():
     assert far_line["p1"][1] < -100 and far_line["p2"][1] < -100
 
 
-def test_a_draft_becomes_one_engine_draft_per_wall():
+def test_a_draft_becomes_one_engine_draft_per_sense():
     from services.sw_import.sw_feature_import import SWFeature, SWPart
     part = SWPart(name="p", path="p.sldprt", is_assembly=False)
     part.features = [SWFeature("Draft1", "Draft", "draft", params={
@@ -174,6 +174,7 @@ def test_a_draft_becomes_one_engine_draft_per_wall():
     assert [o["feature"]["params"]["angle"]["value"] for o in ops] == [15.0, -15.0]
     assert ops[0]["feature"]["params"]["pull_dir"] == [0.0, -1.0, 0.0]      # Y-up -> Z-up
     assert ops[0]["feature"]["refs"]["neutral"]["near"] == [1.0, -3.0, 2.0]
+    assert [len(o["feature"]["refs"]["faces"]) for o in ops] == [1, 1]
 
 
 def test_a_sweep_reads_its_profile_then_path_from_the_record():

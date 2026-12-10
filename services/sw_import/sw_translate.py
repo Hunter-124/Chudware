@@ -651,15 +651,9 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
 
         elif f.kind == "shell":
             pts = f.params.get("face_points", [])
-            # The engine shell resolves a SINGLE geom-query object for `remove` (near/side); a list
-            # routes to a different resolver that can't read geom queries. Emit one query per the
-            # single open face; a closed shell (no removed faces) omits `remove`.
-            if len(pts) > 1:
-                unsupported.append(SWUnsupported(
-                    f.sw_name, f.sw_type,
-                    f"shell removes {len(pts)} faces; multi-face open shells not supported yet"))
-                continue
-            refs = {"remove": {"of": "face", "near": _T(pts[0]), "count": 1}} if pts else {}
+            # One face query per open face; a closed shell (no removed faces) omits `remove`.
+            refs = {"remove": [{"of": "face", "near": _T(p), "count": 1} for p in pts]} \
+                if pts else {}
             ops.append({"op": "add_feature",
                         "feature": {"type": "shell", "name": f.sw_name,
                                     "params": {"thickness": {"value": f.params["thickness"],
@@ -763,18 +757,21 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             _record(f.sw_name)
 
         elif f.kind == "draft" and "walls" in f.params:
-            # One engine draft per wall: its faces slot takes a single face query. A positive
-            # angle turns the wall's outward normal toward the pull direction.
-            for k, w in enumerate(f.params["walls"]):
-                angle = f.params["angle_deg"] * (1.0 if w["toward_pull"] else -1.0)
+            # A positive angle turns a wall's outward normal toward the pull direction, so the
+            # walls go in one engine draft per sense.
+            groups = [[w for w in f.params["walls"] if w["toward_pull"] == up]
+                      for up in (True, False)]
+            groups = [(g, 1.0 if g[0]["toward_pull"] else -1.0) for g in groups if g]
+            for k, (walls, sign) in enumerate(groups):
                 ops.append({"op": "add_feature", "feature": {
                     "type": "draft", "name": f.sw_name if k == 0 else f"{f.sw_name} ({k + 1})",
-                    "params": {"angle": {"value": angle, "expr": None},
+                    "params": {"angle": {"value": sign * f.params["angle_deg"], "expr": None},
                                "pull_dir": _dir_T(f.params["pull"])},
                     "refs": {"neutral": {"of": "face", "near": _T(f.params["neutral_point"]),
                                          "count": 1},
-                             "faces": {"of": "face", "near": _T(w["point"]), "count": 1}}}})
-            _record(f.sw_name, len(f.params["walls"]))
+                             "faces": [{"of": "face", "near": _T(w["point"]), "count": 1}
+                                       for w in walls]}}})
+            _record(f.sw_name, len(groups))
 
         elif f.kind == "imported":
             # The body itself is filled in by the caller from the import it checks against

@@ -1,0 +1,17 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+const REPO = 'https://github.com/Hunter-124/Chudware';
+---
+<BaseLayout title="Code signing policy" description="How Chudware's Windows releases are built, approved and code-signed.">
+  <div class="wrap legal-shell"><header><p class="eyebrow">Legal</p><h1>Code signing policy</h1><p class="effective">Effective December 10, 2026</p></header><div class="prose">
+    <h2>Signing provider</h2><p>Chudware has applied to the SignPath Foundation program for open-source projects. Once the application is approved, Windows releases carry: <strong>Free code signing provided by <a href="https://signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a></strong>. Releases published before then are not code-signed.</p>
+    <h2>What gets signed</h2><p>Only Chudware's own release files are signed: the Windows installer, the MSI, and the programs they install. They are built by GitHub Actions from the source code in the <a href={REPO}>public repository</a>, at the release's tag. Third-party components keep their own signatures or ship unsigned inside the signed installer.</p>
+    <h2>Team roles</h2>
+    <ul>
+      <li><strong>Committers and reviewers:</strong> <a href="https://github.com/Hunter-124">Hunter Edmonds</a>, repository owner. Changes proposed by anyone else, such as pull requests, are reviewed before they are merged.</li>
+      <li><strong>Approvers:</strong> <a href="https://github.com/Hunter-124">Hunter Edmonds</a>. Every signing request is approved by hand.</li>
+    </ul>
+    <p>Team members use multi-factor authentication for GitHub and SignPath.</p>
+    <h2>Privacy</h2><p>This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The requests it makes for update checks, AI providers you configure, and sites you ask it to open are described in the <a href="/legal/privacy/">privacy policy</a>.</p>
+  </div></div>
+</BaseLayout>

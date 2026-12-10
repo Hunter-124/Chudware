@@ -11,7 +11,10 @@
  * Release file names carry the version, so a static page cannot link to them directly.
  * This reads GitHub's "latest release" (stable releases only; prereleases are never
  * latest), caches it at the edge for ten minutes, and redirects to the file on GitHub's
- * download CDN. If GitHub cannot be reached it falls back to the release page.
+ * download CDN. GitHub's API limits anonymous callers per IP, and Cloudflare shares its
+ * egress IPs, so a refused call falls back to the version in the releases/latest web
+ * redirect and the release's fixed file names (no sizes). Only when both fail does a link
+ * fall back to the release page.
  */
 
 const REPO = 'Hunter-124/Chudware';
@@ -19,42 +22,57 @@ const RELEASE_PAGE = `https://github.com/${REPO}/releases/latest`;
 const API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const CACHE_SECONDS = 600;
 
-// One entry per stable link; each pattern matches exactly one asset name.
+// One entry per stable link: each release file's name for a version (packaging/ names them).
 const ASSETS = {
-  windows: { label: 'Windows installer', pattern: /^Chudware-Setup-.+-x86_64\.exe$/ },
-  'windows-msi': { label: 'Windows MSI', pattern: /^Chudware-.+-x86_64\.msi$/ },
-  'linux-deb': { label: 'Linux .deb', pattern: /^chudware_.+_amd64\.deb$/ },
-  'linux-rpm': { label: 'Linux .rpm', pattern: /^chudware-.+\.x86_64\.rpm$/ },
-  'linux-appimage': { label: 'Linux AppImage', pattern: /^Chudware-.+-linux-x86_64\.AppImage$/ },
+  windows: { label: 'Windows installer', name: (v) => `Chudware-Setup-${v}-x86_64.exe` },
+  'windows-msi': { label: 'Windows MSI', name: (v) => `Chudware-${v}-x86_64.msi` },
+  'linux-deb': { label: 'Linux .deb', name: (v) => `chudware_${v}_amd64.deb` },
+  'linux-rpm': { label: 'Linux .rpm', name: (v) => `chudware-${v}-1.x86_64.rpm` },
+  'linux-appimage': { label: 'Linux AppImage', name: (v) => `Chudware-${v}-linux-x86_64.AppImage` },
 };
+const FALLBACK_CACHE_SECONDS = 60;
+
+function cached(context, key, summary, seconds) {
+  context.waitUntil(caches.default.put(key, new Response(JSON.stringify(summary), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${seconds}` },
+  })));
+  return summary;
+}
+
+// The version from github.com/<repo>/releases/latest, which redirects to .../tag/v<version>.
+async function latestFromRedirect(context, key) {
+  const response = await fetch(RELEASE_PAGE, { method: 'HEAD', redirect: 'manual' });
+  const match = /\/releases\/tag\/v([^/?#]+)$/.exec(response.headers.get('Location') || '');
+  if (!match) throw new Error(`GitHub release redirect answered ${response.status}`);
+  const version = decodeURIComponent(match[1]);
+  const summary = { version, page: `https://github.com/${REPO}/releases/tag/v${version}`, files: {} };
+  for (const [id, { label, name }] of Object.entries(ASSETS)) {
+    summary.files[id] = {
+      label, name: name(version),
+      url: `https://github.com/${REPO}/releases/download/v${version}/${name(version)}`,
+    };
+  }
+  return cached(context, key, summary, FALLBACK_CACHE_SECONDS);
+}
 
 async function latestRelease(context) {
-  const cache = caches.default;
   const key = new Request(API);
-  const hit = await cache.match(key);
+  const hit = await caches.default.match(key);
   if (hit) return hit.json();
   const response = await fetch(API, {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'chudware.com-downloads' },
   });
-  if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+  if (!response.ok) return latestFromRedirect(context, key);
   const release = await response.json();
-  const summary = {
-    version: String(release.tag_name || '').replace(/^v/, ''),
-    published: release.published_at,
-    page: release.html_url || RELEASE_PAGE,
-    files: {},
-  };
-  for (const [id, { label, pattern }] of Object.entries(ASSETS)) {
-    const asset = (release.assets || []).find((a) => pattern.test(a.name));
+  const version = String(release.tag_name || '').replace(/^v/, '');
+  const summary = { version, published: release.published_at, page: release.html_url || RELEASE_PAGE, files: {} };
+  for (const [id, { label, name }] of Object.entries(ASSETS)) {
+    const asset = (release.assets || []).find((a) => a.name === name(version));
     if (asset) {
       summary.files[id] = { label, name: asset.name, size: asset.size, url: asset.browser_download_url };
     }
   }
-  const body = JSON.stringify(summary);
-  context.waitUntil(cache.put(key, new Response(body, {
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${CACHE_SECONDS}` },
-  })));
-  return summary;
+  return cached(context, key, summary, CACHE_SECONDS);
 }
 
 export async function onRequestGet(context) {

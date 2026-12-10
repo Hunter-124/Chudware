@@ -109,6 +109,25 @@ def test_pageview_counting_excludes_assets_polls_and_404s(tmp_path):
         assert metrics["today"]["pageviews"] == 1 and metrics["requests_total"] >= 5
 
 
+def test_metrics_memory_is_bounded_and_survives_a_day_change_after_restart(tmp_path):
+    from demo.metrics import KEEP_DAYS, Metrics
+
+    now = [1_800_000_000.0]
+    path = tmp_path / "metrics.json"
+    metrics = Metrics(path, clock=lambda: now[0])
+    for _ in range(KEEP_DAYS + 5):
+        metrics.record("GET", "/", 200, "tag")
+        now[0] += 86400
+    metrics.flush()
+    assert len(metrics.daily) == len(metrics._uniques) == KEEP_DAYS
+    assert metrics.snapshot()["requests_total"] == KEEP_DAYS + 5
+
+    restarted = Metrics(path, clock=lambda: now[0])
+    now[0] += 86400  # first pageview of a day the saved file has never seen
+    restarted.record("GET", "/", 200, "tag")
+    assert restarted.snapshot()["today"]["unique_clients"] == 1
+
+
 def test_workspace_survives_sleep_and_resumes_with_the_same_cookie(tmp_path):
     with front_door(tmp_path) as fd:
         visitor = fd.visitor()

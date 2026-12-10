@@ -18,10 +18,14 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 from services import paths
+
+#: The server log is rotated at launch once it is larger than this.
+LOG_MAX_BYTES = 10 * 1024 * 1024
 
 REPO = Path(__file__).resolve().parent.parent
 APP_LLAMA = paths.LLAMACPP
@@ -251,16 +255,21 @@ def ensure_server_running(cfg: dict | None = None) -> dict:
 
     log_dir = paths.ROOT / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    log = open(log_dir / "llamacpp-server.log", "ab")
-    # Provenance line so the log always records which variant/offload was chosen.
-    log.write(
-        (f"[chudware] launching llama-server variant={variant} "
-         f"n_gpu_layers={gpu_layers} parallel={parallel} ctx_size={ctx_size} "
-         f"server={server}\n").encode()
-    )
-    log.flush()
-    subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=str(server.parent),
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    log_path = log_dir / "llamacpp-server.log"
+    # Keep one old log. A still-open log cannot be renamed on Windows; append then.
+    with suppress(OSError):
+        if log_path.stat().st_size > LOG_MAX_BYTES:
+            os.replace(log_path, log_path.with_suffix(".log.1"))
+    with open(log_path, "ab") as log:
+        # Provenance line so the log always records which variant/offload was chosen.
+        log.write(
+            (f"[chudware] launching llama-server variant={variant} "
+             f"n_gpu_layers={gpu_layers} parallel={parallel} ctx_size={ctx_size} "
+             f"server={server}\n").encode()
+        )
+        log.flush()
+        subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=str(server.parent),
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     deadline = time.time() + float(cfg.get("startup_timeout_sec", 20))
     while time.time() < deadline:

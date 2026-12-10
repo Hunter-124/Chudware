@@ -570,6 +570,40 @@ def test_worker_failure_paths_publish_structured_errors(monkeypatch, raises):
     assert job["error"]["reason"] == "internal_error"
     assert job["error"]["site"] == "example" and job["error"]["op"] == "queue"
     assert job["error"]["hint"] and job["finished_ts"] is not None
+    assert queue._jobs[0].context is None
+
+
+def test_finished_jobs_are_pruned_past_the_cap_but_not_while_recent_or_live(monkeypatch):
+    monkeypatch.setattr(queue, "_jobs", [])
+    monkeypatch.setattr(queue, "_KEEP_FINISHED", 2)
+    old = queue.time.time() - queue._KEEP_FINISHED_S - 1
+
+    def add(name, status, *, owner=None, started=old, finished=old, created=old):
+        queue._jobs.append(queue.ScrapeJob(
+            id=name, site="s", query=name, status=status, owner=owner,
+            created_ts=created, started_ts=started, finished_ts=finished))
+
+    S = queue.JobStatus
+    add("pending", S.PENDING, started=None, finished=None)
+    add("running", S.RUNNING, finished=None)
+    add("unwinding", S.DONE, finished=None)  # labelled done, worker not finished yet
+    add("other-owner", S.DONE, owner=("t", "bob"))
+    add("recent", S.DONE, finished=queue.time.time())
+    add("old-done", S.DONE)
+    add("old-cancelled", S.CANCELLED, started=None, finished=None)
+    add("keep-1", S.ERROR)
+    add("keep-2", S.DONE)
+    queue.enqueue("vendor", "new")
+    assert [j.id for j in queue._jobs[:-1]] == [
+        "pending", "running", "unwinding", "other-owner", "recent", "keep-1", "keep-2"]
+
+
+def test_cancelling_a_pending_job_releases_its_context(monkeypatch):
+    monkeypatch.setattr(queue, "_jobs", [])
+    queued = queue.enqueue("vendor", "part")
+    assert queue._jobs[0].context is not None
+    queue.cancel_job(queued["id"])
+    assert queue._jobs[0].context is None
 
 
 def test_required_search_choice_preserves_hits_without_acquiring(run_job):

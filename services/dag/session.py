@@ -21,6 +21,7 @@ unexecutable, and every retry burned a billed completion.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Any
 from services.agent.request_context import owner_key, scoped_key
 
@@ -34,7 +35,9 @@ LAST: dict[str, Any] = {"graph_json": None, "graph_from": "", "run_id": ""}
 #: ``gate_pending: False``, which reads as "no gate pending" on a run that is in
 #: fact gate-paused.  Whoever ran or resumed the run in this process DID see the
 #: truth; this is where they leave it.
-RUNS: dict[str, dict[str, Any]] = {}
+RUNS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+#: Oldest-observed runs drop out past this; ``run_result`` then reports None (unknown).
+_MAX_RUNS = 1024
 _ACTOR_LAST: dict[tuple[str, str], dict[str, Any]] = {}
 
 
@@ -103,11 +106,15 @@ def remember_result(result: Any) -> None:
                 node = payload.get("node_id") or payload.get("node") or payload.get("id")
                 if node:
                     gates.append(str(node))
-    RUNS[scoped_key(run_id)] = {
+    key = scoped_key(run_id)
+    RUNS[key] = {
         "status": str(result.get("status") or "unknown"),
         "gates": gates,
         "gate_pending": bool(interrupted),
     }
+    RUNS.move_to_end(key)
+    while len(RUNS) > _MAX_RUNS:
+        RUNS.popitem(last=False)
 
 
 def run_result(run_id: str) -> dict[str, Any] | None:

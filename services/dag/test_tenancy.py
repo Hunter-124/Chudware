@@ -191,3 +191,13 @@ def test_desktop_dag_keeps_validation_message():
     assert result == {
         "ok": False, "reason": "dag_status failed: run_id must not contain path separators",
     }
+
+
+def test_observed_runs_are_bounded_and_re_observing_keeps_a_run(monkeypatch):
+    session.reset()
+    monkeypatch.setattr(session, "_MAX_RUNS", 2)
+    for run_id in ("a", "b", "a", "c"):
+        session.remember_result({"run_id": run_id, "status": "done"})
+    assert session.run_result("b") is None
+    assert session.run_result("a")["status"] == session.run_result("c")["status"] == "done"
+    session.reset()

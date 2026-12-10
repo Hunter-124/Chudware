@@ -297,6 +297,22 @@ def test_flow_and_openfoam_payloads_reject_unphysical_setups(
         J.start("cfd_openfoam", "openfoam_tunnel", {**foam, "fluid": {"nu": 1e-5, "rho": 0.0}})
 
 
+def test_openfoam_job_drops_the_overlay_it_does_not_report(tmp_path, geometry, monkeypatch):
+    from types import SimpleNamespace
+
+    from services.sim import openfoam
+
+    overlay = tmp_path / "overlay.aicm"
+    overlay.write_bytes(b"mesh")
+    monkeypatch.setattr(openfoam, "run_openfoam_tunnel", lambda *_a, **_k: SimpleNamespace(
+        diverged=False, steps_run=3, solver_notes=[], overlay_path=str(overlay),
+        **dict.fromkeys(J._FOAM_SCALARS, 1.0)))
+    out = J._stage_openfoam_tunnel({"stl_path": str(geometry), "speed_mps": 10.0},
+                                   lambda _event: None)
+    assert out["ok"] and out["cd"] == 1.0
+    assert not overlay.exists()
+
+
 def test_a_present_solver_that_rejects_the_probe_still_queues(
         isolated_registry, geometry, monkeypatch):
     """The dispatch probe sends EMPTY params on purpose. A solver that is present answers

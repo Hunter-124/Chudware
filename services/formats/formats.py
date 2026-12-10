@@ -694,24 +694,6 @@ def _export_3dm(session_bodies: list[tuple[str, Any]], path: Path) -> str:
     return str(path)
 
 
-# --------------------------------------------------------------------------- compiler cache key
-
-
-_IMPORT_CACHE: dict[str, list[tuple[str, Any]]] = {}
-
-
-def _cached_import(path: str, format: str | None) -> list[tuple[str, Any]]:  # noqa: A002
-    """Import *path* with a simple mtime-keyed cache so repeated recompiles are cheap."""
-    try:
-        mtime = os.path.getmtime(path)
-    except OSError:
-        mtime = 0.0
-    key = f"{path}:{mtime}"
-    if key not in _IMPORT_CACHE:
-        _IMPORT_CACHE[key] = import_path(path, format)
-    return _IMPORT_CACHE[key]
-
-
 # --------------------------------------------------------------------------- native document boundary
 
 

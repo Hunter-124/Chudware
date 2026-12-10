@@ -84,6 +84,10 @@ _worker_started = False
 # Small worker pool (not a single thread). Per-site locks keep Playwright
 # sessions single-threaded within a site while independent sites run in parallel.
 _POOL_SIZE = 4
+# Finished jobs kept per owner (all that queue_status() can return), and the
+# minimum time any finished job stays available regardless of that cap.
+_KEEP_FINISHED = 200
+_KEEP_FINISHED_S = 3600.0
 _site_locks: dict[str, threading.Lock] = {}
 _site_locks_guard = threading.Lock()
 _workers: list[threading.Thread] = []
@@ -114,6 +118,23 @@ def _site_lock(site: str) -> threading.Lock:
         return lk
 
 
+def _prune_finished_locked() -> None:
+    """Drop finished jobs that are both past the per-owner cap and old."""
+    cutoff = time.time() - _KEEP_FINISHED_S
+    finished: dict = {}
+    kept = []
+    for job in reversed(_jobs):
+        # A DONE/ERROR label precedes finished_ts; until then a worker still owns it.
+        ended = job.created_ts if job.status == JobStatus.CANCELLED and job.started_ts is None else job.finished_ts
+        if ended is not None:
+            finished[job.owner] = finished.get(job.owner, 0) + 1
+            if finished[job.owner] > _KEEP_FINISHED and ended < cutoff:
+                continue
+        kept.append(job)
+    kept.reverse()
+    _jobs[:] = kept
+
+
 def enqueue(site: str, query: str, preset: Optional[dict] = None) -> dict:
     """Add a job to the download queue. An identical pending/running job for
     the same owner, query, and selected hit is deduplicated.
@@ -139,6 +160,7 @@ def enqueue(site: str, query: str, preset: Optional[dict] = None) -> dict:
 
         job = ScrapeJob(id=str(uuid.uuid4())[:8], site=site, query=query,
                         preset=selected, context=copy_context(), owner=owner)
+        _prune_finished_locked()
         _jobs.append(job)
         _cond.notify_all()
 
@@ -234,6 +256,7 @@ def cancel_job(job_id: str) -> dict:
             if j.id == job_id and j.owner == owner:
                 if j.status == JobStatus.PENDING:
                     j.status = JobStatus.CANCELLED
+                    j.context = None
                     return {"ok": True, "id": job_id, "status": j.status.value}
                 return _queue_failure(j.site, "cancel", "policy_refused",
                                       f"job {job_id!r} is {j.status.value}, not cancellable")
@@ -613,6 +636,7 @@ def _worker_loop(worker_id: int) -> None:
                     _set_error(job, _failure(job, "queue", "internal_error",
                                              "job left in running state unexpectedly"))
                 job.finished_ts = time.time()
+                job.context = None  # unpin the enqueuing request's contextvars
             with _cond:
                 _cond.notify_all()  # wake siblings waiting on same-site backlog
 

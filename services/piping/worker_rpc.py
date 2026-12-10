@@ -16,6 +16,9 @@ from services.agent.request_context import owner_key
 from services.piping import fitting_cfd
 
 _LOCK = threading.Lock()
+# Finished jobs kept for polling: the newest N, and anything younger than this.
+_KEEP_FINISHED = 32
+_KEEP_FINISHED_S = 3600.0
 _JOBS: dict[str, dict] = {}
 _THREADS: dict[str, threading.Thread] = {}
 
@@ -82,7 +85,16 @@ def _run(job_id: str, params: dict, event: threading.Event) -> None:
                 _JOBS[job_id].update(reason=result.get("reason"), hint=result.get("hint"))
     except Exception as exc:
         with _LOCK:
-            _JOBS[job_id].update(state="failed", stage="failed", reason="cfd_job_failed", hint=str(exc))
+            _JOBS[job_id].update(state="failed", stage="failed", reason="cfd_job_failed", hint=str(exc),
+                                 completed_at=time.time())
+
+
+def _prune_finished_locked() -> None:
+    cutoff = time.time() - _KEEP_FINISHED_S
+    finished = [job_id for job_id, entry in _JOBS.items() if entry.get("completed_at") is not None]
+    for job_id in finished[:-_KEEP_FINISHED]:
+        if _JOBS[job_id]["completed_at"] < cutoff:
+            _JOBS.pop(job_id)
 
 
 def start(params: dict, _emit_event=None) -> dict:
@@ -93,6 +105,7 @@ def start(params: dict, _emit_event=None) -> dict:
     job_id = "fitting-k-" + uuid.uuid4().hex[:16]
     event = threading.Event()
     with _LOCK:
+        _prune_finished_locked()
         _JOBS[job_id] = {"ok": True, "job_id": job_id, "state": "running", "pct": 0,
                          "stage": "Preparing fitting CFD", "started_at": time.time(),
                          "cancel_event": event, "_owner": owner_key()}
@@ -110,7 +123,8 @@ def start(params: dict, _emit_event=None) -> dict:
     except BaseException:
         with _LOCK:
             _THREADS.pop(job_id, None)
-            _JOBS[job_id].update(state="failed", stage="failed", reason="cfd_job_failed")
+            _JOBS[job_id].update(state="failed", stage="failed", reason="cfd_job_failed",
+                                 completed_at=time.time())
         raise
     return {"ok": True, "job_id": job_id}
 

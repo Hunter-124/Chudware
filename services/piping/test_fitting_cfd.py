@@ -125,3 +125,26 @@ def test_worker_apply_persists_latest_network(monkeypatch):
     assert result["applied"] and result["saved_to_study"]
     assert calls[0][0] == "piping_edit" and calls[0][1]["piping"] == latest
     assert calls[0][1]["ops"] == [{"op": "update_fitting", "id": "f1", "params": {"k_model": model}}]
+
+
+def test_finished_jobs_are_pruned_past_the_cap_but_not_while_recent_or_running(monkeypatch):
+    now = worker.time.time()
+    old = now - worker._KEEP_FINISHED_S - 1
+    monkeypatch.setattr(worker, "_KEEP_FINISHED", 1)
+    monkeypatch.setattr(worker, "_JOBS", {
+        "running": {"state": "running", "started_at": old},
+        "old": {"state": "done", "completed_at": old},
+        "recent": {"state": "done", "completed_at": now},
+        "newest": {"state": "failed", "completed_at": old}})
+
+    def boom(**_kwargs):
+        raise RuntimeError("solver broke")
+
+    monkeypatch.setattr(fc, "compute", boom)
+    job_id = worker.start({"fitting": {"type": "elbow", "nps": 2}})["job_id"]
+    thread = worker._THREADS.get(job_id)
+    if thread is not None:
+        thread.join(5)
+    assert list(worker._JOBS) == ["running", "recent", "newest", job_id]
+    failed = worker.status({"job_id": job_id})
+    assert failed["state"] == "failed" and failed["completed_at"] >= now

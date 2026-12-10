@@ -509,6 +509,12 @@ def _stage_openfoam_tunnel(payload: dict, emit) -> dict:
         on_progress=lambda ev: emit({"stage": ev.get("stage", ""),
                                      "pct": ev.get("pct", 0),
                                      "text": ev.get("text", "")}))
+    # The job result carries no overlay, so the one the run wrote to temp is ours to drop.
+    if r.overlay_path:
+        try:
+            Path(r.overlay_path).unlink(missing_ok=True)
+        except OSError:
+            pass  # a stray temp file must not fail a finished solve
     out: dict = {"ok": True, "diverged": bool(r.diverged),
                  "steps_run": int(r.steps_run),
                  "solver_notes": list(r.solver_notes or [])}

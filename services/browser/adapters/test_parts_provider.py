@@ -61,6 +61,17 @@ def test_search_without_profile_reaches_adapter(provider_mods):
     assert src.search_calls == ["widget"]
 
 
+def test_hit_cache_keeps_only_the_newest_hits(provider_mods, monkeypatch):
+    _profiles, parts_provider = provider_mods
+    monkeypatch.setattr(parts_provider, "_HIT_CACHE_MAX", 2)
+    provider = parts_provider.BrowserCatalogAdapter(_FakeSourceAdapter())
+    ids = {}
+    for name in ("a", "b", "a", "c"):  # a is seen again, so b is the oldest
+        hit = {"title": name, "url": f"https://fakesite.example/{name}", "site": "fakesite"}
+        ids[name] = provider.record_from_hit(hit)["part_id"]
+    assert list(provider._cache) == [ids["a"], ids["c"]]
+
+
 def test_search_filters_by_domain(provider_mods):
     profiles, parts_provider = provider_mods
     profiles.profile_dir("fakesite").mkdir(parents=True)

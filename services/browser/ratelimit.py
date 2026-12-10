@@ -8,8 +8,9 @@ like one considerate visitor (one request at a time, spaced out, backing off
 when a site signals "slow down"), which is exactly what keeps a user's own IP
 and account in good standing.
 
-Four layers, all persisted in the site's profile-metadata sidecar
-(:mod:`services.browser.profiles`) so they survive process restarts:
+Four layers. The first three are persisted in the site's profile-metadata sidecar
+(:mod:`services.browser.profiles`) so they survive process restarts; the fourth
+is in-process:
 
 1. **Minimum inter-request delay** — at least ``min_interval`` seconds between
    two fetches of the same site (default 3s).
@@ -23,8 +24,8 @@ Four layers, all persisted in the site's profile-metadata sidecar
    (``base * 2**(n-1)``, capped), honours longer ``Retry-After`` values, and
    resets on the next clean fetch. Prevents a polite retry from
    turning into a hammer against a site that is already pushing back.
-4. **Per-session request ceilings** — a per-site and a whole-process hard cap on
-   requests per run, a backstop so an accidental loop (e.g. a bug calling
+4. **Rolling request ceilings** — a per-site and a whole-process hard cap on
+   requests in any one hour, a backstop so an accidental loop (e.g. a bug calling
    part_search hundreds of times) trips a ceiling and degrades cleanly instead
    of flooding a vendor. Sized as a runaway-guard, not a normal-use limit.
 
@@ -48,6 +49,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections import Counter, deque
 from urllib.parse import urlsplit
 
 from . import profiles
@@ -72,9 +74,13 @@ DEFAULT_MIN_INTERVAL_S = _env_float("CHUDWARE_BROWSER_MIN_INTERVAL_S", 3.0)
 #: Exponential-backoff base (first 429/403 cooldown) and ceiling.
 BACKOFF_BASE_S = _env_float("CHUDWARE_BROWSER_BACKOFF_BASE_S", 30.0)
 BACKOFF_MAX_S = _env_float("CHUDWARE_BROWSER_BACKOFF_MAX_S", 900.0)
-#: Runaway-guard ceilings: max fetches per site and per whole process, per run.
+#: Runaway-guard ceilings: max fetches per site and per whole process, in any
+#: rolling ``REQUEST_WINDOW_S``.
 MAX_REQ_PER_SITE = _env_int("CHUDWARE_BROWSER_MAX_REQ_PER_SITE", 120)
 MAX_REQ_PER_PROCESS = _env_int("CHUDWARE_BROWSER_MAX_REQ_PER_PROCESS", 600)
+#: Window for the ceilings above. The worker lives for days, so a per-run count
+#: would eventually refuse every fetch until restart.
+REQUEST_WINDOW_S = 3600.0
 #: How long a fetched robots.txt crawl-delay is cached before we re-read it.
 _ROBOTS_TTL_S = 24 * 3600.0
 #: Budget for the best-effort robots.txt read. It is a politeness hint, not
@@ -85,45 +91,51 @@ _BACKOFF_STATUSES = frozenset({403, 429, 503})
 
 
 # ---------------------------------------------------------------------------
-# 4. Per-session request ceilings (in-process, reset on restart or explicitly).
+# 4. Rolling request ceilings (in-process, also cleared on restart or explicitly).
 # ---------------------------------------------------------------------------
 
 _counts_lock = threading.Lock()
-_per_site_counts: dict[str, int] = {}
-_process_count = 0
+#: ``(monotonic time, site key)`` per allowed request, oldest first. Refused
+#: requests are not recorded, so it never exceeds ``MAX_REQ_PER_PROCESS``.
+_requests: deque[tuple[float, str]] = deque()
 
 
 def reset_session_counts() -> None:
-    """Zero the per-session request ceilings (test hook / new-run reset)."""
-    global _process_count
+    """Zero the request ceilings (test hook / new-run reset)."""
     with _counts_lock:
-        _per_site_counts.clear()
-        _process_count = 0
+        _requests.clear()
+
+
+def _expire_requests_locked(now: float) -> None:
+    while _requests and now - _requests[0][0] >= REQUEST_WINDOW_S:
+        _requests.popleft()
 
 
 def reserve_request(site: str) -> str | None:
-    """Count one request against ``site``'s and the process's session ceiling.
+    """Count one request against ``site``'s and the process's rolling ceiling.
 
     Returns ``None`` when the request is allowed, or a short reason string when a
     ceiling is already reached (the caller should degrade, not fetch). Counting
     happens here (before the fetch) so a tight loop trips the guard immediately.
     """
-    global _process_count
     key = profiles.slug(site)
     with _counts_lock:
-        if _process_count >= MAX_REQ_PER_PROCESS:
+        now = time.monotonic()
+        _expire_requests_locked(now)
+        if len(_requests) >= MAX_REQ_PER_PROCESS:
             return "request_ceiling_process"
-        if _per_site_counts.get(key, 0) >= MAX_REQ_PER_SITE:
+        if sum(k == key for _, k in _requests) >= MAX_REQ_PER_SITE:
             return "request_ceiling_site"
-        _per_site_counts[key] = _per_site_counts.get(key, 0) + 1
-        _process_count += 1
+        _requests.append((now, key))
         return None
 
 
 def session_counts() -> dict[str, object]:
-    """Snapshot of the current per-session request counters (for status/tests)."""
+    """Snapshot of the requests counted in the current window (for status/tests)."""
     with _counts_lock:
-        return {"process": _process_count, "per_site": dict(_per_site_counts),
+        _expire_requests_locked(time.monotonic())
+        return {"process": len(_requests),
+                "per_site": dict(Counter(key for _, key in _requests)),
                 "max_per_site": MAX_REQ_PER_SITE, "max_per_process": MAX_REQ_PER_PROCESS}
 
 

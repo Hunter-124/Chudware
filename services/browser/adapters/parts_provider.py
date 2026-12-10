@@ -15,12 +15,16 @@ later explicit acquisition rather than downloading a model while browsing.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Iterator
 
 from services.browser.cad_validate import classify_artifact, extract_cad
 
 from . import SourceAdapter, abs_url, fail, make_hit, model_selection_question, source_failure
 from ._retail import _price, _stock
+
+#: Search hits retained per site for a later get(); a miss still resolves by URL.
+_HIT_CACHE_MAX = 1024
 
 
 class BrowserCatalogAdapter:
@@ -30,10 +34,10 @@ class BrowserCatalogAdapter:
     ``catalog_id`` are allowed per ``contracts/parts.md`` §0 (split on the
     FIRST colon only) so ``catalog_id`` is simply ``"<site>::<url>"``.
 
-    Search results are cached in-memory (``part_id`` -> the adapter's result
+    The newest search results are cached in-memory (``part_id`` -> the adapter's result
     stub) so a subsequent :meth:`get` in the same process can re-run
     ``acquire()`` without re-searching. A ``get`` for a ``part_id`` from a
-    prior process (cache miss) still works — the URL is recovered from the
+    prior process or an evicted hit (cache miss) still works — the URL is recovered from the
     ``part_id`` itself, just with an empty ``title`` until acquired.
     """
 
@@ -47,7 +51,7 @@ class BrowserCatalogAdapter:
         #: without reaching into a private attribute.
         self.site = source_adapter.key
         self.provider_id = f"browser_{self._site}"
-        self._cache: dict[str, dict] = {}
+        self._cache: OrderedDict[str, dict] = OrderedDict()
 
     def _part_id(self, result: dict) -> str:
         return f"catalog:{self._site}::{result.get('url', '')}"
@@ -90,7 +94,10 @@ class BrowserCatalogAdapter:
         if hit.get("ok") is False:
             return source_failure(self._site, "search", hit, url=hit.get("url"))
         part_id = self._part_id(hit)
+        self._cache.pop(part_id, None)  # re-insert as newest
         self._cache[part_id] = hit
+        if len(self._cache) > _HIT_CACHE_MAX:
+            self._cache.popitem(last=False)
         return {
             "part_id": part_id, "domain": self.domain, "title": hit.get("title", ""),
             "standard": None, "designation": None, "params": self._params_from_hit(hit),

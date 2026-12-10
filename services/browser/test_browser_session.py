@@ -215,6 +215,32 @@ def test_session_ceiling_trips_after_max_per_site(browser_mods):
     assert ratelimit.reserve_request("siteD") == "request_ceiling_site"
 
 
+def test_request_ceilings_roll_over_after_the_window(browser_mods, monkeypatch):
+    _profiles, ratelimit, _session = browser_mods
+    ratelimit.reset_session_counts()
+    now = [1000.0]
+    monkeypatch.setattr(ratelimit.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ratelimit, "MAX_REQ_PER_SITE", 2)
+    monkeypatch.setattr(ratelimit, "MAX_REQ_PER_PROCESS", 3)
+    assert ratelimit.reserve_request("siteA") is None
+    now[0] += 100
+    assert ratelimit.reserve_request("siteA") is None
+    assert ratelimit.reserve_request("siteA") == "request_ceiling_site"
+    assert ratelimit.reserve_request("siteB") is None
+    assert ratelimit.reserve_request("siteC") == "request_ceiling_process"
+
+    # One second early still refuses; only the first request then leaves the window,
+    # and the refusals above did not extend it.
+    now[0] = 1000.0 + ratelimit.REQUEST_WINDOW_S - 1
+    assert ratelimit.reserve_request("siteA") == "request_ceiling_process"
+    now[0] += 1
+    assert ratelimit.reserve_request("siteA") is None
+    assert ratelimit.reserve_request("siteA") == "request_ceiling_process"
+    assert ratelimit.session_counts()["per_site"] == {"sitea": 2, "siteb": 1}
+    ratelimit.reset_session_counts()
+    assert ratelimit.session_counts()["process"] == 0
+
+
 def test_crawl_delay_cached_and_used(browser_mods):
     _profiles, ratelimit, _session = browser_mods
     # Stub the network read: publish a 7s crawl-delay for the host.

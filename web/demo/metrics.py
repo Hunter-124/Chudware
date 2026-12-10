@@ -67,7 +67,7 @@ class Metrics:
         self.events: collections.Counter[str] = collections.Counter()
         self.top_ips: collections.Counter[str] = collections.Counter()
         self.daily: dict[str, dict[str, Any]] = {}
-        self._uniques: dict[str, set[str]] = collections.defaultdict(set)
+        self._uniques: dict[str, set[str]] = {}
         self._dirty_at = 0.0
         self._load()
 
@@ -92,7 +92,7 @@ class Metrics:
         if method == "GET" and status == 200 and cls in ("landing", "app_document"):
             self.pageviews += 1
             day["pageviews"] += 1
-            uniques = self._uniques[_day(now)]
+            uniques = self._uniques.setdefault(_day(now), set())
             if ip_tag and len(uniques) < MAX_UNIQUES_PER_DAY:
                 uniques.add(ip_tag)
         self._maybe_flush(now)
@@ -122,9 +122,13 @@ class Metrics:
             self._uniques = {k: set(v) for k, v in raw.get("uniques", {}).items()}
 
     def flush(self) -> None:
+        for old in sorted(self.daily)[:-KEEP_DAYS]:
+            del self.daily[old]
+        for old in self._uniques.keys() - self.daily.keys():
+            del self._uniques[old]
         if self.path is None:
             return
-        days = sorted(self.daily)[-KEEP_DAYS:]
+        days = sorted(self.daily)
         payload = {"requests": self.requests, "pageviews": self.pageviews,
                    "daily": {d: self.daily[d] for d in days},
                    "uniques": {d: sorted(self._uniques.get(d, ()))[:MAX_UNIQUES_PER_DAY]

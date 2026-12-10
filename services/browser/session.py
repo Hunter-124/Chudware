@@ -251,7 +251,7 @@ def _request(site: str, url: str, op: str, call: Callable[[], dict], *,
         ceiling = ratelimit.reserve_request(site)
         if ceiling is not None:
             return None, _browser_fail(site, op, "policy_refused",
-                                       f"{site}: per-session request ceiling reached.",
+                                       f"{site}: hourly request ceiling reached.",
                                        url=url)
         started = time.perf_counter()
         waited = ratelimit.wait(site, min_interval=min_interval, url=url,

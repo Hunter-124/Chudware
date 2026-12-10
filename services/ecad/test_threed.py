@@ -152,7 +152,7 @@ def test_part_doc_compiles() -> None:
     Native compile and schema validation happen when the host opens the part document.
     This test covers the Python half: ECAD->STEP geometry round-trips, and the part-doc
     envelope is structurally correct (one `import` feature referencing the STEP)."""
-    from services.formats.formats import import_path, _IMPORT_CACHE
+    from services.formats.formats import import_path
 
     board = _make_board()
     with tempfile.TemporaryDirectory() as td:
@@ -160,7 +160,6 @@ def test_part_doc_compiles() -> None:
         out = board_to_step(board, step_path, {"components": True})
 
         # (a) STEP re-imports to a non-empty shape.
-        _IMPORT_CACHE.clear()
         imported = import_path(step_path)
         assert imported, "STEP re-import returned no bodies"
         assert any(getattr(s, "wrapped", None) is not None for _n, s in imported), \

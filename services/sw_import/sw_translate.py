@@ -87,6 +87,8 @@ def _relation_holds(typ: str, operands: list, ents: dict) -> Optional[bool]:
         return None
     lines = [e for e in ss if e["type"] == "line"]
     rounds = [e for e in ss if e["type"] in ("circle", "arc")]
+    if typ == "coradial" and (ps or len(rounds) != 2):
+        return False        # the engine's coradial takes two whole arcs/circles
     scale = max([1.0] + [abs(c) for e in ss for k in ("p1", "p2", "center") if k in e
                          for c in e[k]] + [abs(c) for q in ps for c in q])
     tol = 1e-6 * scale + 1e-5
@@ -578,7 +580,8 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                 # normal unless `flip`.
                 params["flip"] = bool(f.params.get("reversed")) != (mode == "cut")
             if end == "through_all":
-                params["one_sided"] = True   # SolidWorks' Through All goes one way
+                # SolidWorks' Through All goes one way unless "Through All - Both"
+                params["one_sided"] = not f.params.get("both_ways")
             if f.params.get("closed_open_profile"):
                 unsupported.append(SWUnsupported(
                     src, "ProfileFeature", f"its open profile is closed around the side "
@@ -588,6 +591,8 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             ops.append({"op": "add_feature",
                         "feature": {"type": "extrude", "name": f.sw_name,
                                     "params": params, "refs": {"profile": profile}}})
+            if f.params.get("no_faces"):
+                ops[-1]["sw_optional"] = True   # suppressed unless the part needs it
             _record(f.sw_name)
 
         elif f.kind == "revolve":
@@ -642,10 +647,15 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
             if not edges:
                 unsupported.append(SWUnsupported(f.sw_name, f.sw_type, "no chamfer edges resolved"))
                 continue
-            ops.append({"op": "add_feature",
-                        "feature": {"type": "chamfer", "name": f.sw_name,
-                                    "params": {"length": {"value": f.params["length"], "expr": None}},
-                                    "refs": {"edges": edges}}})
+            feat = {"type": "chamfer", "name": f.sw_name,
+                    "params": {"length": {"value": f.params["length"], "expr": None}},
+                    "refs": {"edges": edges}}
+            if "angle_deg" in f.params:     # unequal: distance on the reference face, angle
+                feat["params"].update({"type": "distance_angle",
+                                       "angle": {"value": f.params["angle_deg"], "expr": None}})
+                feat["refs"]["reference_face"] = {"of": "face", "near": _T(f.params["reference_point"]),
+                                                  "count": 1}
+            ops.append({"op": "add_feature", "feature": feat})
             dressup_points[len(ops) - 1] = f.params.get("edge_points", [])
             _record(f.sw_name)
 
@@ -925,6 +935,8 @@ def _revolve_axis(sketch: SWFeature, unsupported: list[SWUnsupported],
                                          "revolve profile's sketch plane could not be read"))
         return None
     centerlines = [e for e in sketch.entities if e.construction and e.type == "line"]
+    if feat.params.get("axis_entity"):     # read from the body when there are several
+        centerlines = [e for e in centerlines if e.id == feat.params["axis_entity"]]
     if len(centerlines) != 1:
         unsupported.append(SWUnsupported(
             feat.sw_name, feat.sw_type,

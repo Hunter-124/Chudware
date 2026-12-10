@@ -607,24 +607,38 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
             part.unsupported.append(SWUnsupported(
                 k.name, sw_type, f"SolidWorks feature type {sw_type!r} is not read natively yet"))
             continue
-        if geo is not None and kind in _FACE_MAKING_KINDS and not geo._made_by(k.id):
+        no_faces = geo is not None and kind in _FACE_MAKING_KINDS and not geo._made_by(k.id)
+        gone = SWUnsupported(k.name, sw_type, "it left no face in the part (suppressed, or "
+                             "removed by later features), so it is not rebuilt",
+                             severity="degraded")
+        if no_faces and kind not in ("extrude", "cut"):
             # Suppressed, or every face it made was removed later: nothing of it to rebuild.
-            part.unsupported.append(SWUnsupported(
-                k.name, sw_type, "it left no face in the part (suppressed, or removed by later "
-                "features), so it is not rebuilt", severity="degraded"))
+            part.unsupported.append(gone)
             continue
+        seen = len(part.unsupported)
         try:
             f = _extract(kind, sw_type, rec, region, part, geo, tags)
         except Exception as exc:  # noqa: BLE001 — one unreadable record must not hide the rest
             part.unsupported.append(SWUnsupported(k.name, sw_type, f"native read error: {exc}"))
+            f = None
+        if no_faces and any(u.sw_name == k.name and u.severity != "degraded"
+                            for u in part.unsupported[seen:]):
+            # An extrusion read from faces it no longer has: left out, as when suppressed
+            del part.unsupported[seen:]
+            part.unsupported.append(gone)
             continue
         if f is not None:
             f.kw_id = k.id
+            if no_faces:     # suppressed, or its faces were all replaced by later ones
+                f.params["no_faces"] = True
             part.features.append(f)
             part.by_name[f.sw_name] = f
     _check_imported(part)
     return part
 
+
+# FACE_ID tags of an extrusion's caps: an Extrusion's, and an ICE (dissected cut-extrude) one's
+_CAP_TAGS = (40, 81)
 
 # ResolvedFeatures record classes of a body taken from another part (Mirror Part, Insert Part)
 _DERIVED_CLASSES = {"MirrorStock", "Stock", "XformStock"}
@@ -749,6 +763,9 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
         side = geo.side_offset(rec.kw.id, origin, n)
         if side is not None:
             f.params["reversed"] = side < 0
+        # Through All both ways: the feature's faces reach past both sides of its sketch plane
+        if not depth and geo.both_sides(rec.kw.id, origin, n):
+            f.params["both_ways"] = True
     if "draft_deg" in f.params:
         e = n if not f.params["reversed"] else [-c for c in n]
         narrows = geo.side_tilt(rec.kw.id, e)
@@ -920,6 +937,11 @@ def _revolve(f, rec, params, geo, sketch) -> Optional[str]:
     if not isinstance(ang, float) or ang <= 0:
         return "could not read revolve angle"
     f.params["angle_deg"] = round(math.degrees(ang), 6)
+    lines = [e for e in (sketch.entities if sketch else []) if e.construction and e.type == "line"]
+    if len(lines) > 1 and geo is not None and sketch.plane:
+        axis = geo.revolve_axis(rec.kw.id, sketch, lines)
+        if axis:
+            f.params["axis_entity"] = axis
     return None
 
 
@@ -945,15 +967,21 @@ def _chamfer(f, rec, params, geo, sketch) -> Optional[str]:
     d = _length(params)
     if d is None:
         return "could not read chamfer distance"
-    ang = params.get("D2")
-    if isinstance(ang, float) and abs(ang - math.pi / 4) > 1e-6:
-        return "chamfer is not a simple equal-distance edge chamfer (angle/asymmetric unsupported)"
+    # a second distance (D3) or an angle other than 45 degrees (D2): an unequal chamfer
+    ang, d2 = params.get("D2"), _length(params, "D3")
+    if d2 is None and isinstance(ang, float) and abs(ang - math.pi / 4) > 1e-6:
+        d2 = d * math.tan(ang)
     f.params["length"] = d
     if geo is None:
         return "chamfer edges need the part's body provenance"
     f.params["edge_points"] = geo.blended_edge_points(rec.kw.id)
     if not f.params["edge_points"]:
         return "chamfer references no edges we could resolve"
+    if d2 is not None and abs(d2 - d) > 1e-9:
+        sb = geo.chamfer_setbacks(rec.kw.id, d, d2)
+        if sb is None:
+            return "unequal chamfer: could not tell which face each distance is on"
+        f.params["length"], f.params["angle_deg"], f.params["reference_point"] = sb
     return None
 
 
@@ -1192,6 +1220,30 @@ class Geometry:
             return [o[i] + h * a[i] for i in range(3)]
         return m
 
+    def revolve_axis(self, feature_id: int, sketch, lines) -> Optional[str]:
+        """Which of a sketch's centerlines a revolve turned about: the one on the axis of the
+        most of the feature's own faces of revolution (None when none or a tie)."""
+        rot, trans = sketch.plane["rot"], sketch.plane["trans_mm"]
+        origin = [-sum(trans[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
+
+        def world(uv):
+            return [origin[i] + uv[0] * rot[3 * i] + uv[1] * rot[3 * i + 1] for i in range(3)]
+
+        axes = [(s["origin"], s["axis"]) for s in (x["surface"] for x in self._made_by(feature_id))
+                if s.get("type") in ("cylinder", "cone", "torus") and s.get("axis")]
+        votes = {}
+        for e in lines:
+            p, q = world(e.data["p1"]), world(e.data["p2"])
+            d = _unit(_sub(q, p))
+            if d is None:
+                continue
+            votes[e.id] = sum(1 for o, a in axes if abs(abs(_dot(d, a)) - 1) < 1e-6
+                              and math.sqrt(_dot(*[_cross(_sub(p, o), a)] * 2)) < 1e-3)
+        best = sorted(votes.items(), key=lambda kv: -kv[1])
+        if not best or best[0][1] == 0 or (len(best) > 1 and best[1][1] == best[0][1]):
+            return None
+        return best[0][0]
+
     def _made_by(self, feature_id: int) -> list[dict]:
         return [f for f in self.faces.values()
                 if f.get("records") and f["records"][0]["feature"] == feature_id]
@@ -1203,6 +1255,51 @@ class Geometry:
     def blended_edge_points(self, feature_id: int) -> list[list[float]]:
         """One point per edge a fillet or chamfer replaced: the middle of where the two faces it
         joins meet, found from each edge face (FACE_ID tag 72) of the feature."""
+        return [[round(c, 6) for c in p] for _, _, p in self._blended(feature_id)]
+
+    def chamfer_setbacks(self, feature_id: int, d1: float, d2: float):
+        """An unequal chamfer as (distance, angle deg, reference face point): which of the two
+        faces each chamfered edge joins is cut back by d1 (the other by d2), told by stepping
+        that far along each face from the edge and landing on the chamfer face. None unless
+        every edge's d1 face is the same face."""
+        ref = None
+        for f, supports, p in self._blended(feature_id):
+            n = [_normal_at(g["surface"], p) for g in supports]
+            if None in n:
+                return None
+            # along each face, square to the edge (either way: the chamfer face tells)
+            side = []
+            for i in (0, 1):
+                a, b = n[i], n[1 - i]
+                t = _unit([b[k] - _dot(b, a) * a[k] for k in range(3)])
+                if t is None:
+                    return None
+                side.append(t)
+
+            def on_chamfer(q):
+                o = _project(f["surface"], q)
+                return o is not None and math.dist(o, q) < 1e-4
+
+            fits = {}
+            for i in (0, 1):
+                for s1 in (1, -1):
+                    for s2 in (1, -1):
+                        q1 = [p[k] + s1 * d1 * side[i][k] for k in range(3)]
+                        q2 = [p[k] + s2 * d2 * side[1 - i][k] for k in range(3)]
+                        if on_chamfer(q1) and on_chamfer(q2):
+                            fits[i] = [p[k] + 0.5 * s1 * d1 * side[i][k] for k in range(3)]
+            if len(fits) != 1:
+                return None
+            (i, q), = fits.items()
+            if ref is not None and ref[0] != supports[i]["id"]:
+                return None
+            ref = (supports[i]["id"], q)
+        if ref is None:
+            return None
+        return d1, math.degrees(math.atan2(d2, d1)), [round(c, 6) for c in ref[1]]
+
+    def _blended(self, feature_id: int):
+        """(edge face, its two supports, point on the replaced edge) per edge a blend replaced."""
         out, seen = [], set()
         made = self._made_by(feature_id)
         # Faces the blend ends on (crossed, not touched tangentially) wherever that can be told:
@@ -1240,7 +1337,7 @@ class Geometry:
             if len(f.get("neighbours", [])) == 2:
                 p = self._off_seam(p, supports)
             seen.add(key)
-            out.append([round(c, 6) for c in p])
+            out.append((f, supports, p))
         return out
 
     def _tangent_along(self, face: dict, other: dict, unknown=True):
@@ -1327,14 +1424,15 @@ class Geometry:
 
     def cap_offsets(self, feature_id: int, origin, n) -> dict[int, float]:
         """{0: start cap, 1: end cap: signed offset along n from the sketch plane} of an
-        extrusion's planar caps (FACE_ID tag 40, index 0 / 1), wherever they survive."""
+        extrusion's planar caps (FACE_ID tag 40, or 81 for a cut-extrude a sketch was dissected
+        from; index 0 / 1), wherever they survive."""
         out: dict[int, float] = {}
         for f in self.faces.values():
             s = f["surface"]
             if s.get("type") != "plane" or abs(abs(_dot(s["normal"], n)) - 1) > 1e-6:
                 continue
             for r in (f.get("records") or [])[:1]:  # its own face, not a pattern/mirror copy
-                if r["feature"] == feature_id and r["tag"] == 40 and r["index"]                         and r["index"][0] in (0, 1):
+                if r["feature"] == feature_id and r["tag"] in _CAP_TAGS and r["index"]                         and r["index"][0] in (0, 1):
                     out.setdefault(r["index"][0], _dot(_sub(s["origin"], origin), n))
         return out
 
@@ -1346,7 +1444,7 @@ class Geometry:
             s = f["surface"]
             if s.get("type") != "plane" or abs(abs(_dot(s["normal"], axis)) - 1) > 1e-6:
                 continue
-            if not any(r["feature"] == feature_id and r["tag"] == 40
+            if not any(r["feature"] == feature_id and r["tag"] in _CAP_TAGS
                        for r in (f.get("records") or [])[:1]):
                 continue
             t = _dot(_sub(s["origin"], origin), axis)
@@ -1356,12 +1454,27 @@ class Geometry:
             return out * t < 0
         # No cap: its side faces face away from the extrusion's inside for a boss, into it for
         # a cut (seen from the part).
-        sides = [f for f in self._made_by(feature_id) if f["records"][0]["tag"] != 40]
-        pts = [p for p in (self.face_point(f, on_axis=False) for f in sides) if p]
-        if not pts:
-            return None
-        c, votes = _mean(pts), 0
+        sides = [f for f in self._made_by(feature_id) if f["records"][0]["tag"] not in _CAP_TAGS]
+        # Each profile's walls are seen from their own middle (one profile's walls touch)
+        group = {f["id"]: f["id"] for f in sides}
+
+        def root(i):
+            while group[i] != i:
+                i = group[i]
+            return i
         for f in sides:
+            for n in f.get("neighbours", []):
+                if n in group:
+                    group[root(n)] = root(f["id"])
+        mid = {}
+        for f in sides:
+            p = self.face_point(f, on_axis=False)
+            if p:
+                mid.setdefault(root(f["id"]), []).append(p)
+        mid = {k: _mean(v) for k, v in mid.items()}
+        votes = 0
+        for f in sides:
+            c = mid.get(root(f["id"]))
             s, p = f["surface"], self.face_point(f, on_axis=False)
             sign = 1 if f.get("sameSense", True) else -1
             if s.get("type") in ("cylinder", "cone"):
@@ -1378,7 +1491,7 @@ class Geometry:
         its direction e (True) or away (False); None without a tilted side face."""
         votes = 0
         for f in self._made_by(feature_id):
-            if f["records"][0]["tag"] == 40:
+            if f["records"][0]["tag"] in _CAP_TAGS:
                 continue
             s = f["surface"]
             if s.get("type") == "plane":
@@ -1391,6 +1504,12 @@ class Geometry:
             if abs(d) > 1e-6 and abs(d) < 1 - 1e-6:
                 votes += 1 if d > 0 else -1
         return None if votes == 0 else votes > 0
+
+    def both_sides(self, feature_id: int, origin, n, tol: float = 1e-3) -> bool:
+        ts = [_dot(_sub(e["midpoint_chord_mm"], origin), n)
+              for f in self._made_by(feature_id) for e in self.edges_of.get(f["id"], [])
+              if e.get("midpoint_chord_mm")]
+        return bool(ts) and min(ts) < -tol and max(ts) > tol
 
     def side_offset(self, feature_id: int, origin, n) -> Optional[float]:
         pts = [p for p in (self.face_point(f) for f in self._made_by(feature_id)) if p]

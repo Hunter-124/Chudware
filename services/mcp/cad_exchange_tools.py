@@ -91,20 +91,34 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
         ops, why = _fill_imported(ops, ref_doc, prov)
         if why:
             return None, why
-    for attempt in range(2):
+    # A feature that left no face of its own was either suppressed or had its faces replaced by
+    # later ones: it is rebuilt, and suppressed if the part comes out wrong with it.
+    ops = copy.deepcopy(ops)
+    optional = [op for op in ops if op.pop("sw_optional", None)]
+    stuck: list = []
+    while True:
         d = cb.call("doc_new", {"name": plan["name"]}).get("doc_id")
         failed: list = []
         why = _rebuild_mismatch(d, ops, vol, failed)
         if not why:
             break
         cb.call("doc_close", {"doc_id": d})
+        if optional:
+            for op in optional:
+                op["feature"]["params"]["suppressed"] = True
+                degraded.append({"sw_name": op["feature"].get("name"), "sw_type": "Extrusion",
+                                 "reason": "it left no face in the part, so it is taken as "
+                                           "suppressed"})
+            optional = []
+            continue
         # A sketch whose read relations conflict in the solver: its geometry is exact from its
         # coordinates, so it is rebuilt once more without them (reported as degraded).
+        if stuck:
+            return None, f"SolidWorks feature rebuild rejected: {why}"
         stuck = [fid for fid, err in failed if re.fullmatch(r"f\d+", str(fid))
                  and "sketch did not converge" in (err or "")]
-        if attempt or not stuck:
+        if not stuck:
             return None, f"SolidWorks feature rebuild rejected: {why}"
-        ops = copy.deepcopy(ops)
         for fid in stuck:
             feat = ops[int(fid[1:]) - 1]["feature"]
             feat["params"]["constraints"] = []

@@ -476,6 +476,57 @@ def test_solidworks_native_tree_is_adopted_only_with_the_exact_volume(
         assert "volume" in out["feature_recovery"]["solidworks_com"]
 
 
+def test_a_tree_feature_that_left_no_face_is_suppressed_when_the_part_needs_it(
+        exchange, tmp_path, monkeypatch):
+    """A cut with no face of its own (suppressed, or its faces replaced later) is rebuilt; if
+    the part then has the wrong volume it is rebuilt again with the cut suppressed."""
+    tools, calls = exchange
+    source = tmp_path / "spacer.SLDPRT"
+    source.write_bytes(b"modern-solidworks-fixture")
+    from services.sw_import.sw_feature_import import SolidWorksUnavailable
+    from services.sw_import import sw_translate
+    from services.mcp import reveng_common
+
+    def unavailable(_path):
+        raise SolidWorksUnavailable("SolidWorks COM automation is unavailable")
+
+    cut = {"op": "add_feature", "sw_optional": True,
+           "feature": {"type": "extrude", "name": "Cut-Extrude1", "params": {"mode": "cut"}}}
+    monkeypatch.setattr(sw_translate, "resolve", unavailable)
+    monkeypatch.setattr(sw_translate, "resolve_native", lambda path, prov: {
+        "name": "spacer", "blocking": [], "degraded": [], "feature_count": 2,
+        "ops": [{"op": "add_feature", "feature": {"type": "extrude", "params": {}}}, cut]})
+    exact = _native_exact_core(calls)
+    applied = []
+
+    def core(method, params):
+        if method == "import_file":
+            r = exact(method, params)
+            r["solidworks_source"]["feature_provenance"] = "spacer.provenance.json"
+            return r
+        calls.append((method, dict(params)))
+        if method == "doc_new":
+            return {"doc_id": f"doc-tree{len(applied)}"}
+        if method == "doc_apply_ops":
+            applied.append(json.loads(json.dumps(params["ops"])))
+            return {"ok": True}
+        if method == "eval_mass":
+            if params["doc_id"] == "doc-exact":
+                return {"volume_mm3": 6000.0}
+            suppressed = applied[-1][1]["feature"]["params"].get("suppressed")
+            return {"volume_mm3": 6000.0 if suppressed else 5000.0}
+        return exact(method, params)
+
+    monkeypatch.setattr(M.cb, "call", core)
+    monkeypatch.setattr(reveng_common, "_call_reverse_engineer",
+                        lambda *a, **k: {"ok": False, "error": "no features recognized"})
+    out = json.loads(tools["import_part"](str(source)))
+    assert out["feature_source"] == "solidworks_tree", out
+    assert len(applied) == 2 and all("sw_optional" not in op for op in applied[0])
+    assert "suppressed" not in applied[0][1]["feature"]["params"]
+    assert any(d["sw_name"] == "Cut-Extrude1" for d in out["degraded"])
+
+
 def test_solidworks_com_failure_continues_to_native_import(exchange, tmp_path, monkeypatch):
     """A registered but broken SolidWorks must not block the file."""
     tools, calls = exchange

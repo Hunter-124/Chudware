@@ -196,3 +196,51 @@ def test_a_sweep_reads_its_profile_then_path_from_the_record():
     ops = translate(part)["ops"]
     assert ops[-1]["feature"]["type"] == "sweep"
     assert ops[-1]["feature"]["refs"]["path"] == "$0"
+
+
+def _shaft_geometry():
+    """A bore of radius 3.556 up Y, its bottom edge chamfered 1.778 across the bottom face and
+    2.54 up the bore (a cone), as the body provenance gives it."""
+    rec = lambda feat, tag=1: [{"feature": feat, "tag": tag, "index": [0]}]  # noqa: E731
+    faces = [
+        {"id": 1, "records": rec(5), "neighbours": [3],
+         "surface": {"type": "plane", "origin": [3.556, 0, 0], "normal": [0, -1, 0]}},
+        {"id": 2, "records": rec(5), "neighbours": [3],
+         "surface": {"type": "cylinder", "origin": [0, 0, 0], "axis": [0, -1, 0],
+                     "radius": 3.556}},
+        {"id": 3, "records": rec(9, 72), "neighbours": [1, 2],
+         "surface": {"type": "cone", "origin": [0, 2.54, 0], "axis": [0, -1, 0],
+                     "radius": 3.556, "half_angle": 0.610725964389}},
+        {"id": 4, "records": rec(7), "neighbours": [],
+         "surface": {"type": "plane", "origin": [0, 0, 0], "normal": [0, 0, 1]}},
+    ]
+    edges = [{"faces": [3, 1], "midpoint_chord_mm": [5.334, 0.0, 0.0]},
+             {"faces": [3, 2], "midpoint_chord_mm": [3.556, 2.54, 0.0]},
+             {"faces": [4], "midpoint_chord_mm": [1.0, 2.0, -4.0]},
+             {"faces": [4], "midpoint_chord_mm": [1.0, 2.0, 4.0]}]
+    return sw_native.Geometry({"faces": faces, "edges": edges}, {})
+
+
+def test_an_unequal_chamfer_measures_its_distance_on_the_face_it_cuts_back_by_it():
+    geo = _shaft_geometry()
+    d, angle, ref = geo.chamfer_setbacks(9, 1.778, 2.54)
+    assert d == 1.778 and abs(angle - 55.008) < 1e-3
+    assert abs(ref[1]) < 1e-9 and 3.556 < ref[0] < 5.334           # on the bottom face
+    assert geo.chamfer_setbacks(9, 2.54, 1.778)[2][1] > 0           # swapped: up the bore
+    assert geo.chamfer_setbacks(9, 1.778, 3.0) is None              # no face fits
+
+
+def test_a_through_all_cut_whose_faces_cross_its_sketch_plane_goes_both_ways():
+    geo = _shaft_geometry()
+    assert geo.both_sides(7, [0, 0, 0], [0, 0, 1])
+    assert not geo.both_sides(7, [0, 0, -5], [0, 0, 1])
+
+
+def test_a_revolve_turns_about_the_centerline_on_its_faces_axis():
+    from services.sw_import.sw_feature_import import SWEntity, SWFeature
+    geo = _shaft_geometry()
+    sk = SWFeature("Sketch1", "ProfileFeature", "sketch")
+    sk.plane = {"rot": [1, 0, 0, 0, 1, 0, 0, 0, 1], "trans_mm": [0, 0, 0]}
+    sk.entities = [SWEntity("e0", "line", True, {"p1": [-3.556, 0.0], "p2": [-3.556, 9.0]}),
+                   SWEntity("e1", "line", True, {"p1": [0.0, 0.0], "p2": [0.0, 9.0]})]
+    assert geo.revolve_axis(5, sk, sk.entities) == "e1"

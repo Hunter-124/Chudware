@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -107,6 +109,7 @@ private:
     std::map<std::string, std::pair<long, long>> savedCutoff_;
     std::map<std::string, std::pair<long, long>> failedRev_;
     std::map<std::string, unsigned long long> snapshotEpoch_;
+    std::map<std::string, int> capturing_;  // snapshotDoc calls in flight per document
     struct RecoveredSource {
         nlohmann::json meta;
         std::string orphanId;
@@ -117,6 +120,11 @@ private:
     std::atomic<unsigned long long> snapshotSerial_{0};
     std::mutex recoveryTxnMtx_;  // serializes list/open/discard with migration
     std::mutex orphanMtx_;
+    // Under orphanMtx_. Snapshots recoveryList has already proven readable (by path, for
+    // that mtime and size), and the orphan count for that directory mtime.
+    std::map<std::string, std::pair<std::filesystem::file_time_type, std::uintmax_t>> validated_;
+    std::filesystem::file_time_type countedAt_{};
+    int count_ = -1;
     std::set<std::string> recoveryPins_;
     std::set<std::string> supersededPins_;
 };

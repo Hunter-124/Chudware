@@ -572,7 +572,19 @@ bool Autosave::captureGuarded(const json& initial, const std::string& directory,
 bool Autosave::snapshotDoc(const json& row) {
     const std::string id = stringField(row, "doc_id");
     unsigned long long epoch;
-    { std::lock_guard<std::mutex> lk(revMtx_); epoch = snapshotEpoch_[id]; }
+    {
+        std::lock_guard<std::mutex> lk(revMtx_);
+        epoch = snapshotEpoch_[id];
+        ++capturing_[id];
+    }
+    struct Capturing {
+        Autosave& self;
+        const std::string& id;
+        ~Capturing() {
+            std::lock_guard<std::mutex> lk(self.revMtx_);
+            if (--self.capturing_[id] == 0) self.capturing_.erase(id);
+        }
+    } capturing{*this, id};
     long rev, metaRev;
     std::string base;
     if (!capture(row, sessionDir_, rev, metaRev, base)) return false;
@@ -622,7 +634,12 @@ bool Autosave::snapshotNow(const std::string& docId) {
 
 void Autosave::discardSessionSnapshot(const std::string& id) {
     std::lock_guard<std::mutex> lk(revMtx_);
-    ++snapshotEpoch_[id];
+    // Only a capture already in flight can still compare these (see snapshotDoc).
+    if (capturing_.count(id)) ++snapshotEpoch_[id];
+    else {
+        snapshotEpoch_.erase(id);
+        savedCutoff_.erase(id);
+    }
     lastSavedRev_.erase(id);
     lastSavedPath_.erase(id);
     failedRev_.erase(id);
@@ -743,11 +760,23 @@ json Autosave::recoveryList(const std::string& scope) {
         if (entry.path().extension() == ".step+") files.push_back(entry.path());
     if (ec) return json{{"error", "cannot read recovery directory"}};
     std::sort(files.begin(), files.end(), std::greater<>());
+    decltype(validated_) validated;
     for (const auto& file : files) {
-        if (!validSnapshot(path_utf8(file))) {
+        // Validation unzips and parses the whole document. Published snapshots are
+        // immutable, so do that once per file version; recoverOrphan always re-validates.
+        const std::string path = path_utf8(file);
+        std::error_code timeError, sizeError;
+        const auto mtime = fs::last_write_time(file, timeError);
+        const auto size = fs::file_size(file, sizeError);
+        const bool stamped = !timeError && !sizeError;
+        const auto known = validated_.find(path);
+        const bool proven = stamped && known != validated_.end() &&
+                            known->second == std::make_pair(mtime, size);
+        if (!proven && !validSnapshot(path)) {
             if (!quarantine(file)) return json{{"error", "cannot quarantine unreadable snapshot"}};
             continue;
         }
+        if (stamped) validated[path] = {mtime, size};
         const std::string id = file.stem().string();
         bool metaReadable = false;
         const json meta = readMeta(path_utf8(file.parent_path() / (id + ".json")), &metaReadable);
@@ -770,16 +799,26 @@ json Autosave::recoveryList(const std::string& scope) {
                                 session == path_utf8(fs::u8path(sessionDir_).filename())},
                            {"captured_at", captured}, {"mtime_ms", captured}});
     }
+    validated_ = std::move(validated);
     return json{{"entries", entries}};
 }
 
 int Autosave::orphanCount() {
     std::lock_guard<std::mutex> lk(orphanMtx_);
     if (!recoveryAvailable()) return 0;
+    // Any add, removal or rename, by whatever process, moves the directory mtime.
+    std::error_code ec, timeError;
+    const auto mtime = fs::last_write_time(fs::u8path(orphanDir_), timeError);
+    if (!timeError && count_ >= 0 && mtime == countedAt_) return count_;
     int count = 0;
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(orphanDir_, ec))
+    for (const auto& entry : fs::directory_iterator(fs::u8path(orphanDir_), ec))
         if (entry.path().extension() == ".step+") ++count;
+    // A change within the filesystem's timestamp granularity would share this mtime, so
+    // remember the count only once the mtime is safely in the past.
+    const bool settled = !ec && !timeError &&
+        fs::file_time_type::clock::now() - mtime > std::chrono::seconds(2);
+    count_ = settled ? count : -1;
+    countedAt_ = mtime;
     return count;
 }
 

@@ -206,7 +206,6 @@ private:
     std::map<std::string, ApprovalProposal, std::less<>> proposals_;
     std::map<std::string, ApprovalBinding, std::less<>> approvals_;
     std::map<std::string, gates::GateReport, std::less<>> gate_reports_;
-    std::vector<InvalidationNotice> invalidations_;
     std::map<std::string, nlohmann::json, std::less<>> attention_;
 };
 

@@ -434,3 +434,29 @@ TEST_CASE("doc_render_view section: caps and ghosts the cut, absent section stay
     CHECK_FALSE(refused.value("ok", true));
     CHECK(refused.value("code", std::string()) == "section_invalid");
 }
+
+#if defined(__linux__)
+// doc_compile_cpp hands its mesh to another process as a shared-memory object it can open
+// only after the reply; no document owns the object, so old ones must not pile up.
+TEST_CASE("doc_compile_cpp keeps its recent meshes and releases old ones") {
+    const json params{{"features", json::array({json{
+        {"id", "f1"}, {"type", "box"}, {"name", "Box"}, {"suppressed", false},
+        {"params", {{"length", 5}, {"width", 5}, {"height", 5}, {"at", {0, 0, 0}}}},
+        {"refs", json::object()}}})}};
+    const std::string scheme = "aicm-shm://";
+    const auto published = [&](const std::string& uri) {
+        return uri.rfind(scheme, 0) == 0 ? fs::exists("/dev/shm" + uri.substr(scheme.size()))
+                                         : fs::exists(uri);
+    };
+    std::vector<std::string> uris;
+    for (int i = 0; i < 40; ++i) {
+        const json result = rpc("doc_compile_cpp", params);
+        uris.push_back(result.value("aicm_path", std::string()));
+        REQUIRE_FALSE(uris.back().empty());
+        REQUIRE(published(uris.back()));
+    }
+    CHECK_FALSE(published(uris.front()));
+    CHECK(published(uris[uris.size() - 2]));  // a reply still being read
+    CHECK(std::count_if(uris.begin(), uris.end(), published) <= 16);
+}
+#endif

@@ -423,9 +423,7 @@ void ManufacturingLane::invalidateSelectedDeviceRecords(
     notice.why = "device-scoped authorization was invalidated when command ownership selected another device";
     notice.affected = std::move(affected);
     notice.at_seq = journal_.head() + 1;
-    notice.at_seq = appendEvent("mfg.result.falsified",
-                                std::string(previous_device_id), notice);
-    invalidations_.push_back(std::move(notice));
+    appendEvent("mfg.result.falsified", std::string(previous_device_id), notice);
 }
 
 void ManufacturingLane::observeMachineIdentity(
@@ -454,9 +452,7 @@ void ManufacturingLane::observeMachineIdentity(
             notice.why = "the controller identified at connect no longer matches the approved machine";
             notice.affected = std::move(affected);
             notice.at_seq = journal_.head() + 1;
-            notice.at_seq = appendEvent("mfg.result.falsified",
-                                        device_id_.str(), notice);
-            invalidations_.push_back(std::move(notice));
+            appendEvent("mfg.result.falsified", device_id_.str(), notice);
         }
     }
     current_identity_ = std::move(identity);
@@ -504,8 +500,7 @@ void ManufacturingLane::failExpiredClaimSafely() {
     notice.why = "the authenticated command owner stopped renewing its lease; the active device was failed closed";
     notice.affected = std::move(affected);
     notice.at_seq = journal_.head() + 1;
-    notice.at_seq = appendEvent("mfg.result.falsified", expired.lease_id, notice);
-    invalidations_.push_back(std::move(notice));
+    appendEvent("mfg.result.falsified", expired.lease_id, notice);
     active_claim_.reset();
     reclaimUnreferencedArtifacts(device_id_.str());
 }
@@ -628,8 +623,7 @@ void ManufacturingLane::reconcileAllowlistEpoch() {
         notice.why = "commissioning authorization changed; the active claim and its evidence are false";
         notice.affected = {active->lease_id, device_id_.str()};
         notice.at_seq = journal_.head() + 1;
-        notice.at_seq = appendEvent("mfg.result.falsified", active->lease_id, notice);
-        invalidations_.push_back(std::move(notice));
+        appendEvent("mfg.result.falsified", active->lease_id, notice);
     }
     appendEvent("mfg.gateway.epoch", "manufacturing",
                 {{"epoch", epoch_}, {"allowlist_epoch", observed_allowlist_epoch_},
@@ -2030,8 +2024,6 @@ LaneRpcResult ManufacturingLane::route(std::string_view method, const json& para
         notice.affected = {approval_id, approval->second.run_id};
         notice.at_seq = journal_.head() + 1;
         const auto seq = appendEvent("mfg.result.falsified", approval_id, notice);
-        notice.at_seq = seq;
-        invalidations_.push_back(notice);
         appendEvent("mfg.approval.revoked", approval_id,
                     {{"approval_id", approval_id}, {"run_id", approval->second.run_id},
                      {"at_seq", seq}, {"reason", reason}});

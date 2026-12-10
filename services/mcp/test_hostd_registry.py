@@ -1782,6 +1782,56 @@ def test_recovery_exact_discard_and_human_scope(scratch_daemon):
     assert [e["id"] for e in gui.call("recovery_list", {})["entries"]] == [a["id"]]
 
 
+def test_recovery_count_and_validation_follow_the_orphan_directory(
+    scratch_daemon, monkeypatch, tmp_path
+):
+    """The daemon remembers the orphan count and which snapshots it validated; a change it
+    did not make itself must still show."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("CHUDWARE_AUTOSAVE_INTERVAL_S", "600")
+    a = DaemonClient()
+    a.connect()
+    scratch_daemon.append(_pid(a))
+
+    def close_dirty(name):
+        doc = a.call("doc_new", {"name": name})["doc_id"]
+        a.call("doc_apply_ops", {"doc_id": doc, "ops": _box_ops(name)})
+        assert not a.call("doc_close", {"doc_id": doc})["detached"]
+
+    for name in ("first", "second", "third"):
+        close_dirty(name)
+    entries = {e["name"]: e["id"] for e in a.call("recovery_list", {})["entries"]}
+    assert set(entries) == {"first", "second", "third"}
+    orphaned = (tmp_path / "state" / "Chudware" / "hostd_autosave" /
+                os.environ["CHUDWARE_INSTANCE_KEY"] / "orphaned")
+
+    def pending():
+        return a.call("daemon_status", {})["recovery_pending"]
+
+    def settle():  # an old directory mtime lets the daemon remember its count
+        old = time.time() - 60
+        os.utime(orphaned, (old, old))
+
+    settle()
+    assert [pending(), pending()] == [3, 3]
+    (orphaned / f"{entries['first']}.step+").unlink()
+    assert pending() == 2
+    settle()
+    assert [pending(), pending()] == [2, 2]
+    assert a.call("recovery_discard", {"ids": [entries["second"]]})["discarded"] == 1
+    assert pending() == 1
+    settle()
+    assert pending() == 1
+    close_dirty("fourth")
+    assert pending() == 2
+
+    # Listed (so validated) before; rewritten in place, it must be validated again.
+    (orphaned / f"{entries['third']}.step+").write_bytes(b"not a zip")
+    assert [e["name"] for e in a.call("recovery_list", {})["entries"]] == ["fourth"]
+    assert (orphaned / "quarantine" / f"{entries['third']}.step+").read_bytes() == b"not a zip"
+    assert pending() == 1
+
+
 @pytest.mark.skipif(os.name == "nt", reason="test uses POSIX symlink permissions")
 @pytest.mark.parametrize("finish", ["save", "discard"])
 def test_retained_recovery_source_is_superseded_after_save_or_discard(

@@ -103,7 +103,6 @@ at run time are listed in the next table.
 | mcp | MIT | MCP server and tool schemas | in-process |
 | omp-rpc 0.1.0 | MIT | official typed RPC client for the optional native online-agent runtime | in-process; built from the SHA-256-pinned upstream source archive at commit `67e3ac158b31c811b126d7e0e201ce62c60001b7`; browser container omits this optional SDK. |
 | anthropic / openai / httpx | MIT / Apache-2.0 / BSD-3-Clause | model-provider SDKs and HTTP | in-process |
-| scikit-fem / meshio / pyamg | BSD-3-Clause / MIT / MIT | Python-side FEA assembly, mesh I/O, AMG preconditioner | in-process |
 | python-pptx / python-docx / openpyxl | MIT | `.pptx` / `.docx` / `.xlsx` deliverables and edits | in-process |
 | matplotlib | LicenseRef-Matplotlib (PSF-based) | charts, colormaps, preview rasterization | in-process |
 | reportlab | BSD-3-Clause | PDF reports | in-process |

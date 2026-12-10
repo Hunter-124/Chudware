@@ -11,7 +11,7 @@ what the service produced and never re-renders office formats itself.
 Each method returns the ``api`` envelope **unchanged** (contract §5.4 / §5.5 shape), plus one
 additive convenience field — an absolute ``project_dir`` — so the GUI can resolve the record's
 project-relative preview PNG paths to on-disk files without having to know the project layout.
-Registered append-only in ``engine/worker.py`` (mirrors the ECAD ``WORKER_METHODS`` block).
+Registered in ``services/worker_main.py`` (mirrors the ECAD ``WORKER_METHODS`` block).
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _list_artifacts(params: dict, _emit: Callable) -> dict:
     return env
 
 
-# Registered by engine/worker.py via ``_METHODS.update(worker_rpc.WORKER_METHODS)``.
+# Merged into the dispatch table by services/worker_main.py::_register.
 WORKER_METHODS: dict[str, Callable] = {
     "render_document": _render_document,
     "list_artifacts": _list_artifacts,

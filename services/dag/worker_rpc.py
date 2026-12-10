@@ -11,7 +11,7 @@ implementation rule — same delegation as services/dag/mcp_tools.py, whose MCP
 twins share executor.resume()).
 
 Each method degrades gracefully (returns an ``ok: false`` envelope, never
-raises).  Registered append-only in ``engine/worker.py``, following the
+raises).  Registered in ``services/worker_main.py``, following the
 services.deliverables.worker_rpc / parts_hub.worker_rpc precedent.
 """
 from __future__ import annotations
@@ -146,7 +146,7 @@ def _dag_abort(params: dict, _emit: Callable) -> dict:
     return _resume_with(run_id, "reject", params)
 
 
-# Registered by engine/worker.py via ``_METHODS.update(WORKER_METHODS)``.
+# Merged into the dispatch table by services/worker_main.py::_register.
 WORKER_METHODS: dict[str, Callable] = {
     "dag_status": _dag_status,
     "dag_approve": _dag_approve,

@@ -13,7 +13,7 @@ Cases (each vs a cited analytic reference where one exists):
                              (dry_run) envelope validity (regression-only, ref None)
 
 Engine cases run IN-PROCESS (CHUDWARE_ENGINE_DAEMON=0, services/dist libchudware via
-services.mcp.core_bridge); optional deps (fluids / build123d / engine lib)
+services.mcp.core_bridge); optional deps (build123d / engine lib)
 produce clean skips. All cases are light — quick and full modes differ only in the
 motion sweep sample count.
 """
@@ -61,15 +61,19 @@ def _have(mod: str) -> bool:
         return False
 
 
-# ── pure-oracle cases ──────────────────────────────────────────────────────────
+# ── closed-form sizing / piping cases ──────────────────────────────────────────────────────────
 
 def _bench_hydraulic() -> list:
-    from engine.hydraulic import solve as hyd
+    if not _engine_ok():
+        return [_skip(c, "libchudware not staged (engine unavailable)")
+                for c in ("hydraulic_cylinder_f_pa", "hydraulic_pump_shaft_kw")]
+    from services.mcp import core_bridge as cb
     out = []
 
     t0 = time.perf_counter()
-    r = hyd.size_cylinder(bore_mm=50.0, rod_mm=25.0, pressure_bar=200.0,
-                          stroke_mm=300.0, velocity_mm_s=100.0, efficiency=1.0)
+    r = cb.call("hydraulic_size_cylinder", {
+        "bore_mm": 50.0, "rod_mm": 25.0, "pressure_bar": 200.0,
+        "stroke_mm": 300.0, "velocity_mm_s": 100.0, "efficiency": 1.0})
     dt = time.perf_counter() - t0
     # Pascal's law: F = P * A = 200e5 Pa * pi/4*(0.05 m)^2 -> kN
     ref = math.pi / 4.0 * 0.05 ** 2 * 200e5 / 1000.0
@@ -79,8 +83,9 @@ def _bench_hydraulic() -> list:
                      detail="kN; F = P*(pi/4*D^2), Pascal's law"))
 
     t0 = time.perf_counter()
-    r = hyd.size_pump(flow_lpm=30.0, pressure_bar=150.0, efficiency=0.85,
-                      speed_rpm=1800.0)
+    r = cb.call("hydraulic_size_pump", {
+        "flow_lpm": 30.0, "pressure_bar": 150.0, "efficiency": 0.85,
+        "speed_rpm": 1800.0})
     dt = time.perf_counter() - t0
     # P_shaft = Q*dP/eta = (30/60000 m^3/s * 150e5 Pa) / 0.85 -> kW
     ref = (30.0 / 60.0 / 1000.0) * 150e5 / 1000.0 / 0.85
@@ -92,9 +97,11 @@ def _bench_hydraulic() -> list:
 
 
 def _bench_piping_solve() -> dict:
-    if not _have("fluids"):
-        return _skip("piping_laminar_hagen_poiseuille", "fluids library not installed")
-    from engine.piping import schema as ps, solve as sol
+    if not _engine_ok():
+        return _skip("piping_laminar_hagen_poiseuille",
+                     "libchudware not staged (engine unavailable)")
+    from services.mcp import core_bridge as cb
+    from services.piping import schema as ps
     bore_mm, length_mm = 6.0, 20000.0
     d = bore_mm / 1000.0
     v = 0.05                                   # m/s -> Re ~ 190, laminar
@@ -103,8 +110,9 @@ def _bench_piping_solve() -> dict:
     doc["runs"].append(ps.new_pipe_run("r1", [[0, 0, 0], [length_mm, 0, 0]], 0.5,
                                        bore_mm=bore_mm))
     t0 = time.perf_counter()
-    res = sol.solve(doc, boundary=[{"run": "r1", "end": "start", "pressure": 300.0},
-                                   {"run": "r1", "end": "end", "demand": q * 3600.0}])
+    res = cb.call("piping_solve", {"doc": doc, "boundary": [
+        {"run": "r1", "end": "start", "pressure": 300.0},
+        {"run": "r1", "end": "end", "demand": q * 3600.0}]})
     dt = time.perf_counter() - t0
     if not (res.get("ok") and res.get("converged")):
         return _case("piping_laminar_hagen_poiseuille", total_s=dt, status="fail",
@@ -118,10 +126,13 @@ def _bench_piping_solve() -> dict:
 
 
 def _bench_operating_point() -> dict:
-    from engine.piping import solve as sol
+    if not _engine_ok():
+        return _skip("piping_operating_point", "libchudware not staged (engine unavailable)")
+    from services.mcp import core_bridge as cb
     t0 = time.perf_counter()
-    r = sol.operating_point("flow,head\n0,50\n100,30\n",
-                            system={"static_head_m": 10.0, "k": 0.004})
+    r = cb.call("piping_operating_point", {
+        "pump_curve": "flow,head\n0,50\n100,30\n",
+        "system": {"static_head_m": 10.0, "k": 0.004}})
     dt = time.perf_counter() - t0
     if not r.get("ok"):
         return _case("piping_operating_point", total_s=dt, status="fail",
@@ -136,8 +147,8 @@ def _bench_operating_point() -> dict:
 def _bench_internal_volume() -> dict:
     if not _have("build123d"):
         return _skip("piping_internal_volume", "build123d/OCP kernel not installed")
-    from engine.piping import schema as ps
-    from engine.piping import cfd_handoff as cfd
+    from services.piping import schema as ps
+    from services.piping import cfd_handoff as cfd
     bore_mm, length_mm = 20.0, 500.0
     doc = ps.new_piping("bench")
     doc["runs"].append(ps.new_pipe_run("r1", [[0, 0, 0], [length_mm, 0, 0]], 0.5,
@@ -305,14 +316,15 @@ def _bench_handoff_seams(quick: bool) -> dict:
             bore_mm=63.0, max_pressure_bar=210.0, rod_mm=36.0))
         assert r["ok"] and sh.validate_envelope(r["simhandoff"]) == [], r
         checked.append("hydraulic_to_fea")
-        # hydraulic -> piping (-> solve when fluids present)
-        from engine.hydraulic import schema as hs
-        doc = hs.new_hydraulic("bench")
-        doc["components"] += [hs.new_component("c1", "pump"),
-                              hs.new_component("c2", "cylinder_linear", bore_mm=50.0)]
-        doc["hoses"].append(hs.new_hose("h1", "P", [
-            {"component_id": "c1", "port": "pressure"},
-            {"component_id": "c2", "port": "work_a"}]))
+        # hydraulic -> piping (-> solve)
+        from services.mcp import core_bridge as cb
+        doc = cb.call("hydraulic_new", {"name": "bench"})["doc"]
+        doc = cb.call("hydraulic_add_component", {"doc": doc, "type": "pump"})["doc"]
+        doc = cb.call("hydraulic_add_component", {
+            "doc": doc, "type": "cylinder_linear", "params": {"bore_mm": 50.0}})["doc"]
+        doc = cb.call("hydraulic_add_hose", {"doc": doc, "net_name": "P", "connections": [
+            {"component_id": doc["components"][0]["id"], "port": "pressure"},
+            {"component_id": doc["components"][1]["id"], "port": "work_a"}]})["doc"]
         doc["hoses"][0]["id_mm"] = 12.7
         doc["hoses"][0]["length_mm"] = 2500.0
         r2 = json.loads(stub.tools["hydraulic_piping_handoff"](

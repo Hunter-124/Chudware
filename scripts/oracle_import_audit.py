@@ -8,7 +8,7 @@ The Python->C++ migration is complete: ``engine_oracle/`` and its repo-root
     from engine_oracle... ...   /   import engine_oracle...
 
 is a broken import. This gate FAILS on every such import in the authored Python roots
-``services/``, ``scripts/`` and ``tools/`` whose target module is NOT covered by
+``services/``, ``scripts/``, ``tools/``, ``benchmarks/`` and ``core/tests/`` whose target module is NOT covered by
 ``scripts/oracle_import_allowlist.txt`` (one dotted module path prefix per line; ``#``
 comments allowed; intentionally EMPTY). Imports inside ``try:`` fallbacks count too:
 the module they reach for no longer exists. Retarget to ``core_bridge`` / the C++ RPC
@@ -16,8 +16,8 @@ surface / the ``services.*`` re-home instead of allowlisting.
 
 Skipped directories: ``__pycache__``, dot-dirs (``.venv``, ``.pytest_cache``), vendored
 trees (``vendor``, ``third_party``, ``node_modules``) and ``services/dist`` (staged
-runtime output from ``./build.sh stage``). A missing scan root or a scan that finds no
-Python files is an invocation error (exit 2), never a clean pass.
+runtime output from ``./build.sh stage``) and gitignored benchmark output. A missing scan root or a scan that finds no
+Python files (``core/tests`` excepted) is an invocation error (exit 2), never a clean pass.
 
 Usage:
     python scripts/oracle_import_audit.py     # text report, exit 0 (clean) / 1 (violations)
@@ -32,11 +32,18 @@ import os
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCAN_ROOTS = ("services", "scripts", "tools")
+SCAN_ROOTS = ("services", "scripts", "tools", "benchmarks", "core/tests")
+# C++ tests: scanned so a new Python generator is caught, but normally holds no .py file.
+MAY_BE_EMPTY = frozenset({"core/tests"})
 ALLOWLIST = os.path.join(REPO, "scripts", "oracle_import_allowlist.txt")
 
 SKIP_DIR_NAMES = frozenset({"__pycache__", "vendor", "third_party", "node_modules"})
-SKIP_REL_DIRS = frozenset({os.path.join("services", "dist")})
+SKIP_REL_DIRS = frozenset({
+    os.path.join("services", "dist"),
+    # gitignored benchmark output
+    os.path.join("benchmarks", "artifact_validity", "runs"),
+    os.path.join("benchmarks", "simsuite", "results"),
+})
 
 # The two spellings of the deleted engine package.
 ORACLE_ROOTS = ("engine", "engine_oracle")
@@ -150,7 +157,7 @@ def main() -> int:
                     violations.append(
                         f"{rel}:{lineno}: imports {targets[0]} "
                         f"(not in scripts/oracle_import_allowlist.txt)")
-    empty = [r for r, n in counts.items() if n == 0]
+    empty = [r for r, n in counts.items() if n == 0 and r not in MAY_BE_EMPTY]
     if empty:
         print(f"oracle_import_audit: no Python files found under {', '.join(empty)} — "
               "a vacuous scan is not a pass", file=sys.stderr)

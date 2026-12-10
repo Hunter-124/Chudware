@@ -276,7 +276,7 @@ def _bench_foam_case_gen() -> dict:
     t0 = time.time()
     try:
         import hashlib
-        from engine.sim import foam_case
+        from services.sim import foam_case
         stl = _sphere_stl(50.0)
         setup = time.time() - t0
 
@@ -308,7 +308,7 @@ def _bench_foam_case_gen() -> dict:
 def _bench_foam_cht_case_gen() -> dict:
     t0 = time.time()
     try:
-        from engine.sim import foam_cht
+        from services.sim import foam_cht
         stl = _sphere_stl(50.0)
         setup = time.time() - t0
         d = tempfile.mkdtemp(prefix="cfd_bench_cht_")
@@ -329,7 +329,7 @@ def _bench_foam_cht_case_gen() -> dict:
 def _bench_foam_solve(quick: bool) -> dict:
     t0 = time.time()
     try:
-        from engine.sim.foam_runner import get_runner
+        from services.sim.foam_runner import get_runner
         runner = get_runner()
         if runner is None or not runner.available():
             return _case("foam_solve_sphere", total_s=time.time() - t0,
@@ -341,7 +341,7 @@ def _bench_foam_solve(quick: bool) -> dict:
         if not resguard.fits(est_peak_gb=2.0):
             return _case("foam_solve_sphere", total_s=time.time() - t0,
                          status="skip", detail="resguard: needs ~2 GB")
-        from engine.sim.openfoam import run_openfoam_tunnel
+        from services.sim.openfoam import run_openfoam_tunnel
         stl = _sphere_stl(50.0)
         setup = time.time() - t0
         t1 = time.time()

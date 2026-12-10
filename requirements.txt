@@ -23,7 +23,7 @@ scipy==1.17.1
 trimesh==4.12.2
 networkx==3.4.2
 rhino3dm==8.17.0
-ezdxf==1.4.4          # MIT — DXF (2D vector) import → planar B-rep (engine.doc.formats_dxf)
+ezdxf==1.4.4          # MIT — DXF (2D vector) import → planar B-rep (services.formats.formats_dxf)
 olefile==0.47
 pywin32==312; sys_platform == "win32"
 pillow==12.3.0
@@ -48,12 +48,6 @@ omp-rpc @ https://codeload.github.com/can1357/oh-my-pi/tar.gz/67e3ac158b31c811b1
 anthropic==0.107.1
 openai==2.41.0
 httpx==0.28.1
-# simulation pack (FEA mesh + solve).
-# NOTE: FEA tet meshing lives in the C++ core (core/sim/mesher.cpp, the Polyhedral-FEA
-# mesher); there is no Python mesher dependency.
-scikit-fem==12.0.2
-meshio==5.3.5
-pyamg==5.3.0
 # deliverables pack (contract deliverables/1) — spec-driven office artifacts. ALL in-process and
 # permissive per contracts/licenses.md §7; we wrap these and write no format parser. Subprocess-
 # only converters (pandoc GPL, LibreOffice headless MPL) are NOT pip deps — they are discovered on

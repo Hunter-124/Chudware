@@ -12,7 +12,7 @@ the seam behind cad_tools.run_fea_thermal's transient branch):
   transient_lumped_cooling  cube, films all faces, Bi<<0.1 → θ/θ0=exp(-t/τ),
                             τ=ρcpV/(hA) (lumped capacitance, Incropera §5.1)
   transient_oracle_parity   duty-scheduled flux, engine vs the Python oracle
-                            (engine_oracle/sim/fea_thermal_transient.py) on the
+                            (services/sim/fea_thermal_transient.py) on the
                             SAME mesh/steps — differential, ref = oracle value
   steady_ccx_bar            CalculiX *HEAT TRANSFER STEADY STATE box bar (the
                             run_fea_thermal steady backend) → mid-plane mean
@@ -89,8 +89,8 @@ def run(quick: bool = False) -> list:
         resguard = None
 
     import numpy as np  # noqa: F401 (used below)
-    from engine.sim.fea_thermal_transient import (FluxLoad, Schedule, box_mesh,
-                                                  solve_transient)
+    from services.sim.fea_thermal_transient import (FluxLoad, Schedule, box_mesh,
+                                                    solve_transient)
 
     cases: list = []
 

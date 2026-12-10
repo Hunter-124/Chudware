@@ -55,8 +55,8 @@ def run(quick: bool = False) -> list[dict]:
     from services.mcp.test_ecad_packs import (
         register_pack_tools, build_reference_board, _call,
         REG_ENG, MCU_ENG, PWR_TRACE_W_MM, J1_X, U1_X, U2_X)
-    from engine.ecad import session as ecad_session
-    from engine.ecad.pdn import RHO_CU_OHM_M, DEFAULT_COPPER_T_MM
+    from services.mcp.ecad_common import ecad_session
+    from services.ecad.pdn import RHO_CU_OHM_M, DEFAULT_COPPER_T_MM
     from services.mcp.ecad_tools import _ECAD
 
     try:
@@ -191,11 +191,13 @@ def run(quick: bool = False) -> list[dict]:
         if not sol.get("ok"):
             return sol
         w50 = sol["geometries"]["se_50"]["track_width"]
-        doc = ecad_session.get_session(did).doc
+        session = ecad_session.get_session(did)
+        doc = session.doc
         doc["nets"].append({"name": "Z50", "class": "default"})
         doc["tracks"].append({"id": "t1", "kind": "segment", "p1": [5.0, 5.0],
                               "p2": [25.0, 5.0], "width": w50, "net": "Z50",
                               "layer": "F.Cu"})
+        ecad_session.swap_doc(session, doc)  # doc is a client copy: write it back
         return _call(tools, "ecad_check_impedance", net_or_ref="Z50", target=50.0,
                      doc_id=did)
 

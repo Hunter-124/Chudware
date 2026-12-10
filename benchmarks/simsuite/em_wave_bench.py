@@ -27,7 +27,7 @@ _A_M, _B_M = 0.02286, 0.01016
 
 
 def _fdfd_case(resolution: int) -> dict:
-    from engine_oracle.sim.em import analytic, fdfd
+    from services.sim.em import analytic, fdfd
 
     t0 = time.perf_counter()
     ref = analytic.C0 / (2.0 * _A_M)          # TE10 fc = c/(2a), Pozar 4e eq. 3.84
@@ -59,7 +59,7 @@ def _analytic_driven_case() -> dict:
     """Uniform WR-90 section S21 at 10 GHz must be lossless: |S21| = 1
     (S21 = exp(-gamma L), gamma purely imaginary above cutoff — Pozar 4e §3.3)."""
     import numpy as np
-    from engine_oracle.sim.em.adapters import AnalyticAdapter
+    from services.sim.em.adapters import AnalyticAdapter
 
     t0 = time.perf_counter()
     try:

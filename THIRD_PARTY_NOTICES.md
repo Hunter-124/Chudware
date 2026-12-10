@@ -124,9 +124,6 @@ programs, separately installed models or browser-incompatible features are provi
 | anthropic | 0.107.1 | MIT | PyPI | |
 | openai | 2.41.0 | Apache-2.0 | metadata | |
 | httpx | 0.28.1 | BSD-3-Clause | metadata | |
-| scikit-fem | 12.0.2 | BSD-3-Clause | repository | |
-| meshio | 5.3.5 | MIT | metadata | |
-| pyamg | 5.3.0 | MIT | PyPI | |
 | python-pptx | 1.0.2 | MIT | metadata | |
 | python-docx | 1.2.0 | MIT | metadata | |
 | openpyxl | 3.1.5 | MIT | metadata | |

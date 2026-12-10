@@ -9,7 +9,7 @@ Cases
   divider_op_cpp     C++ core (core/sim/spice.cpp via `sim_spice`) op on the 1k/2k
                      divider; metric = V(OUT), ref = V*R2/(R1+R2) (divider closed form).
                      Skips cleanly when libchudware is unavailable.
-  rc_ladder_N        N-section RC ladder transient (Python MNA solver) — the runtime-vs-
+  rc_ladder_N        N-section RC ladder transient (core MNA solver) — the runtime-vs-
                      size scaling series. metric = final voltage of the LAST ladder node,
                      ref = source V (all series R, no DC load: every node settles to V;
                      tstop = 8 * Elmore delay of the last node, sum_k R_k*C_downstream ~
@@ -53,10 +53,8 @@ def _bench_rc_step_tau() -> dict:
     t0 = time.perf_counter()
     try:
         from services.mcp.ecad_tools import register_ecad_tools
-        from engine.ecad import netlist as netlist_mod
-        from engine.ecad import session as ecad_session
-        from engine.sim.spice import netlist_to_spice_circuit
-        from engine.sim.circuit import simulate as sim_run
+        from services.mcp.ecad_common import (_netlist_to_circuit, _sim_run as sim_run,
+                                              ecad_session, netlist_mod)
 
         class _Stub:
             def __init__(self):
@@ -89,7 +87,7 @@ def _bench_rc_step_tau() -> dict:
         setup_s = time.perf_counter() - t0
 
         ses = ecad_session.get_session(doc)
-        circuit, _w = netlist_to_spice_circuit(netlist_mod.build_netlist(ses.doc))
+        circuit, _w = _netlist_to_circuit(netlist_mod.build_netlist(ses.doc))
         cnodes = next(d for d in circuit["devices"] if d["kind"] == "C")["nodes"]
         out = next(n for n in cnodes if n != "0")
         t1 = time.perf_counter()
@@ -125,7 +123,7 @@ def _bench_rc_step_tau() -> dict:
 def _bench_rlc_ac_peak() -> dict:
     t0 = time.perf_counter()
     try:
-        from engine.sim.circuit import simulate as sim_run
+        from services.mcp.ecad_common import _sim_run as sim_run
         L, C, R = 1e-3, 1e-6, 10.0
         circ = {"nodes": ["0", "IN", "A", "OUT"], "devices": [
             {"kind": "V", "name": "V1", "nodes": ["IN", "0"], "value": 1.0,
@@ -202,7 +200,7 @@ def _ladder_circuit(n: int, r: float = 1000.0, c: float = 1e-9) -> dict:
 def _bench_rc_ladder(n: int) -> dict:
     t0 = time.perf_counter()
     try:
-        from engine.sim.circuit import simulate as sim_run
+        from services.mcp.ecad_common import _sim_run as sim_run
         r_ohm, c_f = 1000.0, 1e-9
         circ = _ladder_circuit(n, r_ohm, c_f)
         setup_s = time.perf_counter() - t0

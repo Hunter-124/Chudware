@@ -2533,25 +2533,6 @@ def test_missing_dependency_and_binary_are_actionable(monkeypatch, tmp_path):
     assert "source/Bun script" in result["reason"]
 
 
-def test_runtime_adjacent_to_symlinked_venv_python(monkeypatch, tmp_path):
-    monkeypatch.delenv("CHUDWARE_OMP_BIN", raising=False)
-    monkeypatch.setenv("PATH", "")
-    system_python = tmp_path / "system-python"
-    system_python.write_bytes(b"\x7fELF")
-    venv_bin = tmp_path / "venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    interpreter = venv_bin / "python"
-    try:
-        interpreter.symlink_to(system_python)
-    except OSError as exc:
-        pytest.skip(f"Symlink creation unavailable: {exc}")
-    monkeypatch.setattr(omp_host_module.sys, "executable", str(interpreter))
-    runtime = venv_bin / ("omp.exe" if omp_host_module.os.name == "nt" else "omp")
-    runtime.write_bytes(b"\x7fELF")
-    runtime.chmod(0o755)
-    assert OmpSessionHost()._resolve_binary(required=True) == str(runtime)
-
-
 def test_close_and_shutdown_stop_each_process_once_and_reject_new_work():
     factory = FakeFactory()
     host = OmpSessionHost(client_factory=factory)

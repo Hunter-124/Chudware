@@ -263,7 +263,9 @@ def test_default_helper_returns_logged_fix_card(runtime):
                event.get("artifact_id") == out["artifact_id"] and
                event.get("insertion_point") == "IP-18" for event in events)
     assert len(clients) == 1 and clients[0].stopped
-    assert clients[0].kwargs["tools"] == [] and clients[0].kwargs["no_session"]
+    # omp 19 refuses --no-tools beside the trusted extension; the helper env clears tools.
+    assert "tools" not in clients[0].kwargs and clients[0].kwargs["no_session"]
+    assert clients[0].kwargs["env"]["OMP_CAD_HELPER"] == "1"
     assert clients[0].bridge.stopped
     assert ("auth_state", {"provider": "fixture"}) in clients[0].bridge.operations
     prompt = clients[0].prompts[0]

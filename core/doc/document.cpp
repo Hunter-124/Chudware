@@ -2081,9 +2081,13 @@ private:
     std::atomic<bool> broke_{false};
 };
 
-std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out = nullptr) {
+// `brep_checked`: the caller already found `shape` valid with a default BRepCheck_Analyzer,
+// which is all heal_brep_issues would re-run.
+std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out = nullptr,
+                                     bool brep_checked = false) {
     if (timed_out) *timed_out = false;
-    const std::vector<std::string> issues = heal_brep_issues(shape);
+    const std::vector<std::string> issues =
+        brep_checked ? std::vector<std::string>() : heal_brep_issues(shape);
     if (!issues.empty()) {
         std::string reason = "BRepCheck failed: ";
         for (const std::string& issue : issues)
@@ -2172,7 +2176,8 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
     if (!::geom::is_watertight(shape))
         return {::geom::FilletValidationStatus::rejected, "result is not a closed solid"};
     bool timed_out = false;
-    std::string reason = dress_geometry_rejection(shape, &timed_out);
+    // fillet_edges calls this only on a result that already passed BRepCheck_Analyzer.
+    std::string reason = dress_geometry_rejection(shape, &timed_out, true);
     if (timed_out)
         return {::geom::FilletValidationStatus::timed_out, std::move(reason)};
     if (!reason.empty())

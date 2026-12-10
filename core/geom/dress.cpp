@@ -143,10 +143,22 @@ std::vector<EdgeBoundaryUses> edge_boundary_uses(const TopoDS_Shape& shape,
 
 bool self_check_parallel(const TopoDS_Shape& shape) {
     constexpr int kParallelMinFaces = 128;
-    int faces = 0;
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More() && faces < kParallelMinFaces; ex.Next())
-        ++faces;
-    return faces >= kParallelMinFaces;
+    constexpr int kParallelMinFreeformFaces = 2;
+    int faces = 0, freeform = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        if (++faces >= kParallelMinFaces) return true;
+        switch (BRepAdaptor_Surface(TopoDS::Face(ex.Current()), Standard_False).GetType()) {
+            case GeomAbs_Plane:
+            case GeomAbs_Cylinder:
+            case GeomAbs_Cone:
+            case GeomAbs_Sphere:
+            case GeomAbs_Torus:
+                break;
+            default:
+                if (++freeform >= kParallelMinFreeformFaces) return true;
+        }
+    }
+    return false;
 }
 
 namespace {

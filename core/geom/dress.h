@@ -62,8 +62,10 @@ std::vector<EdgeBoundaryUses> edge_boundary_uses(const TopoDS_Shape& shape,
 bool is_watertight(const TopoDS_Shape& shape);
 
 // Whether a BOPAlgo_CheckerSI self-intersection check of `shape` should run in parallel.
-// Parallel mode gives every thread its own intersection context, so on ordinary part bodies
-// (measured: 34-168 faces) it is 25-40% slower than serial; much larger bodies still gain.
+// Parallel mode gives every thread its own intersection context, so on small analytic bodies
+// it is slower than serial. Much larger bodies still gain, and so does any body with two or
+// more freeform (B-spline, Bezier, offset, swept) faces: their edge/face intersections dominate
+// the check, and in parallel it took 35-65% less time on blended parts of 20-60 faces.
 bool self_check_parallel(const TopoDS_Shape& shape);
 
 // BOPAlgo_CheckerSI with one change to its per-face self-intersection pass. OCCT checks
@@ -121,6 +123,7 @@ struct FilletValidationResult {
 // than silently ignoring it. A timeout stops the search, not a radius bound;
 // an earlier fully validated candidate remains usable.
 enum class FilletValidationPolicy { basic_solid, document_solid };
+// Called only on a closed solid that already passed a default BRepCheck_Analyzer.
 using FilletValidationFn = FilletValidationResult (*)(const TopoDS_Shape&);
 struct FilletValidation {
     FilletValidationPolicy policy = FilletValidationPolicy::basic_solid;

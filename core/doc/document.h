@@ -249,6 +249,8 @@ std::shared_ptr<const CompileResult> compile_cache_full_result(const CompileCach
 // A process-unique stamp that changes whenever the cache's contents change (commit or
 // restore); copies share it. Lets a saver reuse an encoding of unchanged contents.
 uint64_t compile_cache_stamp(const CompileCache& cache);
+// How many tessellated bodies `cache` retains.
+std::size_t compile_cache_body_count(const CompileCache& cache);
 
 // What a feature operated on: the solid its `body` ref (else the running top solid) named in the
 // state just BEFORE the feature ran. A fillet/chamfer consumes the edges it rounds, so the

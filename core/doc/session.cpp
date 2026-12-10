@@ -308,6 +308,70 @@ struct AssemblyDisplayChunk {
     std::shared_ptr<const aicm::AicmBody> local_mesh;
 };
 
+// Local-frame assembly meshes, shared by every open assembly (see write_aicm_assembly).
+struct AsmTessEntry {
+    TopoDS_Shape shape;  // pins the TShape while the pointer key lives (ABA)
+    std::shared_future<std::shared_ptr<const aicm::AicmBody>> body;
+    std::uint64_t last_used;
+    bool in_flight;
+};
+// WHY: lookup-or-install-placeholder happens under ONE s_asm_tess_mtx acquisition
+// (no unlock/relock gap) so two threads racing the SAME uncached TShape key
+// can never both miss and both pay for a duplicate tessellate_body pass — the loser
+// waits on the winner's shared_future instead of redoing the (expensive) mesh work.
+// Keyed by (TShape, display quality): the same component meshed at a different
+// display tier is a DIFFERENT mesh, so quality is part of the key rather than a
+// reason to flush the cache.
+using AsmTessKey = std::pair<const void*, int>;
+static std::mutex s_asm_tess_mtx;
+static std::map<AsmTessKey, AsmTessEntry> s_asm_tess_cache;
+static std::uint64_t s_asm_tess_clock = 0;  // protected by s_asm_tess_mtx
+
+// Caller holds s_asm_tess_mtx. Never discard a placeholder while another
+// thread may be waiting for its shared future. Displayed assemblies pin
+// their own local meshes independently of this bounded shared LRU.
+static void trim_asm_tess_cache() {
+    constexpr std::size_t kAsmTessCacheLimit = 128;
+    for (auto it = s_asm_tess_cache.begin(); it != s_asm_tess_cache.end();) {
+        if (it->second.in_flight) { ++it; continue; }
+        const void* tshape = it->first.first;
+        const auto first = s_asm_tess_cache.lower_bound({tshape, std::numeric_limits<int>::min()});
+        const auto last = s_asm_tess_cache.upper_bound({tshape, std::numeric_limits<int>::max()});
+        const auto pins = std::distance(first, last);
+        if (it->second.shape.TShape()->GetRefCount() <= pins)
+            it = s_asm_tess_cache.erase(it);
+        else
+            ++it;
+    }
+    const std::size_t budget = idle_component_cache_budget();
+    for (;;) {
+        std::size_t idle_bytes = 0;  // meshes no displayed assembly holds
+        auto oldest = s_asm_tess_cache.end(), oldest_idle = s_asm_tess_cache.end();
+        for (auto it = s_asm_tess_cache.begin(); it != s_asm_tess_cache.end(); ++it) {
+            if (it->second.in_flight) continue;
+            auto older = [&](auto than) {
+                return than == s_asm_tess_cache.end() ||
+                       it->second.last_used < than->second.last_used;
+            };
+            if (older(oldest)) oldest = it;
+            const auto& mesh = it->second.body.get();
+            if (mesh.use_count() != 1) continue;
+            idle_bytes += (mesh->pos.size() + mesh->nrm.size() + mesh->idx.size() +
+                           mesh->edge_pts.size()) * sizeof(float) +
+                          mesh->faces.size() * sizeof(aicm::FaceRec) +
+                          mesh->edges.size() * sizeof(aicm::EdgeRec) +
+                          mesh->verts.size() * sizeof(aicm::VertRec);
+            if (older(oldest_idle)) oldest_idle = it;
+        }
+        if (s_asm_tess_cache.size() > kAsmTessCacheLimit && oldest != s_asm_tess_cache.end())
+            s_asm_tess_cache.erase(oldest);
+        else if (idle_bytes > budget && oldest_idle != s_asm_tess_cache.end())
+            s_asm_tess_cache.erase(oldest_idle);
+        else
+            return;
+    }
+}
+
 // Retained handles keep TShape identities alive; IsEqual also checks world placement
 // and orientation. Topology descriptors and per-plane projections are derived lazily.
 struct ExternalProjectionCache {
@@ -8580,52 +8644,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
         // stable) and per-instance world meshes are produced by a cheap rigid vertex transform.
         // Even a "skip" BRepMesh pass costs a full model build per face (pcurve sampling,
         // FaceChecker) — measured >50% of warm assembly opens before this cache.
-        static std::mutex s_asm_tess_mtx;
-        struct AsmTessEntry {
-            TopoDS_Shape shape;  // pins the TShape while the pointer key lives (ABA)
-            std::shared_future<std::shared_ptr<const aicm::AicmBody>> body;
-            std::uint64_t last_used;
-            bool in_flight;
-        };
-        // WHY: lookup-or-install-placeholder happens under ONE s_asm_tess_mtx acquisition
-        // below (no unlock/relock gap) so two threads racing the SAME uncached TShape key
-        // can never both miss and both pay for a duplicate tessellate_body pass — the loser
-        // waits on the winner's shared_future instead of redoing the (expensive) mesh work.
-        // Keyed by (TShape, display quality): the same component meshed at a different
-        // display tier is a DIFFERENT mesh, so quality is part of the key rather than a
-        // reason to flush the cache.
-        using AsmTessKey = std::pair<const void*, int>;
-        static std::map<AsmTessKey, AsmTessEntry> s_asm_tess_cache;
-        static std::uint64_t s_asm_tess_clock = 0;  // protected by s_asm_tess_mtx
-        constexpr std::size_t kAsmTessCacheLimit = 128;
-        // Caller holds s_asm_tess_mtx. Never discard a placeholder while another
-        // thread may be waiting for its shared future. Displayed assemblies pin
-        // their own local meshes independently of this bounded shared LRU.
-        auto trim_tess_cache = [&]() {
-            for (auto it = s_asm_tess_cache.begin(); it != s_asm_tess_cache.end();) {
-                if (it->second.in_flight) { ++it; continue; }
-                const void* tshape = it->first.first;
-                const auto first = s_asm_tess_cache.lower_bound(
-                    {tshape, std::numeric_limits<int>::min()});
-                const auto last = s_asm_tess_cache.upper_bound(
-                    {tshape, std::numeric_limits<int>::max()});
-                const auto pins = std::distance(first, last);
-                if (it->second.shape.TShape()->GetRefCount() <= pins)
-                    it = s_asm_tess_cache.erase(it);
-                else
-                    ++it;
-            }
-            while (s_asm_tess_cache.size() > kAsmTessCacheLimit) {
-                auto oldest = s_asm_tess_cache.end();
-                for (auto it = s_asm_tess_cache.begin(); it != s_asm_tess_cache.end(); ++it) {
-                    if (it->second.in_flight) continue;
-                    if (oldest == s_asm_tess_cache.end() ||
-                        it->second.last_used < oldest->second.last_used) oldest = it;
-                }
-                if (oldest == s_asm_tess_cache.end()) break;
-                s_asm_tess_cache.erase(oldest);
-            }
-        };
+        // The cache itself is s_asm_tess_cache, above.
         const int qkey = static_cast<int>(s.display_quality);
         // A mesh of `shape` at identity: the shared single-flight memory entry for its TShape,
         // else the persistent store under `mesh_key` (a content identity; "" skips it), else
@@ -8647,7 +8666,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                     fut = mine->get_future().share();
                     s_asm_tess_cache.emplace(key, AsmTessEntry{
                         shape, fut, ++s_asm_tess_clock, true});
-                    trim_tess_cache();
+                    trim_asm_tess_cache();
                 }
             }
             if (mine) {
@@ -8673,14 +8692,14 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                         std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
                         auto it = s_asm_tess_cache.find(key);
                         if (it != s_asm_tess_cache.end()) it->second.in_flight = false;
-                        trim_tess_cache();
+                        trim_asm_tess_cache();
                     }
                 } catch (...) {
                     mine->set_exception(std::current_exception());
                     // A failed tessellation is not cached; the next caller retries.
                     std::lock_guard<std::mutex> lk(s_asm_tess_mtx);
                     s_asm_tess_cache.erase(key);
-                    trim_tess_cache();
+                    trim_asm_tess_cache();
                 }
             }
             return fut.get();  // rethrows for every waiter
@@ -12321,7 +12340,14 @@ bool doc_close(const std::string& doc_id) {
         const std::string bound = session_bound_path(doc_id);
         PathLocks paths({bound});
         if (session_bound_path(doc_id) != bound) continue;
-        return doc_close_with_path_lock(doc_id);
+        const bool closed = doc_close_with_path_lock(doc_id);
+        if (closed) {
+            // Components first: a mesh goes once nothing else holds its shape.
+            trim_component_caches();
+            std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
+            trim_asm_tess_cache();
+        }
+        return closed;
     }
 }
 
@@ -28959,9 +28985,8 @@ json doc_sketch_project_entities(const std::string& doc_id, const std::string& s
 // Cross-document dependency registry (feat(xdoc))
 // ============================================================================
 //
-// Process-global: lives for the lifetime of the loaded libchudware, reset when
-// all sessions are closed. Thread-safe: protected by the existing doc mutex
-// (DocLock) — same mutex serialises all doc_* calls so no extra lock needed.
+// Process-global: lives for the lifetime of the loaded libchudware. Guarded by
+// g_registry_mtx.
 //
 // Schema:
 //   g_dep_registry[source_doc_id] = vector<DepEntry>
@@ -29066,8 +29091,8 @@ json doc_dep_notify(const std::string& source_doc_id, long new_revision) {
 json doc_dep_unregister(const std::string& dep_doc_id, const std::string& kind) {
     std::lock_guard<std::mutex> reg(g_registry_mtx);
     int removed = 0;
-    for (auto& kv : g_dep_registry) {
-        auto& vec = kv.second;
+    for (auto it = g_dep_registry.begin(); it != g_dep_registry.end();) {
+        auto& vec = it->second;
         auto before = vec.size();
         vec.erase(std::remove_if(vec.begin(), vec.end(),
             [&](const DepEntry& e) {
@@ -29075,6 +29100,7 @@ json doc_dep_unregister(const std::string& dep_doc_id, const std::string& kind) 
                        (kind.empty() || e.kind == kind);
             }), vec.end());
         removed += (int)(before - vec.size());
+        it = vec.empty() ? g_dep_registry.erase(it) : std::next(it);
     }
     return json{{"unregistered", removed}};
 }

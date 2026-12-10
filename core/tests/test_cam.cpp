@@ -21,6 +21,7 @@
 #include "cam/stock_sim.h"
 #include "cam/session.h"
 #include "cam/model.h"
+#include "doc/byte_budget.h"
 
 #include <miniz.h>
 using namespace chudware::cam;
@@ -1868,6 +1869,39 @@ TEST_CASE("session: set_stock from_sim carries remaining mesh to second setup (w
     CHECK((*s2)["stock"]["solid"]["verts"].size() > 0);
     CHECK((*s2)["stock"]["solid"]["tris"].size() > 0);
     cam_close(doc);
+}
+
+TEST_CASE("session: removing a setup drops its simulated stock") {
+    const std::string doc = cam_new(json{{"name", "Removed"}})["doc_id"];
+    const json setup{{"id", "s1"}, {"name", "S1"}, {"machine", {{"kind", "mill3"}}},
+                     {"stock", {{"type", "box"}, {"min", {-10, -10, -5}}, {"max", {10, 10, 0}}}}};
+    const json add{{"op", "add_setup"}, {"setup", setup}};
+    const json rest{{"op", "set_stock"}, {"setup_id", "s1"},
+                    {"stock", {{"type", "from_sim"}, {"setup_id", "s1"}}}};
+    cam_apply_ops(doc, -1, json::array({add}));
+    cam_simulate(doc, json{{"setup_id", "s1"}});
+    // An ordinary edit keeps the remaining stock: rest machining edits the job after simulating.
+    cam_apply_ops(doc, -1, json::array({json{{"op", "set_job"}, {"name", "Edited"}}}));
+    CHECK_NOTHROW(cam_apply_ops(doc, -1, json::array({rest})));
+    cam_apply_ops(doc, -1, json::array({json{{"op", "remove_setup"}, {"setup_id", "s1"}}, add}));
+    CHECK_THROWS_AS(cam_apply_ops(doc, -1, json::array({rest})), OpError);
+    cam_close(doc);
+}
+
+TEST_CASE("undo stack: oldest steps go past the count or byte limit, recent ones stay") {
+    const auto trimmed = [](std::size_t steps, std::size_t each, std::size_t max_bytes) {
+        std::vector<std::size_t> stack;
+        for (std::size_t i = 0; i < steps; ++i) stack.push_back(i);
+        chudware::doc::trim_undo_stack(stack, 50, max_bytes, 10,
+                                       [&](std::size_t) { return each; });
+        return stack;
+    };
+    CHECK(trimmed(50, 1, 1000).size() == 50);
+    CHECK(trimmed(51, 1, 1000).front() == 1);
+    CHECK(trimmed(40, 100, 2000).size() == 20);
+    CHECK(trimmed(40, 100, 2000).back() == 39);
+    CHECK(trimmed(40, 100000, 2000).size() == 10);
+    CHECK(trimmed(3, 100000, 2000).size() == 3);
 }
 
 TEST_CASE("session: set_stock from_sim before any sim errors (wave 5)") {

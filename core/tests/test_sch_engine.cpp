@@ -776,6 +776,13 @@ TEST_CASE("ECAD lifecycle dirty count follows edit save undo redo and close") {
     count = 0; REQUIRE(dirty_document_count(count)); CHECK(count == before + 1);
     ecad_save(id, path.string());
     ecad_redo(id);
+    ecad_apply_ops(id, -1, json::array({json{{"op", "sch_add_symbol"},
+                                              {"libid", "Device:R"},
+                                              {"pos", json::array({50.0, 0.0})},
+                                              {"ref", "R2"}}}));
+    auto journal = path;
+    journal.replace_extension(".ecad_journal.jsonl");
+    CHECK_FALSE(fs::exists(journal));
     count = 0; REQUIRE(dirty_document_count(count)); CHECK(count == before + 1);
     REQUIRE(ecad_close(id));
     count = 0; REQUIRE(dirty_document_count(count)); CHECK(count == before);

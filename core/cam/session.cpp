@@ -7,15 +7,12 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
-#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <utility>
 #include <mutex>
 #include <set>
 #include <unordered_map>
-
-namespace fs = std::filesystem;
 
 #include "cam/feeds.h"
 #include "cam/model.h"
@@ -24,6 +21,7 @@ namespace fs = std::filesystem;
 #include "cam/stock_sim.h"
 #include "cam/audit.h"
 #include "cam/heightfield.h"
+#include "doc/byte_budget.h"
 #include "miniz.h"
 
 namespace chudware {
@@ -143,12 +141,19 @@ std::string read_job_archive(const std::string& path) {
     return data;
 }
 
+constexpr std::size_t kUndoLimit = 50;
+
+struct UndoEntry {
+    json job;
+    std::size_t bytes = 0;
+};
+
 struct CamSession {
     Job job;
     long revision = 1;
     bool dirty = true;
     std::string path;
-    std::vector<json> undo, redo;
+    std::vector<UndoEntry> undo, redo;
     // cached generated toolpaths per setup id; invalidated on edit.
     std::unordered_map<std::string, std::vector<Toolpath>> cache;
     // Generation diagnostics must survive alongside cached paths, including refused ops.
@@ -176,28 +181,18 @@ CamSession& must(const std::string& doc_id) {
     return it->second;
 }
 
-// Flush the bounded undo stack to a per-doc telemetry journal next to the .step+ file.
-// Called after snapshot() on every mutating op so the ops journal survives restart.
-// Journal path: <doc_path>.cam_journal.jsonl (next to the .step+, NOT inside it).
-// Format: one JSON per line, each entry is a revision snapshot.
-// Best-effort: ignore all IO errors (mirrors the events.cpp pattern).
-static void flush_cam_journal(const CamSession& s) {
-    if (s.path.empty()) return;  // unsaved doc — nothing to persist yet
-    try {
-        fs::path journal = fs::path(s.path).replace_extension("").string() + ".cam_journal.jsonl";
-        std::ofstream fh(journal, std::ios::binary | std::ios::trunc);
-        if (!fh) return;
-        for (const auto& snap : s.undo) {
-            fh << snap.dump() << "\n";
-        }
-    } catch (...) {}  // best-effort
+void push_history(std::vector<UndoEntry>& stack, const Job& job) {
+    json snap = job.to_json();
+    const std::size_t bytes = chudware::doc::json_bytes(snap);
+    stack.push_back({std::move(snap), bytes});
+    chudware::doc::trim_undo_stack(stack, kUndoLimit, chudware::doc::kUndoStackBytes,
+                                   chudware::doc::kUndoMinSteps,
+                                   [](const UndoEntry& entry) { return entry.bytes; });
 }
 
 void snapshot(CamSession& s) {
-    s.undo.push_back(s.job.to_json());
-    if (s.undo.size() > 50) s.undo.erase(s.undo.begin());
+    push_history(s.undo, s.job);
     s.redo.clear();
-    flush_cam_journal(s);
 }
 
 // compact tree view for the GUI / agent
@@ -331,6 +326,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         std::string id = op.value("setup_id", std::string());
         job.setups.erase(std::remove_if(job.setups.begin(), job.setups.end(),
                                         [&](const Setup& x) { return x.id == id; }), job.setups.end());
+        s.lastRemaining.erase(id);
     } else if (kind == "set_stock") {
         Setup& su = first_or(job, op.value("setup_id", std::string()));
         json stock_j = op.value("stock", json::object());
@@ -476,8 +472,8 @@ json cam_undo(const std::string& doc_id) {
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
     if (s.undo.empty()) return json{{"revision", s.revision}, {"tree", tree_of(s.job)}, {"noop", true}};
-    s.redo.push_back(s.job.to_json());
-    s.job = Job::from_json(s.undo.back());
+    push_history(s.redo, s.job);
+    s.job = Job::from_json(s.undo.back().job);
     s.undo.pop_back();
     s.revision += 1;
     s.dirty = true;
@@ -488,8 +484,8 @@ json cam_redo(const std::string& doc_id) {
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
     if (s.redo.empty()) return json{{"revision", s.revision}, {"tree", tree_of(s.job)}, {"noop", true}};
-    s.undo.push_back(s.job.to_json());
-    s.job = Job::from_json(s.redo.back());
+    push_history(s.undo, s.job);
+    s.job = Job::from_json(s.redo.back().job);
     s.redo.pop_back();
     s.dirty = true;
     s.cache.clear(); s.generation_warnings.clear(); s.stale = true;

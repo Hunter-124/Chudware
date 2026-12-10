@@ -1624,6 +1624,33 @@ TEST_CASE("assemblies reject failed component history without using standalone t
     CHECK(file_bytes(bad_path) == original);
 }
 
+TEST_CASE("compile cache: edits behind the rollback bar keep downstream meshes without piling up") {
+    using namespace chudware::doc;
+    const std::string id = make_three_box_part();
+    json tree = doc_tree(id).at("tree");
+    REQUIRE(doc_close(id));
+    auto cache = make_compile_cache();
+    REQUIRE(compile_document(tree, json::object(), cache.get()).ok);
+    REQUIRE(compile_cache_body_count(*cache) == 3);
+    tree["rollback_after"] = tree["features"][0]["id"];
+    for (int i = 1; i <= 8; ++i) {
+        const double length = 40.0 + i;
+        tree["features"][0]["params"]["length"] = length;
+        const auto rolled = compile_document(tree, json::object(), cache.get());
+        REQUIRE(rolled.ok);
+        CHECK(rolled.volume == Approx(length * 24.0 * 12.0));
+        CHECK(compile_cache_body_count(*cache) <= 4);  // the full compile's three + this one
+    }
+    tree.erase("rollback_after");
+    const json before = compile_cache_stats();
+    const auto full = compile_document(tree, json::object(), cache.get());
+    REQUIRE(full.ok);
+    CHECK(full.volume == Approx(48.0 * 24.0 * 12.0 + 1000.0 + 512.0));
+    CHECK(compile_cache_stats().at("bodies_reused").get<long long>() -
+              before.at("bodies_reused").get<long long>() == 3);
+    CHECK(compile_cache_body_count(*cache) == 3);
+}
+
 TEST_CASE("persisted build state: over-budget checkpoints drop oldest first, then report") {
     using namespace chudware::doc;
     const std::string id = make_three_box_part();

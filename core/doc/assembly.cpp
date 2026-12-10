@@ -55,12 +55,14 @@
 #include <GProp_GProps.hxx>
 #include <TopoDS_Iterator.hxx>
 
+#include "doc/byte_budget.h"
 #include "doc/document.h"
 #include "doc/formats.h"
 #include "doc/selectors.h"
 #include "doc/stepplus.h"
 #include "doc/session.h"  // OpError
 #include "util/expr.h"
+#include "util/resource_governor.h"
 #include "util/sha256.h"
 
 namespace chudware::doc {
@@ -81,6 +83,13 @@ AssemblySourceScope::AssemblySourceScope(std::shared_ptr<const AssemblyLiveSourc
 AssemblySourceScope::~AssemblySourceScope() { t_assembly_sources = std::move(previous_); }
 std::shared_ptr<const AssemblyLiveSources> AssemblySourceScope::current() {
     return t_assembly_sources;
+}
+
+std::size_t idle_component_cache_budget() {
+    constexpr std::uint64_t kMiB = 1024 * 1024;
+    const std::uint64_t host = governor::budget_bytes();
+    if (host == std::numeric_limits<std::uint64_t>::max()) return 256 * kMiB;
+    return static_cast<std::size_t>(std::max<std::uint64_t>(64 * kMiB, host / 16));
 }
 
 static std::shared_ptr<const AssemblyLiveSource> current_assembly_source(const std::string& path) {
@@ -125,6 +134,7 @@ struct LoadedComponent {
     // Nested sub-assembly only: each body's own content identity (its component's
     // mesh_key), aligned with bodies, so a display pass can mesh and cache per body.
     std::vector<std::string> body_mesh_keys;
+    std::size_t bytes = 0;                       // rough size, for the idle-cache budget
 };
 
 // Keyed by resolved path + exact file identity (+ current descendants for native files).
@@ -161,6 +171,32 @@ bool load_cache_removable(const LoadCacheEntry& entry) {
     catch (...) { return true; }
 }
 
+// Of a removable (so settled) entry.
+std::size_t load_cache_bytes(const LoadCacheEntry& entry) {
+    try { return entry.body.get()->bytes; }
+    catch (...) { return 0; }
+}
+
+// Caller holds g_cache_mtx. Drop the least recently used idle loads past the count or
+// byte limit. Dropping a nested assembly can make its children idle, hence the rescan.
+void trim_idle_loads() {
+    const std::size_t budget = idle_component_cache_budget();
+    for (;;) {
+        std::size_t idle_bytes = 0;
+        auto oldest = g_load_cache.end();
+        for (auto it = g_load_cache.begin(); it != g_load_cache.end(); ++it) {
+            if (!load_cache_removable(it->second)) continue;
+            idle_bytes += load_cache_bytes(it->second);
+            if (oldest == g_load_cache.end() || it->second.last_used < oldest->second.last_used)
+                oldest = it;
+        }
+        if (oldest == g_load_cache.end() ||
+            (g_load_cache.size() <= kComponentCacheLimit && idle_bytes <= budget))
+            return;
+        g_load_cache.erase(oldest);
+    }
+}
+
 // Caller holds g_cache_mtx. Keep pending single-flight loads until their
 // promises settle, even if a newer file stamp has replaced their path.
 void trim_load_cache(const std::string& path) {
@@ -181,16 +217,7 @@ void trim_load_cache(const std::string& path) {
         else
             ++it;
     }
-    while (g_load_cache.size() > kComponentCacheLimit) {
-        auto oldest = g_load_cache.end();
-        for (auto it = g_load_cache.begin(); it != g_load_cache.end(); ++it) {
-            if (!load_cache_removable(it->second)) continue;
-            if (oldest == g_load_cache.end() || it->second.last_used < oldest->second.last_used)
-                oldest = it;
-        }
-        if (oldest == g_load_cache.end()) break;
-        g_load_cache.erase(oldest);
-    }
+    trim_idle_loads();
     if (g_component_disk_states.size() > 2 * kComponentCacheLimit) {
         for (auto it = g_component_disk_states.begin(); it != g_component_disk_states.end();) {
             const bool retained = std::any_of(g_load_cache.begin(), g_load_cache.end(),
@@ -681,6 +708,14 @@ std::shared_ptr<LoadedComponent> describe_component(
             assigned_faces = compound_id;
         }
     }
+    // Surface, edges, curves and mesh of a typical face; a mesh file can hold far more in
+    // one face, so its file size counts too.
+    constexpr std::size_t kBytesPerFace = 16 * 1024;
+    lc.bytes = static_cast<std::size_t>(compound_faces.Extent()) * kBytesPerFace;
+    std::error_code ec;
+    const auto file_bytes = std::filesystem::file_size(lc.source_path, ec);
+    if (!ec) lc.bytes += static_cast<std::size_t>(file_bytes);
+    if (lc.source_document) lc.bytes += json_bytes(*lc.source_document);
     return result;
 }
 
@@ -766,9 +801,38 @@ std::string component_file_stamp(const std::string& abspath) {
 
 // Cache only the parsed source, never a traversal result: every fingerprint request
 // still stats every descendant, so edits below an unchanged assembly invalidate it.
+struct ComponentDocument {
+    std::string stamp;
+    std::shared_ptr<const json> doc;
+    std::uint64_t last_used;
+    std::size_t bytes;
+};
+std::map<std::string, ComponentDocument> g_component_documents;  // g_cache_mtx
+
+// Caller holds g_cache_mtx.
+void trim_component_documents() {
+    const std::size_t budget = idle_component_cache_budget();
+    for (;;) {
+        std::size_t idle_bytes = 0;
+        auto oldest = g_component_documents.end();
+        for (auto it = g_component_documents.begin(); it != g_component_documents.end(); ++it) {
+            // A live loaded component uses this parsed source for identity
+            // and topology. Keep it warm while that component is pinned.
+            if (it->second.doc.use_count() != 1) continue;
+            idle_bytes += it->second.bytes;
+            if (oldest == g_component_documents.end() ||
+                it->second.last_used < oldest->second.last_used)
+                oldest = it;
+        }
+        if (oldest == g_component_documents.end() ||
+            (g_component_documents.size() <= kComponentCacheLimit && idle_bytes <= budget))
+            return;
+        g_component_documents.erase(oldest);
+    }
+}
+
 std::shared_ptr<const json> component_document(const std::string& path) {
-    struct Entry { std::string stamp; std::shared_ptr<const json> doc; std::uint64_t last_used; };
-    static std::map<std::string, Entry> cache;
+    auto& cache = g_component_documents;
     static std::uint64_t clock = 0;  // protected by g_cache_mtx
     const std::string stamp = component_file_stamp(path);
     {
@@ -780,21 +844,11 @@ std::shared_ptr<const json> component_document(const std::string& path) {
         }
     }
     auto doc = std::make_shared<const json>(stepplus_read_document(path));
+    const std::size_t bytes = json_bytes(*doc);
     if (component_file_stamp(path) == stamp) {
         std::lock_guard<std::mutex> lock(g_cache_mtx);
-        cache[path] = {stamp, doc, ++clock};  // replaces the superseded stamp
-        while (cache.size() > kComponentCacheLimit) {
-            auto oldest = cache.end();
-            for (auto it = cache.begin(); it != cache.end(); ++it) {
-                // A live loaded component uses this parsed source for identity
-                // and topology. Keep it warm while that component is pinned.
-                if (it->second.doc.use_count() != 1) continue;
-                if (oldest == cache.end() || it->second.last_used < oldest->second.last_used)
-                    oldest = it;
-            }
-            if (oldest == cache.end()) break;
-            cache.erase(oldest);
-        }
+        cache[path] = {stamp, doc, ++clock, bytes};  // replaces the superseded stamp
+        trim_component_documents();
     }
     return doc;
 }
@@ -802,19 +856,30 @@ std::shared_ptr<const json> component_document(const std::string& path) {
 // stepplus_doc_hash of a component's document, memoized per file stamp: fingerprints
 // carry it so a rewrite that keeps the document (a build-state refresh) still matches.
 std::string component_document_hash(const std::string& path, const json& doc) {
-    struct Entry { std::string stamp, hash; };
+    struct Entry { std::string stamp, hash; std::uint64_t last_used; };
     static std::map<std::string, Entry> cache;  // protected by g_cache_mtx
+    static std::uint64_t clock = 0;             // protected by g_cache_mtx
+    // Entries are a few hundred bytes. Every fingerprint pass visits all components in
+    // turn, so a limit below one assembly's file count would rehash documents each pass.
+    constexpr std::size_t kHashLimit = 8192;
     const std::string stamp = component_file_stamp(path);
     {
         std::lock_guard<std::mutex> lock(g_cache_mtx);
         auto it = cache.find(path);
-        if (it != cache.end() && it->second.stamp == stamp) return it->second.hash;
+        if (it != cache.end() && it->second.stamp == stamp) {
+            it->second.last_used = ++clock;
+            return it->second.hash;
+        }
     }
     std::string hash = stepplus_doc_hash(doc);
     if (component_file_stamp(path) == stamp) {
         std::lock_guard<std::mutex> lock(g_cache_mtx);
-        if (cache.size() >= kComponentCacheLimit) cache.erase(cache.begin());
-        cache[path] = {stamp, hash};
+        cache[path] = {stamp, hash, ++clock};
+        if (cache.size() > kHashLimit)
+            cache.erase(std::min_element(cache.begin(), cache.end(),
+                [](const auto& a, const auto& b) {
+                    return a.second.last_used < b.second.last_used;
+                }));
     }
     return hash;
 }
@@ -1068,6 +1133,16 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
     }
     return fut.get();
 }
+
+}  // namespace
+
+void trim_component_caches() {
+    std::lock_guard<std::mutex> lock(g_cache_mtx);
+    trim_idle_loads();
+    trim_component_documents();
+}
+
+namespace {
 
 // ---------------------------------------------------------------- mate-ref geometry
 double bbox_diag(const std::vector<TopoDS_Shape>& bodies) {

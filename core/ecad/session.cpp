@@ -36,6 +36,7 @@
 
 namespace fs = std::filesystem;
 
+#include "doc/byte_budget.h"
 #include "ecad/autoroute.h"
 #include "ecad/container.h"
 #include "ecad/dfm.h"
@@ -716,26 +717,16 @@ json save_locked(Session& s, const std::string& path, const json& recovery,
 // trips it back to an identical object.
 std::string snapshot(const json& doc) { return doc.dump(); }
 
-// Flush bounded undo snapshots to a per-document journal.
-// Journal path: <doc_path>.ecad_journal.jsonl. Best-effort; never throws.
-static void flush_ecad_journal(const Session& s) {
-    if (s.path.empty()) return;
-    try {
-        fs::path journal = fs::u8path(s.path).replace_extension("");
-        journal += ".ecad_journal.jsonl";
-        std::ofstream fh(journal, std::ios::binary | std::ios::trunc);
-        if (!fh) return;
-        for (const auto& snap : s.undo_stack) {
-            fh << snap << "\n";  // undo_stack entries are already serialized strings
-        }
-    } catch (...) {}
+void trim_undo(std::vector<std::string>& stack) {
+    chudware::doc::trim_undo_stack(stack, kUndoLimit, chudware::doc::kUndoStackBytes,
+                                   chudware::doc::kUndoMinSteps,
+                                   [](const std::string& entry) { return entry.size(); });
 }
 
 void push_undo(Session& s) {
     s.undo_stack.push_back(snapshot(s.doc));
-    if (s.undo_stack.size() > kUndoLimit) s.undo_stack.erase(s.undo_stack.begin());
+    trim_undo(s.undo_stack);
     s.redo_stack.clear();
-    flush_ecad_journal(s);
 }
 
 // Interactive compile uses a COARSER zone-fill grid than the export path
@@ -925,6 +916,7 @@ json ecad_undo(const std::string& doc_id) {
     if (s.undo_stack.empty())
         throw OpError("invalid_op", "nothing to undo", {{"reason", "empty undo stack"}});
     s.redo_stack.push_back(snapshot(s.doc));
+    trim_undo(s.redo_stack);
     std::string snap = s.undo_stack.back();
     s.undo_stack.pop_back();
     s.doc = json::parse(snap);
@@ -939,7 +931,7 @@ json ecad_redo(const std::string& doc_id) {
     if (s.redo_stack.empty())
         throw OpError("invalid_op", "nothing to redo", {{"reason", "empty redo stack"}});
     s.undo_stack.push_back(snapshot(s.doc));
-    if (s.undo_stack.size() > kUndoLimit) s.undo_stack.erase(s.undo_stack.begin());
+    trim_undo(s.undo_stack);
     std::string snap = s.redo_stack.back();
     s.redo_stack.pop_back();
     s.doc = json::parse(snap);

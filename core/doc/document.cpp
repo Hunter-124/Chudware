@@ -531,6 +531,7 @@ static std::atomic<uint64_t> g_cc_bodies_tessellated{0};
 struct CachedBody {
     aicm::AicmBody body;  // body_id is a placeholder; the reuse site re-stamps it
     BodyInfo info;        // name is re-stamped to the reusing feature's id
+    TopoDS_Shape shape;   // keeps the TShape of the pointer key alive, so it is never reused
     // A restored checkpoint can reuse its already-encoded AICM directly. The
     // slices refer to last_result's immutable bytes, not a second 100 MB mesh.
     std::shared_ptr<const CompileResult> encoded;
@@ -553,6 +554,9 @@ struct CompileCache {
     // replaced with the surviving bodies after each compile.
     std::map<std::tuple<const void*, bool, uint64_t>,
              std::shared_ptr<const CachedBody>> body_cache;
+    // The body_cache keys a truncated compile added. The next truncated compile drops the
+    // ones it does not reuse, so editing behind the rollback bar cannot pile up meshes.
+    std::set<std::tuple<const void*, bool, uint64_t>> preview_bodies;
     // Process-unique contents stamp (compile_cache_stamp): renewed on every commit and
     // restore, copied with the struct, so an encoding of unchanged contents is reusable.
     uint64_t stamp = 0;
@@ -2524,6 +2528,7 @@ void cc_index_body_cache(CompileCache& cache, const json& doc, ::geom::DisplayQu
         const TopoDS_Shape& shape = full->shapes[i];
         if (shape.IsNull() || !shape.Location().IsIdentity() ||
             shape.Orientation() != TopAbs_FORWARD) continue;
+        restored[i]->shape = shape;
         const uint32_t number = static_cast<uint32_t>(i + 1);
         float color[3] = {0.71f, 0.76f, 0.82f}, metal = 0.0f, rough = 0.5f;
         apply_doc_appearance(doc, number, color, metal, rough);
@@ -2534,6 +2539,7 @@ void cc_index_body_cache(CompileCache& cache, const json& doc, ::geom::DisplayQu
             restored[i]);
     }
     cache.body_cache = std::move(indexed);
+    cache.preview_bodies.clear();
 }
 
 // Write mixed live and restored bodies, copying cached wire-format chunks directly.
@@ -11409,6 +11415,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto cbdy = std::make_shared<CachedBody>();
                 cbdy->body = b;  // copy the just-tessellated mesh before it is moved out
                 cbdy->info = bi;
+                cbdy->shape = shape;
                 new_body_cache.emplace(ck, std::move(cbdy));
             }
             bodies.push_back(std::move(b));
@@ -11424,10 +11431,18 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         // downstream meshes survive for the next full rebuild; a full compile still
         // replaces wholesale so discarded bodies free their meshes.
         if (active_features < n_features) {
-            for (auto& kv : new_body_cache)
+            for (const auto& key : bc->preview_bodies)
+                if (!new_body_cache.count(key)) bc->body_cache.erase(key);
+            std::set<std::tuple<const void*, bool, uint64_t>> preview;
+            for (auto& kv : new_body_cache) {
+                if (bc->preview_bodies.count(kv.first) || !bc->body_cache.count(kv.first))
+                    preview.insert(kv.first);
                 bc->body_cache.insert_or_assign(kv.first, std::move(kv.second));
+            }
+            bc->preview_bodies = std::move(preview);
         } else {
             bc->body_cache = std::move(new_body_cache);
+            bc->preview_bodies.clear();
         }
     }
 
@@ -12178,6 +12193,8 @@ std::shared_ptr<const CompileResult> compile_cache_full_result(const CompileCach
 }
 
 uint64_t compile_cache_stamp(const CompileCache& cache) { return cache.stamp; }
+
+std::size_t compile_cache_body_count(const CompileCache& cache) { return cache.body_cache.size(); }
 
 FeatureInput compile_feature_input(const json& doc, const json& env, const CompileCache* cache,
                                    ::geom::DisplayQuality quality, const std::string& feature_id) {

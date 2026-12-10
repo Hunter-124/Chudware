@@ -2877,3 +2877,47 @@ TEST_CASE("self-intersection check still rejects a self-crossing face with a col
         CHECK(ours.face_self == 1);
     }
 }
+
+// RoboArm6 forearm_upper f109 (R1.5): the corner patch the round ends in (a degree-8
+// B-spline with a collapsed pole row) and the earlier R1.5 round it runs into, sharing
+// one edge. OCCT 7.9.3's face-against-face pass walks the patch's singular row for 62-75 s
+// on this pair, so the fillet ran out its validation budget and the part lost the feature.
+TEST_CASE("self-intersection check clears a corner patch against the round it runs into") {
+    TopoDS_Shape pair;
+    BRep_Builder builder;
+    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
+                         "fixtures/fillet_corner_patch_pair.brep";
+    REQUIRE(BRepTools::Read(pair, fixture.string().c_str(), builder));
+    const auto start = std::chrono::steady_clock::now();
+    const SelfCheckOutcome out =
+        self_check<geom::SelfIntersectionChecker>(pair, std::chrono::seconds(10));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+    CHECK_FALSE(out.broke);
+    CHECK_FALSE(out.errors);
+    CHECK(out.face_self == 0);
+    CHECK(out.other == 0);
+}
+
+TEST_CASE("self-intersection check still reports a face crossing a collapsed-row patch") {
+    BRepBuilderAPI_MakePolygon square(gp_Pnt(-10, -10, 4), gp_Pnt(10, -10, 4),
+                                      gp_Pnt(10, 10, 4), gp_Pnt(-10, 10, 4), Standard_True);
+    const TopoDS_Face plane = BRepBuilderAPI_MakeFace(square.Wire(), Standard_True).Face();
+    for (const bool apex_first : {false, true}) {
+        CAPTURE(apex_first);
+        TopoDS_Compound both;
+        BRep_Builder builder;
+        builder.MakeCompound(both);
+        builder.Add(both, looped_cone(apex_first));
+        builder.Add(both, plane);
+        const SelfCheckOutcome stock =
+            self_check<BOPAlgo_CheckerSI>(both, std::chrono::seconds(30));
+        const SelfCheckOutcome ours =
+            self_check<geom::SelfIntersectionChecker>(both, std::chrono::seconds(30));
+        REQUIRE_FALSE(stock.broke);
+        REQUIRE(stock.other >= 1);
+        CHECK_FALSE(ours.broke);
+        CHECK_FALSE(ours.errors);
+        CHECK(ours.other == stock.other);
+        CHECK(ours.face_self == stock.face_self);
+    }
+}

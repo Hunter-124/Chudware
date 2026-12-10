@@ -40,6 +40,11 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_History.hxx>
+#include <gp_Trsf2d.hxx>
+#include <gp_Ax2d.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <Geom2d_Curve.hxx>
+#include <BRepTools_ReShape.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
@@ -188,6 +193,80 @@ TopoDS_Face reversed_parameter_face(const TopoDS_Face& face,
     return out;
 }
 
+// A non-periodic B-spline face with a collapsed boundary row and no closed edge: the
+// corner patches the checker re-parameterizes.
+Handle(Geom_BSplineSurface) collapsed_row_spline(const TopoDS_Face& face) {
+    const Handle(Geom_BSplineSurface) spline =
+        Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
+    if (spline.IsNull() || spline->IsUPeriodic() || spline->IsVPeriodic() ||
+        !has_collapsed_boundary_row(spline))
+        return {};
+    for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next())
+        if (BRep_Tool::IsClosed(TopoDS::Edge(e.Current()), face)) return {};
+    return spline;
+}
+
+// `face` (of a private copy, whose edges take the new pcurves) on its U-reversed surface.
+// U -> K - U mirrors the parameter plane, which turns the wires' sense, so the wires go
+// in reversed and the face's orientation flips: each edge keeps its use in the shell.
+TopoDS_Face u_reversed_copy_face(const TopoDS_Face& face) {
+    const TopLoc_Location placed = face.Location();
+    const TopoDS_Face local = TopoDS::Face(face.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD));
+    TopLoc_Location surface_location;
+    const Handle(Geom_BSplineSurface) surface =
+        Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(local, surface_location));
+    Handle(Geom_BSplineSurface) reversed = Handle(Geom_BSplineSurface)::DownCast(surface->Copy());
+    const double sum = surface->UReversedParameter(0.0);
+    reversed->UReverse();
+    gp_Trsf2d mirror;
+    mirror.SetMirror(gp_Ax2d(gp_Pnt2d(sum / 2.0, 0.0), gp_Dir2d(0.0, 1.0)));
+    BRep_Builder builder;
+    TopoDS_Face out;
+    builder.MakeFace(out, reversed, surface_location, BRep_Tool::Tolerance(local));
+    builder.NaturalRestriction(out, BRep_Tool::NaturalRestriction(local));
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(local, TopAbs_EDGE, edges);
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
+        double first = 0.0, last = 0.0;
+        const Handle(Geom2d_Curve) pcurve = BRep_Tool::CurveOnSurface(edge, local, first, last);
+        if (pcurve.IsNull()) return {};
+        builder.UpdateEdge(edge, Handle(Geom2d_Curve)::DownCast(pcurve->Transformed(mirror)), out,
+                           BRep_Tool::Tolerance(edge));
+        builder.Range(edge, out, first, last);
+    }
+    for (TopoDS_Iterator wire(local); wire.More(); wire.Next())
+        builder.Add(out, wire.Value().Reversed());
+    out.Orientation(TopAbs::Reverse(face.Orientation()));
+    out.Location(placed);
+    return out;
+}
+
+// `shape` with its corner patches on U-reversed surfaces, or `shape` itself when it has
+// none. `originals` maps each substituted face to the face of `shape` it stands for.
+TopoDS_Shape with_u_reversed_corner_patches(const TopoDS_Shape& shape,
+                                            TopTools_DataMapOfShapeShape& originals) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    std::vector<int> patches;
+    for (int i = 1; i <= faces.Extent(); ++i)
+        if (!collapsed_row_spline(TopoDS::Face(faces(i))).IsNull()) patches.push_back(i);
+    if (patches.empty()) return shape;
+    BRepBuilderAPI_Copy copy(shape, Standard_False);
+    Handle(BRepTools_ReShape) reshape = new BRepTools_ReShape;
+    std::vector<std::pair<TopoDS_Face, TopoDS_Shape>> substituted;
+    for (int i : patches) {
+        const TopoDS_Face copied = TopoDS::Face(copy.Modified(faces(i)).First());
+        const TopoDS_Face replacement = u_reversed_copy_face(copied);
+        if (replacement.IsNull()) return shape;
+        reshape->Replace(copied, replacement);
+        substituted.emplace_back(replacement, faces(i));
+    }
+    const TopoDS_Shape out = reshape->Apply(copy.Shape());
+    for (const auto& [replacement, original] : substituted) originals.Bind(replacement, original);
+    return out;
+}
+
 // One face-against-itself intersection, as BOPAlgo_CheckerSI runs it.
 struct FaceSelfCheck {
     int index = -1;
@@ -216,10 +295,17 @@ void SelfIntersectionChecker::Perform(const Message_ProgressRange& range) {
             AddError(new BOPAlgo_AlertMultipleArguments);
             return;
         }
+        TopTools_DataMapOfShapeShape originals;
+        const TopoDS_Shape argument = myArguments.First();
+        const TopoDS_Shape checked = with_u_reversed_corner_patches(argument, originals);
+        if (!checked.IsSame(argument)) {
+            myArguments.Clear();
+            myArguments.Append(checked);
+        }
         Message_ProgressScope scope(range, "Checking shape on self-intersection", 10);
         BOPAlgo_PaveFiller::Perform(scope.Next(8));
         if (UserBreak(scope)) return;
-        check_face_self_intersection(scope.Next());
+        check_face_self_intersection(scope.Next(), originals);
         Message_ProgressScope solids(scope.Next(), nullptr, 4);
         if (!HasErrors()) PerformVZ(solids.Next());
         if (!HasErrors()) PerformEZ(solids.Next());
@@ -233,8 +319,9 @@ void SelfIntersectionChecker::Perform(const Message_ProgressRange& range) {
 }
 
 // BOPAlgo_CheckerSI::CheckFaceSelfIntersection, except for faces with a collapsed pole row
-// (see the class comment).
-void SelfIntersectionChecker::check_face_self_intersection(const Message_ProgressRange& range) {
+// (see the class comment), which are checked from the argument's own face.
+void SelfIntersectionChecker::check_face_self_intersection(
+    const Message_ProgressRange& range, const TopTools_DataMapOfShapeShape& originals) {
     if (myLevelOfCheck < 5) return;
     BOPDS_MapOfPair& pairs = *const_cast<BOPDS_MapOfPair*>(&myDS->Interferences());
     pairs.Clear();
@@ -243,7 +330,9 @@ void SelfIntersectionChecker::check_face_self_intersection(const Message_Progres
     for (int i = 0; i < count; ++i) {
         const BOPDS_ShapeInfo& info = myDS->ShapeInfo(i);
         if (info.ShapeType() != TopAbs_FACE) continue;
-        const TopoDS_Face& face = TopoDS::Face(info.Shape());
+        const TopoDS_Face face = TopoDS::Face(originals.IsBound(info.Shape())
+                                                  ? originals.Find(info.Shape())
+                                                  : info.Shape());
         BRepAdaptor_Surface adaptor(face, Standard_False);
         const GeomAbs_SurfaceType type = adaptor.GetType();
         if (type == GeomAbs_Plane || type == GeomAbs_Cylinder || type == GeomAbs_Cone ||
@@ -286,7 +375,9 @@ void SelfIntersectionChecker::check_face_self_intersection(const Message_Progres
     }
     for (int i = 0; i < count; ++i) {
         if (!unfinished[i] || interfering[i]) continue;
-        const TopoDS_Face& face = TopoDS::Face(myDS->Shape(i));
+        const TopoDS_Face face = TopoDS::Face(originals.IsBound(myDS->Shape(i))
+                                                  ? originals.Find(myDS->Shape(i))
+                                                  : myDS->Shape(i));
         // An unfinished stock check stays unfinished, as in OCCT.
         if (std::any_of(checks.begin(), checks.end(), [&](const FaceSelfCheck& check) {
                 return check.index == i && check.face.IsSame(face);

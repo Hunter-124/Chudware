@@ -38,6 +38,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopTools_DataMapOfShapeShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 
 namespace geom {
@@ -76,13 +77,21 @@ bool self_check_parallel(const TopoDS_Shape& shape);
 // parameter box, which is the domain that pass uses, that is the same point set and
 // self-intersection locus without the coincident triangles, and the face is
 // rejected if either one finds a curve or point. If either one fails to finish,
-// the face gets OCCT's own check. Every other face and every other check is OCCT's.
+// the face gets OCCT's own check.
+// The face-against-face pass walks the same singular row: a 1.5 mm corner patch against
+// the fillet it runs into took 62 s on OCCT 7.9.3 and 0.2 s with the patch's U direction
+// reversed. So the check runs on a copy of the argument in which each such face sits on
+// its U-reversed surface (the same point set; pcurves mirrored, wires and face sense
+// flipped so every edge keeps its use). The face pass above still starts from the
+// original face. Every other check is OCCT's.
 class SelfIntersectionChecker : public BOPAlgo_CheckerSI {
 public:
     void Perform(const Message_ProgressRange& range = Message_ProgressRange()) override;
 
 private:
-    void check_face_self_intersection(const Message_ProgressRange& range);
+    // `originals` maps each substituted face to the argument's face.
+    void check_face_self_intersection(const Message_ProgressRange& range,
+                                      const TopTools_DataMapOfShapeShape& originals);
 };
 
 enum class FilletFailure {

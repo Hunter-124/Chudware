@@ -884,8 +884,11 @@ void note_component_load(const std::string& path, const std::string& disk_stamp,
     // consumer validates its saved state before reusing an older geometry.
 }
 
+// `stamp_bound` (optional) is set when the key names the exact disk version whose saved
+// build state failed verification (":invalid-cache:<stamp>").
 std::string component_cache_key(
-    const std::string& abspath, const std::shared_ptr<const AssemblyLiveSource>& live) {
+    const std::string& abspath, const std::shared_ptr<const AssemblyLiveSource>& live,
+    bool* stamp_bound = nullptr) {
     const std::string low = lower(abspath);
     std::string key = abspath;
     if (native_policy::recomputing_cache) key += ":verified-rebuild";
@@ -897,7 +900,10 @@ std::string component_cache_key(
         const bool is_assembly = doc->value("schema", std::string()) == "aicad.asm/1";
         if (!live && !is_assembly) {
             const std::string invalid = invalid_component_cache_stamp(abspath, doc_hash);
-            if (!invalid.empty()) key += ":invalid-cache:" + invalid;
+            if (!invalid.empty()) {
+                key += ":invalid-cache:" + invalid;
+                if (stamp_bound) *stamp_bound = true;
+            }
         }
         if (is_assembly ||
             !external_import_paths(*doc).empty()) {
@@ -1032,10 +1038,15 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
             // verification rebuild in the shared cache: a corrected cache.brep can
             // retain the same authored document hash and would otherwise keep the
             // old body (or a nested assembly containing it) alive under this key.
+            // A key bound to the failing file version is the exception: the repairing
+            // write-back gives the file a new stamp, so a new key. Until then every
+            // assembly rebuild would reread this part, and re-mesh its new topology.
             const bool unverified = lc->build_state.is_object() &&
                 lc->build_state.value("cache_trust", std::string()) == "unverified";
-            const bool cacheable = lc->error.empty() && !unverified &&
-                                   component_cache_key(abspath, current) == key;
+            bool stamp_bound = false;
+            const bool cacheable = lc->error.empty() &&
+                                   component_cache_key(abspath, current, &stamp_bound) == key &&
+                                   (!unverified || stamp_bound);
             // The source moved on during the load: these bodies have no settled identity.
             if (!cacheable) lc->content_key.clear();
             mine->set_value(lc);

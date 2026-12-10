@@ -2359,6 +2359,68 @@ TEST_CASE("cache provenance: unverified component loads do not recertify older c
     }
 }
 
+// A part whose saved build state fails verification (another machine's signature, an
+// older engine) is loaded once per file version, not on every assembly rebuild: each
+// reload had new topology, so every edit of the assembly also re-meshed it.
+TEST_CASE("cache provenance: an unverified component is loaded once per file version") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const std::string source = make_box_doc();
+    const std::string donor = make_box_doc();
+    AppearanceFiles files(source);
+    const auto leaf = files.dir / "leaf.step+";
+    const auto donor_path = files.dir / "donor.step+";
+    const std::string feature = doc_tree(donor).at("tree").at("features").at(0).at("id");
+    doc_apply_ops(donor, -1, json::array({
+        {{"op", "edit_feature"}, {"id", feature}, {"params", {{"length", 80.0}}}}
+    }), false);
+    doc_save(source, leaf.string());
+    doc_save(donor, donor_path.string());
+    REQUIRE(doc_close(source));
+    REQUIRE(doc_close(donor));
+
+    const json assembly = {{"schema", "aicad.asm/1"}, {"components", json::array({
+        {{"id", "component"}, {"fixed", true}, {"source", {{"path", leaf.string()}}},
+         {"transform", {1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                        0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0}}}
+    })}, {"mates", json::array()}};
+    auto volume = [](const AssemblyResult& result) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(result.bodies.at(0).shape_local, props);
+        return props.Mass();
+    };
+    auto trust = [](const AssemblyResult& result) {
+        return result.component_status.at(0).build_state.value("cache_trust", std::string());
+    };
+    REQUIRE(compile_assembly(assembly).bodies.size() == 1);
+
+    const auto trusted_members = zip_members(leaf);
+    auto members = trusted_members;
+    members["cache.brep"] = zip_members(donor_path).at("cache.brep");
+    members.erase("cache.provenance");
+    const auto old_time = fs::last_write_time(leaf);
+    write_zip_members(leaf, members);
+    fs::last_write_time(leaf, old_time + std::chrono::seconds(2));
+
+    const auto first = compile_assembly(assembly);
+    const auto second = compile_assembly(assembly);
+    REQUIRE(first.bodies.size() == 1);
+    REQUIRE(second.bodies.size() == 1);
+    CHECK(trust(first) == "unverified");
+    CHECK(trust(second) == "unverified");
+    CHECK(volume(second) == Approx(80.0 * 24.0 * 12.0));
+    CHECK(second.bodies[0].shape_local.TShape() == first.bodies[0].shape_local.TShape());
+
+    // The repairing write-back is a new file version: its body replaces the kept one.
+    write_zip_members(leaf, trusted_members);
+    fs::last_write_time(leaf, old_time + std::chrono::seconds(4));
+    const auto repaired = compile_assembly(assembly);
+    REQUIRE(repaired.bodies.size() == 1);
+    CHECK(trust(repaired) != "unverified");
+    CHECK(volume(repaired) == Approx(40.0 * 24.0 * 12.0));
+    CHECK(repaired.bodies[0].shape_local.TShape() != second.bodies[0].shape_local.TShape());
+}
+
 TEST_CASE("foreign admitted checkpoints reopen warm when an unrelated display header is skipped") {
     using namespace chudware::doc;
     const auto id = make_three_box_part();

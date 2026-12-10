@@ -1633,6 +1633,11 @@ void watchRevEngReconstruct(const std::string& runId) {
     // lastPoll stays at the clock epoch so the very first tick polls without waiting.
 }
 
+bool engineBootstrapped() {
+    const auto* c = engine::client();
+    return bootstrapped && c && c->connected() && c->reconnectGeneration() == bootstrapGen;
+}
+
 void engineEventsTick(AppState& st) {
     attachesThisFrame = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);

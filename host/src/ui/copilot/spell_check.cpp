@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <unordered_set>
 
 namespace ui::copilot {
@@ -121,6 +122,7 @@ std::vector<SpellRange> spellCheckWords(std::string_view utf8) {
 // ---- dictionary --------------------------------------------------------------------------------
 
 void SpellDictionary::addWordList(std::string_view text) {
+    std::vector<Entry> added;
     std::uint16_t tier = kUnranked;
     std::size_t pos = 0;
     while (pos < text.size()) {
@@ -138,12 +140,27 @@ void SpellDictionary::addWordList(std::string_view text) {
                     std::atoi(std::string(line.substr(kTier.size())).c_str()), 0, 65535);
             continue;
         }
-        entries_.push_back(Entry{normalizeWord(line), tier});
+        added.push_back(Entry{normalizeWord(line), tier});
     }
-    // Sort by word then tier, and keep the first (most common) entry of every word.
-    std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) {
-        return a.word != b.word ? a.word < b.word : a.tier < b.tier;
-    });
+    // Sort only this list by word then tier, merge it into the already sorted entries, and
+    // keep the first (most common) entry of every word. A later list never re-sorts the
+    // shipped 87k words.
+    const auto byWordThenTier = [](const Entry& a, const Entry& b) {
+        const int c = a.word.compare(b.word);
+        return c != 0 ? c < 0 : a.tier < b.tier;
+    };
+    std::sort(added.begin(), added.end(), byWordThenTier);
+    if (entries_.empty()) {
+        entries_ = std::move(added);
+    } else if (!added.empty()) {
+        std::vector<Entry> merged;
+        merged.reserve(entries_.size() + added.size());
+        std::merge(std::make_move_iterator(entries_.begin()),
+                   std::make_move_iterator(entries_.end()),
+                   std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()),
+                   std::back_inserter(merged), byWordThenTier);
+        entries_ = std::move(merged);
+    }
     entries_.erase(std::unique(entries_.begin(), entries_.end(),
                                [](const Entry& a, const Entry& b) { return a.word == b.word; }),
                    entries_.end());

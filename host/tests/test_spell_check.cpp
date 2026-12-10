@@ -7,6 +7,7 @@
 //   - wrapping punctuation and quotes never become part of the checked range
 //   - knows(): case-insensitive, typographic apostrophe, possessive on a known stem
 //   - a later word list keeps a word's more common tier
+//   - merging lists one at a time indexes exactly what one combined list does
 //   - suggestions(): one edit before two, common before rare, capitalization kept
 //   - completion: 3+ letters, conversation vocabulary before the dictionary, a finished
 //     dictionary word grows no tail, casing follows the prefix
@@ -90,6 +91,31 @@ static void testKnows() {
     CHECK(t.knows("gusset"));
 }
 
+// Merging lists one at a time indexes exactly what one combined list does: per word the most
+// common tier wins, whichever list it came from, and words added before or between stay.
+static void testMergeMatchesSingleList() {
+    const std::string a = "#tier 40\nzeta\nalpha\nmid\nfillet\nfill\n#tier 10\nbeta\n";
+    const std::string b = "#tier 20\nfillet\nalpha\ngamma\nfilling\n#tier 50\nbeta\nomega\n";
+    const std::string c = "#tier 30\nmid\nfilled\nzz\n";
+    SpellDictionary merged, single;
+    merged.addWordList(a);
+    merged.addWord("Delta", SpellDictionary::kUserTier);
+    merged.addWordList(b);
+    merged.addWordList("");
+    merged.addWordList(c);
+    single.addWordList(a + b + c);
+    single.addWord("delta", SpellDictionary::kUserTier);
+    for (const char* w : {"alpha", "beta", "gamma", "delta", "zeta", "omega", "mid", "fill",
+                          "fillet", "filled", "filling", "zz", "nope"})
+        CHECK(merged.knows(w) == single.knows(w));
+    for (const char* p : {"fil", "fill", "al", "be", "om", "mi", "z", "de", ""})
+        CHECK(merged.complete(p) == single.complete(p));
+    CHECK(merged.complete("fil") == "fillet");   // tier 20 from the second list beats 30/40
+    CHECK(merged.complete("z") == "zz");         // zz 30 beats zeta 40
+    CHECK(merged.suggestions("filet", 5) == single.suggestions("filet", 5));
+    CHECK(merged.suggestions("bta", 5) == single.suggestions("bta", 5));
+}
+
 static void testSuggestions() {
     const SpellDictionary d = smallDict();
     const auto s = d.suggestions("wrold", 5);
@@ -159,6 +185,7 @@ static void testShippedLists(const char* assetsDir) {
 int main(int argc, char** argv) {
     testTokenizer();
     testKnows();
+    testMergeMatchesSingleList();
     testSuggestions();
     testCompletion();
     if (argc > 1) testShippedLists(argv[1]);

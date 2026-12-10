@@ -8,6 +8,8 @@
 #include "ui/copilot/text_wrap.h"
 
 #include <climits>
+#include <future>
+#include <thread>
 #include <unordered_set>
 
 namespace {
@@ -15,9 +17,18 @@ namespace {
 using ui::copilot::SpellDictionary;
 using ui::copilot::SpellRange;
 
-struct ComposerSpell {
-    bool loaded = false;
+// The word lists, as read off the GUI thread.
+struct SpellLoad {
     SpellDictionary dict;
+    std::string userWordsPath;                  // "" when the shipped lists were not found
+};
+
+struct ComposerSpell {
+    bool loadStarted = false;
+    // Until the load lands `dict` stays empty, and an empty dictionary checks nothing.
+    std::future<SpellLoad> loading;
+    std::thread loader;
+    SpellDictionary dict;                       // GUI thread only
     std::string userWordsPath;                  // "Add to dictionary" words, one per line
     std::unordered_set<std::string> ignored;    // "Ignore" (lowercase), this session only
     // Completion vocabulary: the active conversation's words.
@@ -32,6 +43,10 @@ struct ComposerSpell {
     SpellRange menuRange;
     std::string menuWord;
     std::vector<std::string> menuSuggestions;
+
+    ~ComposerSpell() {
+        if (loader.joinable()) loader.join();
+    }
 };
 
 ComposerSpell& spell() {
@@ -86,21 +101,53 @@ void addUserWord(ComposerSpell& s, const std::string& word) {
     std::ofstream(s.userWordsPath, std::ios::app) << lowerAscii(word) << '\n';
 }
 
+// Reads and indexes the word lists (~87k words). Touches no shared state, so it can run on any
+// thread.
+SpellLoad loadWordLists(const std::string& assets, const std::string& userWordsPath) {
+    SpellLoad out;
+    out.dict.addWordList(slurp(assets + "/dict/en_US.txt"));
+    out.dict.addWordList(slurp(assets + "/dict/engineering.txt"));
+    if (!out.dict.empty()) {
+        out.userWordsPath = userWordsPath;
+        out.dict.addWordList("#tier " + std::to_string(SpellDictionary::kUserTier) + "\n" +
+                             slurp(userWordsPath));
+    }
+    return out;
+}
+
+void adoptWordLists(ComposerSpell& s, SpellLoad loaded, const std::string& assets) {
+    s.dict = std::move(loaded.dict);
+    s.userWordsPath = std::move(loaded.userWordsPath);
+    if (s.dict.empty())
+        std::fprintf(stderr, "[spell] word lists not found under %s/dict\n", assets.c_str());
+    s.shown.clear();   // re-check what is already typed
+}
+
 }  // namespace
 
 void composerSpellRefresh(AppState& st) {
     ComposerSpell& s = spell();
-    if (!s.loaded) {
-        s.loaded = true;
-        s.dict.addWordList(slurp(st.assets + "/dict/en_US.txt"));
-        s.dict.addWordList(slurp(st.assets + "/dict/engineering.txt"));
-        if (s.dict.empty()) {
-            std::fprintf(stderr, "[spell] word lists not found under %s/dict\n", st.assets.c_str());
-        } else {
-            s.userWordsPath = appdataAppDir() + "/spell_words.txt";
-            s.dict.addWordList("#tier " + std::to_string(SpellDictionary::kUserTier) + "\n" +
-                               slurp(s.userWordsPath));
-        }
+    if (!s.loadStarted) {
+        s.loadStarted = true;
+        const std::string userWords = appdataAppDir() + "/spell_words.txt";
+#ifdef __EMSCRIPTEN__
+        // The browser's thread pool is sized for the engine/WS workers; the preloaded MEMFS
+        // lists load in place.
+        adoptWordLists(s, loadWordLists(st.assets, userWords), st.assets);
+#else
+        // Off the GUI thread: loading on the first frame cost ~150 ms of it.
+        std::promise<SpellLoad> done;
+        s.loading = done.get_future();
+        s.loader = std::thread([done = std::move(done), assets = st.assets, userWords]() mutable {
+            done.set_value(loadWordLists(assets, userWords));
+            ui::anim::wakeLoop();
+        });
+#endif
+    }
+    if (s.loading.valid() &&
+        s.loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        adoptWordLists(s, s.loading.get(), st.assets);
+        s.loader.join();
     }
     if (st.activeConv != s.vocabConv || st.chat.size() != s.vocabMsgs) {
         s.vocabConv = st.activeConv;

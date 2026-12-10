@@ -162,6 +162,44 @@ void test_background_queries_do_not_delay_document_calls() {
     rpc.shutdown();
 }
 
+// The composer's 2 s ai_roles_get poll cold-starts hostd's service worker on first use. On the
+// document lane it held the engine bootstrap (subscribe) behind it, and the starter part with
+// it; while in flight it must count neither as interaction nor as document-lane work.
+void test_role_assignment_poll_is_background() {
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    rpc.setPrimaryCaller(&primaryOpenCall);
+    std::atomic<bool> entered{false}, release{false};
+    g_fakeCall = [&](const std::string& method, const json&, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        if (method == "ai_roles_get") {
+            entered.store(true);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        result = {{"ok", true}};
+        return true;
+    };
+    bool rolesDone = false, subscribeDone = false;
+    rpc.call("ai_roles_get", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); rolesDone = true; });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!entered.load()) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // The starter part's sync doc_new waits only for the document lane.
+    assert(rpc.busy() && !rpc.interactionBusy() && !rpc.documentLaneBusy());
+    rpc.callPrimary("subscribe", {{"doc_ids", "*"}},
+                    [&](const core::RpcResult& r) { assert(r.ok); subscribeDone = true; });
+    assert(rpc.documentLaneBusy());   // until its callback has been drained
+    drainUntil(rpc, subscribeDone);
+    assert(!rolesDone && !rpc.interactionBusy() && !rpc.documentLaneBusy() && rpc.busy());
+    release.store(true);
+    drainUntil(rpc, rolesDone);
+    assert(!rpc.busy());
+    rpc.shutdown();
+}
+
 void test_events_deliver_on_drain_thread_in_order_before_done() {
     WorkerClient w;
     core::AsyncRpc rpc(w);
@@ -1122,6 +1160,7 @@ int main() {
     test_no_event_call_passes_empty_eventfn_and_completes();
     test_mesh_reference_reads_do_not_block_interaction();
     test_background_queries_do_not_delay_document_calls();
+    test_role_assignment_poll_is_background();
     test_events_deliver_on_drain_thread_in_order_before_done();
     test_shutdown_drops_undelivered_events();
     test_mirror_async_completion_does_not_modify_another_document();

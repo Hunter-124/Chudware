@@ -38,6 +38,10 @@ namespace core {
 void engineEventsTick(AppState& st);
 // Unregister the process-wide in-process sink before GUI teardown.
 void shutdownEngineEvents();
+// Daemon mode: the current connection finished its bootstrap. Its doc_list is an engine call
+// that hostd answers only once the engine has loaded (`loading` / `engine_failed` before), so
+// this also proves the engine is ready.
+bool engineBootstrapped();
 // Resolve a non-modal external-file conflict, discarding edits only on explicit reload.
 void reloadDiskConflict(AppState& st, const std::string& docId);
 void requireDocMesh(const std::string& docId, int revision);

@@ -173,6 +173,9 @@ public:
     // Explicitly classified reference-mesh and ECAD hub reads are background; other
     // document reads, writes and unknown methods remain interaction-relevant.
     bool interactionBusy() const { return interactionPending_.load() > 0; }
+    // busy() minus the background lane. In daemon mode its queries run on their own
+    // connection and never take the WorkerClient call mutex a sync GL-thread call needs.
+    bool documentLaneBusy() const { return documentPending_.load() > 0; }
 
     // Stop the dispatch thread: drop queued + undrained work, abort the in-flight call,
     // join. Idempotent; also run by the destructor.
@@ -191,6 +194,7 @@ private:
         RpcResult res;
         bool blocksInteraction = true;
         bool primary = false;
+        bool background = false;
     };
 
     void threadMain(bool background);
@@ -219,6 +223,7 @@ private:
     std::atomic<bool> quit_{false};
     std::atomic<int> pending_{0};                   // queued + executing + undrained
     std::atomic<int> interactionPending_{0};
+    std::atomic<int> documentPending_{0};           // pending_ on the document lane
     std::atomic<void (*)()> onWake_{nullptr};
     std::atomic<PrimaryCall> primaryCall_{nullptr};
 };

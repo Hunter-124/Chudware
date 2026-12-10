@@ -2565,6 +2565,11 @@ static void ensureStarterDoc(AppState &st, bool shot) {
       // A successfully started legacy worker / in-process fallback is ready.
       s_nativeStartup.engineReady = true;
       startup_trace::mark("engine ready");
+    } else if (st.daemonEverConnected && core::engineBootstrapped()) {
+      // The bootstrap's doc_list already proved the engine loaded; a daemon_status
+      // round trip would only queue behind background-lane queries.
+      s_nativeStartup.engineReady = true;
+      startup_trace::mark("engine ready");
     } else {
       // Do not mint a part before bootstrap has checked the recovery entries.
       if (!st.daemonEverConnected)
@@ -2602,8 +2607,10 @@ static void ensureStarterDoc(AppState &st, bool shot) {
     }
   }
   // A sync mint must not queue behind another call's WorkerClient mutex.
-  // Startup metadata pollers stay deferred while startupPhase is set.
-  if (st.rpc.busy())
+  // Startup metadata pollers stay deferred while startupPhase is set. Daemon
+  // background-lane queries (cold PLM/provider reads) use their own connection
+  // and never take that mutex.
+  if (engine::daemonMode() ? st.rpc.documentLaneBusy() : st.rpc.busy())
     return;
 #endif
   static int s_readyFrame = -1;

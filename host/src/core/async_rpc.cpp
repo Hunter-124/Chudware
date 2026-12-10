@@ -17,6 +17,7 @@ bool blocksInteraction(std::string_view method, const nlohmann::json& params) {
         "fw_projects", "agent_list_models", "subscription_accounts",
         "subscription_status", "subscription_usage", "omp_auth_state",
         "omp_models_list", "omp_test_connection", "omp_runtime_status", "omp_config_get", "ai_prompt_baseline", "skills_list",
+        "ai_roles_get",
         "em_status", "sim_caps", "fw_status",
         "topology_capabilities", "omp_provider_list", "plm_timeline",
         "bench_status", "bench_categories", "doc_mesh_ref_list", "doc_mesh_ref_mesh",
@@ -117,6 +118,7 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
 #else
     const bool background = false;  // the browser build keeps one dispatch thread
 #endif
+    p->background = background;
     p->timeoutMs = timeoutMs;
     p->done = std::move(done);
     p->onEvent = std::move(onEvent);
@@ -140,6 +142,7 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
         }
         (background ? bgQueue_ : queue_).push_back(std::move(p));
         pending_.fetch_add(1);
+        if (!background) documentPending_.fetch_add(1);
         if (blocking) interactionPending_.fetch_add(1);
         // GL-thread-only by contract, so the lazy start can't race another call().
         bool& started = background ? bgThreadStarted_ : threadStarted_;
@@ -243,6 +246,7 @@ void AsyncRpc::drain() {
                          p->method.c_str());
         }
         pending_.fetch_sub(1);
+        if (!p->background) documentPending_.fetch_sub(1);
         if (p->blocksInteraction) interactionPending_.fetch_sub(1);
     }
 }
@@ -262,6 +266,7 @@ void AsyncRpc::shutdown() {
     if (thread_.joinable()) thread_.join();
     if (bgThread_.joinable()) bgThread_.join();
     pending_.store(0);
+    documentPending_.store(0);
     interactionPending_.store(0);
 }
 

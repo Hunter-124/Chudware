@@ -94,6 +94,7 @@
 #include <set>
 #include <unordered_map>
 
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -430,10 +431,12 @@ bool every_face_triangulated(const TopoDS_Shape& shape) {
     return true;
 }
 
-// Tessellate a shape in place at the requested quality so a mesh writer has a
-// triangulation to emit. The prior triangulation is cleared first so the exact
-// requested deflection is honored even if the shape was already meshed at another
-// quality (e.g. a finer dialog "estimate" preceding a coarser export).
+// Tessellate a private copy of a shape at the requested quality so a mesh writer has a
+// triangulation to emit, and return that copy. The copy starts without a mesh, so the
+// exact requested deflection is honored even if the shape was already meshed at another
+// quality (e.g. a finer dialog "estimate" preceding a coarser export). The caller's shape
+// is a document's body, possibly shared with open assemblies that read or mesh it on other
+// threads: clearing and re-meshing it in place raced them and stripped its display mesh.
 //
 // BRepMesh leaves a face with no triangles when its boundary polygon crosses itself at
 // the requested deflection: a valid sliver whose edges are nearly tangent (TBOT
@@ -441,10 +444,12 @@ bool every_face_triangulated(const TopoDS_Shape& shape) {
 // meshed at 0.003 mm). The whole shape is re-meshed finer, never one face, so shared edges
 // keep one polygon and the mesh stays watertight. Three quarter-steps reach 1/64 of
 // the request; a face still empty after that reaches the writer's own diagnostic.
-void mesh_shape(const TopoDS_Shape& shape, const TessOptions& tess = TessOptions{}) {
+TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = TessOptions{}) {
+    const TopoDS_Shape shape =
+        BRepBuilderAPI_Copy(source, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False).Shape();
     double deflection = tess.lin_deflection;
     for (int attempt = 0;; ++attempt) {
-        BRepTools::Clean(shape);
+        if (attempt > 0) BRepTools::Clean(shape);
         BRepMesh_IncrementalMesh m;
         m.SetShape(shape);
         m.ChangeParameters().Deflection = deflection;
@@ -452,7 +457,7 @@ void mesh_shape(const TopoDS_Shape& shape, const TessOptions& tess = TessOptions
         m.ChangeParameters().Angle = tess.ang_deflection;
         m.ChangeParameters().InParallel = Standard_True;
         m.Perform(new ExportMeshContext);
-        if (attempt == 3 || every_face_triangulated(shape)) return;
+        if (attempt == 3 || every_face_triangulated(shape)) return shape;
         deflection /= 4.0;
     }
 }
@@ -2358,10 +2363,10 @@ std::string sw_export_step(const std::string& src_path) {
 
 // --------------------------------------------------------------------------- mesh soup
 
-MeshData shape_to_mesh(const TopoDS_Shape& shape, const TessOptions& tess) {
+MeshData shape_to_mesh(const TopoDS_Shape& source, const TessOptions& tess) {
     MeshData mesh;
-    if (shape.IsNull()) return mesh;
-    mesh_shape(shape, tess);
+    if (source.IsNull()) return mesh;
+    const TopoDS_Shape shape = mesh_shape(source, tess);
     // Walk every face's triangulation, baking the face location and concatenating into
     // one global vertex/triangle buffer (de-dup is not needed for the count/bbox/volume
     // invariant the gate checks; OBJ/PLY readers re-weld coincident verts identically on
@@ -3973,8 +3978,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             return out;
         }
         if (fmt == "stl") {
-            mesh_shape(shape, tess);
-            const auto mesh = stl_triangulation(shape, tess.ascii);
+            const auto mesh = stl_triangulation(mesh_shape(shape, tess), tess.ascii);
             const OSD_Path destination(out.c_str());
             if (!(tess.ascii ? RWStl::WriteAscii(mesh, destination)
                              : RWStl::WriteBinary(mesh, destination)))

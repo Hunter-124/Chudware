@@ -365,6 +365,8 @@ struct Session {
     std::string published_source_path;
     long published_source_revision = -1;
     std::shared_ptr<const AssemblyLiveSource> published_source;
+    // The compile result published_source->part was copied from (capture_assembly_source).
+    std::shared_ptr<const CompileResult> published_part_origin;
     // Recovery-only source snapshots fill gaps until a live source or newer disk
     // version supersedes them; they never enter the global live-source index.
     std::shared_ptr<const AssemblyLiveSources> recovery_sources;
@@ -928,6 +930,28 @@ void erase_assembly_source_locked(const std::string& path, const std::string& id
     if (found->second.empty()) g_assembly_sources.erase(found);
 }
 
+// What an open part publishes to assemblies: its bodies on their own topology (curves,
+// surfaces and mesh shared). Assemblies read and mesh these under their own locks only,
+// while this session keeps meshing and checking its bodies in place under its lock
+// (exact_geometry_stats' BRepCheck, fit and field sampling at 0.1 mm); BRepMesh rewrites
+// each edge's polygon list in place, so shared TShapes raced and faulted. Null when a body
+// cannot be copied: the assembly then compiles the published document itself.
+std::shared_ptr<const CompileResult> assembly_part_snapshot(const CompileResult& r) {
+    auto out = std::make_shared<CompileResult>();
+    out->ok = r.ok;
+    out->statuses = r.statuses;
+    out->owner_map = r.owner_map;
+    out->shapes.reserve(r.shapes.size());
+    try {
+        for (const TopoDS_Shape& shape : r.shapes)
+            out->shapes.push_back(shape.IsNull() ? shape
+                : BRepBuilderAPI_Copy(shape, Standard_False, Standard_True).Shape());
+    } catch (const Standard_Failure&) {
+        return nullptr;
+    }
+    return out;
+}
+
 // Caller owns s.mtx. Capture only a changed committed revision or save/path
 // transition, and defer any dependent work until every document lock is released.
 void capture_assembly_source(Session& s, std::vector<std::string>& changed_paths) {
@@ -949,6 +973,7 @@ void capture_assembly_source(Session& s, std::vector<std::string>& changed_paths
         changed_paths.push_back(s.published_source_path);
         s.published_source_path.clear();
         s.published_source.reset();
+        s.published_part_origin.reset();
         s.published_source_revision = -1;
     }
     if (s.mesh_ref_only_revision == s.revision && s.dirty) {
@@ -980,6 +1005,7 @@ void capture_assembly_source(Session& s, std::vector<std::string>& changed_paths
             if (changed) changed_paths.push_back(s.published_source_path);
             s.published_source_path.clear();
             s.published_source.reset();
+            s.published_part_origin.reset();
             s.published_source_revision = -1;
         }
         return;
@@ -1004,15 +1030,22 @@ void capture_assembly_source(Session& s, std::vector<std::string>& changed_paths
     snapshot->base_file_stamp = source_file_stamp(s.file_stamp);
     snapshot->unsaved = s.dirty;
     snapshot->unverified = s.cache_trust == "unverified";
+    // This revision's bodies, copied once per compile result.
+    std::shared_ptr<const CompileResult> part;
+    const bool compiled_now = !s.is_assembly() && s.compiled && s.compiled_rev == s.revision;
+    if (compiled_now) {
+        part = s.published_source && s.published_source->part &&
+               s.published_part_origin == s.compiled
+            ? s.published_source->part : assembly_part_snapshot(*s.compiled);
+    }
     if (!content_changed) {
         snapshot->document = s.published_source->document;
-        snapshot->part = !s.is_assembly() && s.compiled && s.compiled_rev == s.revision
-            ? s.compiled : s.published_source->part;
+        snapshot->part = part ? part : s.published_source->part;
     } else {
         snapshot->document = std::make_shared<const json>(s.doc);
-        if (!s.is_assembly() && s.compiled && s.compiled_rev == s.revision)
-            snapshot->part = s.compiled;
+        snapshot->part = part;
     }
+    if (part) s.published_part_origin = s.compiled;
     {
         std::lock_guard<std::mutex> lock(g_assembly_sources_mtx);
         auto& entry = g_assembly_sources[path][s.doc_id];
@@ -8652,9 +8685,14 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
             }
             return fut.get();  // rethrows for every waiter
         };
-        // Tessellate at identity so every placement can reuse the mesh.
+        // Tessellate at identity so every placement can reuse the mesh. Component bodies come
+        // from the process-wide load cache, shared with every open assembly (each meshing at
+        // its own display quality on its own threads) and with anything that reads them; mesh
+        // a copy (mesh kept, so faces already meshed as requested are not redone) instead of
+        // rewriting their triangulation and edge polygons in place.
         auto tessellate_local = [&](const TopoDS_Shape& shape, const float color[3]) {
-            const TopoDS_Shape local_shape = shape.Located(TopLoc_Location());
+            const TopoDS_Shape local_shape = BRepBuilderAPI_Copy(
+                shape.Located(TopLoc_Location()), Standard_False, Standard_True).Shape();
             const ::geom::DisplayDeflections d =
                 ::geom::display_deflections(s.display_quality, local_shape);
             return ::geom::tessellate_body(local_shape, 0, std::string(), color, d.lin, d.ang);
@@ -19569,15 +19607,18 @@ json eval_overlap_mesh(const TopoDS_Shape& common_shape) {
             diag = std::max(1e-6, std::sqrt(dx * dx + dy * dy + dz * dz));
         }
         auto mesh_at = [&](double defl) -> json {
-            BRepTools::Clean(common_shape);
-            BRepMesh_IncrementalMesh mesher(common_shape, defl, Standard_False, 0.5,
-                                            Standard_True);
+            // The Common result shares every untouched face and edge with the components'
+            // bodies, which other assemblies read and mesh on their own threads: mesh a
+            // copy without a mesh instead of clearing and re-meshing those in place.
+            const TopoDS_Shape meshed =
+                BRepBuilderAPI_Copy(common_shape, Standard_False, Standard_False).Shape();
+            BRepMesh_IncrementalMesh mesher(meshed, defl, Standard_False, 0.5, Standard_True);
             mesher.Perform();
             json positions = json::array();
             json indices = json::array();
             std::size_t n_tris = 0;
             constexpr std::size_t kMaxTris = 50000;
-            for (TopExp_Explorer ex(common_shape, TopAbs_FACE); ex.More(); ex.Next()) {
+            for (TopExp_Explorer ex(meshed, TopAbs_FACE); ex.More(); ex.Next()) {
                 if (n_tris >= kMaxTris) break;
                 const TopoDS_Face face = TopoDS::Face(ex.Current());
                 TopLoc_Location loc;

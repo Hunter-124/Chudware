@@ -13,6 +13,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepGProp.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepTools.hxx>
@@ -527,12 +528,16 @@ void poly_hlr_fallback(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax
         bool any = false;
         for (const auto& sh : shapes) {
             if (sh.IsNull()) continue;
-            // A reasonably fine mesh so the silhouette reads smooth at common scales.
+            // A reasonably fine mesh so the silhouette reads smooth at common scales, on a
+            // private copy: the bodies belong to the document (and to any open assembly
+            // that shares them), and re-meshing them in place raced those readers.
+            TopoDS_Shape meshed = sh;
             try {
-                BRepMesh_IncrementalMesh mesher(sh, 0.1, Standard_False, 0.35, Standard_True);
+                meshed = BRepBuilderAPI_Copy(sh, Standard_False, Standard_True).Shape();
+                BRepMesh_IncrementalMesh mesher(meshed, 0.1, Standard_False, 0.35, Standard_True);
                 mesher.Perform();
             } catch (...) { /* fall through — Load anyway, it may already be meshed */ }
-            algo->Load(sh);
+            algo->Load(meshed);
             any = true;
         }
         if (!any) return;

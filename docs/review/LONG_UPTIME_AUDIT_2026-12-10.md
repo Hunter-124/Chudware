@@ -6,6 +6,37 @@ document count, and work whose cost compounds. Every item below was traced in co
 items marked ✔ were re-verified independently. Subsystems found clean are listed at the end
 so they are not re-audited.
 
+## Outcome
+
+The findings below are as first reported. Fixing them showed some to be wrong or unsafe to change;
+this section is the current state.
+
+**Fixed:** all of Tier 1 except that chat transcripts still load eagerly and keep their snapshot
+copies (item 5); autosave epoch/cutoff, orphan listing, mfg `invalidations_`; component cache
+byte budgets and document-hash eviction; ECAD/CAM undo byte budgets; `lastRemaining` on
+`remove_setup`; `g_dep_registry`; GUI run slots, DAG traces, section state, toast map, handoff
+poller; coordination boards, withheld steers, prestart cancels, MCP doc gates and native log,
+BYOK tempdir cleanup; parts-hit cache, piping/DAG/AI-VC/metrics maps, PLM compare dirs, queued
+OpenFOAM overlays, llama.cpp log. Sub-agent records are parsed once per change, never deleted.
+
+**Left alone on purpose:**
+- `state.owners`, `closedIds_`, cell-mode `connectionNonces_`/`handleOwners_`/`actors_`, mfg
+  runs/approvals/gates: each guards routing, resurrection, tenancy or audit evidence, and hostd
+  has no signal for when an entry is safe to drop.
+- ECAD/CAM global lock: no existing commit pattern to reuse, and `cam_redo` does not bump
+  `revision` (a bug to fix first), so unlocking could discard long results.
+- `.daemon-seeds/*.json` files, the KiCad symbol registry, per-call thread pools.
+- `ecad_thermal` airflow overlays (the result returns their path) and demo `metrics.top_ips`.
+
+**Findings that were wrong:**
+- `readLine` is not quadratic: it reads 16 KB only when no newline is buffered.
+- Revoked cell actors are already excluded from polling.
+- `raw_log.py` has a single production writer.
+- The hostd and CEF FNV derivations are not duplicates; they use different bases and fallbacks.
+- The simsuite `engine.*` cases were not dead; their modules had moved, and the imports now point
+  at `services.*` and core RPCs. The `diag_*` scripts work, and the Renode probes are hand-run
+  acceptance programs; all were kept.
+
 ## Tier 1 — functional cliffs and the largest compounding costs
 
 | # | Where | Problem | Fix |

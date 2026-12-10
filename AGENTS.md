@@ -58,6 +58,9 @@ scripts/testbox.py --suite agent                                 # isolated name
 scripts/testbox.py --gate                                        # full Linux gate
 ```
 
+- macOS is not a supported target for now: Windows and Linux are. Don't spend time on
+  `macos-build` CI failures, macOS testing or macOS performance, and don't let keeping
+  macOS building block a change. The macOS code paths stay in the tree untouched.
 - Verify a change with the suite(s) for the touched area (or `scripts/testbox.py`
   change-selected mode); run the full gate only before a release or when tracking down
   breakage. See [Running tests](CONTRIBUTING.md#running-tests) for isolation and the

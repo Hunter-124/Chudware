@@ -241,6 +241,9 @@ class TestWarmClearCatalogSemantics(unittest.TestCase):
         scripts/advertised_tool_audit.py then reported 29 REAL tools as NO SUCH TOOL,
         failing fast-gate on all three platforms. The audit must refuse to judge such a
         catalog instead of inventing findings.
+
+        server.py no longer imports langgraph (the dag tools load it on first run), so the
+        probe blocks numpy, which a family imports part-way through the file.
         """
         self.assertIsNone(reg.warm_import_error(),
                           "this process imported server.py cleanly")
@@ -251,8 +254,8 @@ class TestWarmClearCatalogSemantics(unittest.TestCase):
             "    def find_module(self, name, path=None):\n"
             "        return self.find_spec(name, path)\n"
             "    def find_spec(self, name, path=None, target=None):\n"
-            "        if name == 'langgraph' or name.startswith('langgraph.'):\n"
-            "            raise ModuleNotFoundError(\"No module named 'langgraph'\")\n"
+            "        if name == 'numpy' or name.startswith('numpy.'):\n"
+            "            raise ModuleNotFoundError(\"No module named 'numpy'\")\n"
             "        return None\n"
             "sys.meta_path.insert(0, Block())\n"
             "sys.argv = ['advertised_tool_audit.py']\n"
@@ -265,7 +268,7 @@ class TestWarmClearCatalogSemantics(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("PREFIX", proc.stdout)
-        self.assertIn("langgraph", proc.stdout)
+        self.assertIn("ModuleNotFoundError", proc.stdout)
         self.assertNotIn("NO SUCH TOOL", proc.stdout,
                          "a prefix catalog must produce no findings at all")
 

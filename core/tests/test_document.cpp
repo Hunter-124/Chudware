@@ -3117,6 +3117,43 @@ TEST_CASE("sweep along a helix feature -> closed coil solid (thread path)") {
 //    PROFILE. Sweeping the circle along the elbowed polyline must build one solid rod.
 //    This is the exact geometry that was failing — it proves the engine handles a
 //    cross-plane profile/path + an open multi-segment spine with sharp corners.
+TEST_CASE("sweep along a closed path starts the loop where the profile sits") {
+    // A closed rectangle on Top whose first vertex is (-10, 0), its sides authored out of
+    // order; the profile circle sits on Right at the origin, the middle of the first side,
+    // as SolidWorks allows.
+    json path;
+    path["id"] = "f1"; path["type"] = "sketch"; path["plane"] = "top";
+    path["entities"] = json::array({
+        line("e1", -10.0, 0.0, 10.0, 0.0),
+        line("e3", 10.0, 20.0, -10.0, 20.0),
+        line("e2", 10.0, 0.0, 10.0, 20.0),
+        line("e4", -10.0, 20.0, -10.0, 0.0),
+    });
+    path["constraints"] = json::array();
+    json prof;
+    prof["id"] = "f2"; prof["type"] = "sketch"; prof["plane"] = "right";
+    prof["entities"] = json::array({circle("e5", 0.0, 0.0, 1.0)});
+    prof["constraints"] = json::array();
+
+    json doc;
+    doc["features"] = json::array({
+        path, prof,
+        json{{"id", "f3"}, {"type", "sweep"}, {"profile", "f2"}, {"path", "f1"}},
+    });
+    CompileResult r = compile_document(doc, json::object());
+    for (const auto& s : r.statuses)
+        if (!s.ok) MESSAGE("feature " << s.id << " error: " << s.error);
+    REQUIRE(r.ok);
+    REQUIRE(r.body_count == 1);
+    render::DocMesh dm = parse(r);
+    REQUIRE(dm.bodies.size() == 1);
+    double lo[3], hi[3];
+    bbox(dm.bodies[0], lo, hi);
+    // A closed frame around the whole rectangle, tube radius 1.
+    CHECK((hi[0] - lo[0]) == doctest::Approx(22.0).epsilon(2e-2));
+    CHECK((hi[1] - lo[1]) == doctest::Approx(22.0).epsilon(2e-2));
+}
+
 TEST_CASE("sweep circle (Right) along an open polyline (Top) -> solid rod [user case]") {
     // f1 — the PATH: open polyline on Top, starting at the origin going -X then up.
     json path;

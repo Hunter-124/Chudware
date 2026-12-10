@@ -54,6 +54,7 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>  // sweep self-intersection validity check (Bug B3)
@@ -324,6 +325,67 @@ struct CompileCkpt {
 };
 
 // FNV-1a over a string, chainable through `seed` (h[i+1] = fnv(feature_json, h[i])).
+// A closed sweep path has no natural start: SolidWorks sweeps from wherever the profile sits
+// on the loop. The path wire starts at its first sketch vertex, so a profile on the loop
+// elsewhere is moved to the start by restarting the loop at the point nearest to it,
+// splitting that edge there. Returns the wire unchanged when it is open, the profile is
+// off the loop, or the profile already sits at the start.
+static TopoDS_Wire start_closed_path_at(const TopoDS_Wire& wire, const gp_Pnt& p,
+                                        double tol) {
+    std::vector<TopoDS_Edge> edges;
+    for (BRepTools_WireExplorer ex(wire); ex.More(); ex.Next()) edges.push_back(ex.Current());
+    if (edges.size() < 1) return wire;
+    TopoDS_Vertex v0, v1;
+    TopExp::Vertices(wire, v0, v1);
+    if (v0.IsNull() || v1.IsNull() ||
+        BRep_Tool::Pnt(v0).Distance(BRep_Tool::Pnt(v1)) > tol)
+        return wire;  // open path
+    size_t best = edges.size();
+    double best_d = tol, best_u = 0.0;
+    for (size_t i = 0; i < edges.size(); ++i) {
+        double f = 0.0, l = 0.0;
+        Handle(Geom_Curve) c = BRep_Tool::Curve(edges[i], f, l);
+        if (c.IsNull()) continue;
+        GeomAPI_ProjectPointOnCurve proj(p, c, f, l);
+        if (proj.NbPoints() > 0 && proj.LowerDistance() <= best_d) {
+            best_d = proj.LowerDistance();
+            best_u = proj.LowerDistanceParameter();
+            best = i;
+        }
+    }
+    if (best == edges.size()) return wire;  // the profile is not on the loop
+    double f = 0.0, l = 0.0;
+    Handle(Geom_Curve) c = BRep_Tool::Curve(edges[best], f, l);
+    const bool fwd = edges[best].Orientation() != TopAbs_REVERSED;
+    const double span = std::abs(l - f);
+    // Already at a vertex: start the loop at the edge leaving it.
+    const bool at_first = std::abs(best_u - (fwd ? f : l)) < 1e-9 * (1.0 + span);
+    const bool at_last = std::abs(best_u - (fwd ? l : f)) < 1e-9 * (1.0 + span);
+    std::vector<TopoDS_Edge> order;
+    auto piece = [&](double a, double b) {
+        TopoDS_Edge e = BRepBuilderAPI_MakeEdge(c, a, b).Edge();
+        if (!fwd) e.Reverse();
+        return e;
+    };
+    const size_t n = edges.size();
+    if (at_first || at_last) {
+        const size_t s0 = at_first ? best : (best + 1) % n;
+        if (s0 == 0) return wire;
+        for (size_t k = 0; k < n; ++k) order.push_back(edges[(s0 + k) % n]);
+    } else {
+        // In travel order the edge runs from (fwd ? f : l) to (fwd ? l : f).
+        order.push_back(fwd ? piece(best_u, l) : piece(f, best_u));
+        for (size_t k = 1; k < n; ++k) order.push_back(edges[(best + k) % n]);
+        order.push_back(fwd ? piece(f, best_u) : piece(best_u, l));
+    }
+    BRepBuilderAPI_MakeWire mw;
+    for (const TopoDS_Edge& e : order) {
+        mw.Add(e);
+        if (!mw.IsDone()) return wire;
+    }
+    return mw.Wire();
+}
+
 static uint64_t cc_fnv1a(const std::string& s, uint64_t seed = 1469598103934665603ULL) {
     uint64_t h = seed;
     for (unsigned char c : s) {
@@ -6240,6 +6302,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     guides.push_back(gw);
                 }
 
+                if (!sw_faces.empty()) {
+                    GProp_GProps pg;
+                    BRepGProp::SurfaceProperties(sw_faces.front(), pg);
+                    spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
+                }
                 TopoDS_Shape solid;
                 for (const TopoDS_Face& f : sw_faces) {
                     TopoDS_Shape pipe = ::geom::sweep_profile(f, spine, orient, guides);

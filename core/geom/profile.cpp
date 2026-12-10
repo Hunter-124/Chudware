@@ -21,6 +21,7 @@
 #include <GeomAPI_Interpolate.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
@@ -564,11 +565,17 @@ void nest_loops(const std::vector<Loop>& loops, std::vector<double>& area,
 // Build a wire from a loop's edges. Returns an empty (null) wire on failure.
 TopoDS_Wire make_wire(const std::vector<TopoDS_Edge>& edges) {
     if (edges.empty()) return TopoDS_Wire();
-    // Strict head-to-tail build first (exact; preserves the authored edge order).
+    // Strict head-to-tail build first (exact; preserves the authored edge order). An edge
+    // that does not join the wire so far is refused but does not stop later ones, so the
+    // result counts only if it kept every edge (a closed loop authored out of order).
     {
         BRepBuilderAPI_MakeWire mk;
         for (const TopoDS_Edge& e : edges) mk.Add(e);
-        if (mk.IsDone()) return mk.Wire();
+        if (mk.IsDone()) {
+            size_t kept = 0;
+            for (TopExp_Explorer ex(mk.Wire(), TopAbs_EDGE); ex.More(); ex.Next()) ++kept;
+            if (kept == edges.size()) return mk.Wire();
+        }
     }
     // Tolerant fallback (Bug N-3): a path that MIXES line + arc edges can leave a
     // float-noise gap between an analytic line endpoint and a trig-computed arc

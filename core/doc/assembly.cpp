@@ -905,24 +905,30 @@ std::string component_cache_key(
                 *doc, std::filesystem::path(abspath).parent_path().string());
             // A native document's hash is its identity across a save/build-state
             // rewrite. Keep non-native file stamps and all descendant identities.
+            // Repeated rows (instances of one file with one document hash) share
+            // one verdict within this key.
+            std::map<std::pair<std::string, std::string>, std::string> invalid_stamps;
             for (auto& row : sources) {
                 row.erase("live_unsaved");
                 if (row.contains("doc_hash")) {
                     const auto full = (std::filesystem::path(abspath).parent_path() /
                         std::filesystem::path(row.at("path").get<std::string>())).lexically_normal();
                     const std::string child_path = std::filesystem::absolute(full).string();
-                    try {
-                        const std::string canonical = std::filesystem::weakly_canonical(child_path).string();
-                        const auto child_live = native_policy::recomputing_cache
-                                                    ? nullptr : current_assembly_source(canonical);
-                        if (!child_live) {
-                            const std::string invalid = invalid_component_cache_stamp(
-                                child_path, row.at("doc_hash").get<std::string>());
-                            if (!invalid.empty()) row["invalid_cache_stamp"] = invalid;
+                    auto [verdict, fresh] = invalid_stamps.try_emplace(
+                        std::make_pair(child_path, row.at("doc_hash").dump()));
+                    if (fresh) {
+                        try {
+                            const std::string child_hash = row.at("doc_hash").get<std::string>();
+                            const std::string canonical = std::filesystem::weakly_canonical(child_path).string();
+                            const auto child_live = native_policy::recomputing_cache
+                                                        ? nullptr : current_assembly_source(canonical);
+                            if (!child_live)
+                                verdict->second = invalid_component_cache_stamp(child_path, child_hash);
+                        } catch (...) {
+                            verdict->second = component_file_stamp(child_path);
                         }
-                    } catch (...) {
-                        row["invalid_cache_stamp"] = component_file_stamp(child_path);
                     }
+                    if (!verdict->second.empty()) row["invalid_cache_stamp"] = verdict->second;
                     row.erase("size");
                     row.erase("mtime");
                 }
@@ -2059,6 +2065,9 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
     json fp = json::array();
     const auto root = base_dir.empty() ? std::filesystem::path()
         : std::filesystem::absolute(base_dir).lexically_normal();
+    // Instances of one source file share its stat and document identity. Both memos
+    // live for this call only: every call still observes the files on disk afresh.
+    std::map<std::string, json> stat_rows;
     auto append_path = [&](const std::string& source_path) {
         if (source_path.empty()) {
             // Keep a row for a component without a file source; compilation will
@@ -2066,16 +2075,20 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
             fp.push_back({{"path", ""}, {"size", 0}, {"mtime", 0}});
             return;
         }
-        const auto absolute = std::filesystem::absolute(source_path).lexically_normal();
-        const std::string stored = asm_fingerprint_path(absolute, root);
-        uint64_t size = 0;
-        long long mtime = 0;
-        std::error_code ec;
-        auto sz = std::filesystem::file_size(absolute, ec);
-        if (!ec) size = static_cast<uint64_t>(sz);
-        auto ft = std::filesystem::last_write_time(absolute, ec);
-        if (!ec) mtime = static_cast<long long>(ft.time_since_epoch().count());
-        fp.push_back({{"path", stored}, {"size", size}, {"mtime", mtime}});
+        auto [row, fresh] = stat_rows.try_emplace(source_path);
+        if (fresh) {
+            const auto absolute = std::filesystem::absolute(source_path).lexically_normal();
+            const std::string stored = asm_fingerprint_path(absolute, root);
+            uint64_t size = 0;
+            long long mtime = 0;
+            std::error_code ec;
+            auto sz = std::filesystem::file_size(absolute, ec);
+            if (!ec) size = static_cast<uint64_t>(sz);
+            auto ft = std::filesystem::last_write_time(absolute, ec);
+            if (!ec) mtime = static_cast<long long>(ft.time_since_epoch().count());
+            row->second = {{"path", stored}, {"size", size}, {"mtime", mtime}};
+        }
+        fp.push_back(row->second);
     };
     auto append_components = [&](const json& assembly, const std::string& directory) {
         if (assembly.contains("components") && assembly["components"].is_array())
@@ -2096,6 +2109,10 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
     // Visit each canonical file + canonical parent context once; directory aliases
     // collapse, but distinct adjacent part files remain independent dependencies.
     std::set<std::pair<std::string, std::string>> visited;
+    // Per resolved path: the identity columns its first row received. A repeated path
+    // has the same canonical file + parent context, so it is never a first visit.
+    struct Identity { bool read = false; json doc_hash; bool live_unsaved = false; };
+    std::map<std::string, Identity> identities;
     for (size_t i = 0; i < fp.size(); ++i) {
         if (fp[i].at("path") == "") continue;
         // Rows are generated above from already validated, resolved paths, not
@@ -2106,6 +2123,12 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
                 .lexically_normal().string();
         const std::string low = lower(path);
         if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) continue;
+        auto [known, fresh] = identities.try_emplace(path);
+        if (!fresh) {
+            if (known->second.read) fp[i]["doc_hash"] = known->second.doc_hash;
+            if (known->second.live_unsaved) fp[i]["live_unsaved"] = true;
+            continue;
+        }
         std::error_code ec;
         const auto canonical = std::filesystem::weakly_canonical(path, ec);
         const std::string identity = ec ? path : canonical.string();
@@ -2119,7 +2142,9 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
                                   ? current_assembly_source(identity) : nullptr;
             const auto child = live ? live->document : component_document(identity);
             fp[i]["doc_hash"] = live ? live->doc_hash : component_document_hash(identity, *child);
-            if (live && live->unsaved) fp[i]["live_unsaved"] = true;
+            known->second.read = true;
+            known->second.doc_hash = fp[i]["doc_hash"];
+            if (live && live->unsaved) fp[i]["live_unsaved"] = known->second.live_unsaved = true;
             if (first_visit)
                 append_components(*child, std::filesystem::path(path).parent_path().string());
         } catch (...) {

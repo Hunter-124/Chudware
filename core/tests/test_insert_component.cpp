@@ -1115,3 +1115,125 @@ TEST_CASE("rename renames an assembly component by its k-id") {
     CHECK(missing.find("no feature or component 'k999'") != std::string::npos);
     close_session_when_idle(did);
 }
+
+// Fingerprinting stats and hashes each source file once per call, however many
+// instances share it. Every instance row must still carry the file's current
+// identity, so a change on disk to a shared file is detected for all of them: a
+// native document edit (doc_hash), a non-native rewrite (size) and a bare touch (mtime),
+// at the top level, inside a nested sub-assembly, and through an open assembly session.
+TEST_CASE("a change to a component file shared by several instances is still detected") {
+    const fs::path dir = tmp("shared_source_instances");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    std::vector<std::string> opened;
+    struct Cleanup {
+        std::vector<std::string>& ids; fs::path dir;
+        ~Cleanup() {
+            for (const std::string& id : ids) close_session_when_idle(id);
+            doc::drain_background_tasks();
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } cleanup{opened, dir};
+    const fs::path part = dir / "part.step+";
+    const fs::path mesh = dir / "mesh.brep";
+    const fs::path nested = dir / "nested.step+";
+    const auto part_doc = [](double length) {
+        return json{{"schema", "aicad.part/1"}, {"id", "shared-part"}, {"name", "Shared"},
+                    {"units", {{"system", "MMGS"}}},
+                    {"features", json::array({
+                        {{"id", "f1"}, {"name", "Block"}, {"type", "box"}, {"suppressed", false},
+                         {"params", {{"length", length}, {"width", 10.0}, {"height", 10.0},
+                                     {"centered", false}}},
+                         {"refs", json::object()}}})}};
+    };
+    doc::stepplus_save(part_doc(10.0), part.string(), {});
+    doc::export_bodies({BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape()}, mesh.string(), "brep");
+    doc::stepplus_save(json{{"schema", "aicad.asm/1"}, {"components", json::array({
+        {{"id", "n1"}, {"fixed", true}, {"source", {{"path", "part.step+"}}}},
+        {{"id", "n2"}, {"source", {{"path", "part.step+"}}}}})}}, nested.string(), {});
+    json components = json::array();
+    for (int i = 0; i < 3; ++i)
+        components.push_back({{"id", "p" + std::to_string(i)}, {"fixed", i == 0},
+                              {"source", {{"path", "part.step+"}}}});
+    for (int i = 0; i < 3; ++i)
+        components.push_back({{"id", "m" + std::to_string(i)},
+                              {"source", {{"path", "mesh.brep"}}}});
+    components.push_back({{"id", "sub"}, {"source", {{"path", "nested.step+"}}}});
+    const json root{{"schema", "aicad.asm/1"}, {"components", components}};
+    const std::string base = dir.string();
+    // Rows: 3 part, 3 mesh, nested, then the nested assembly's 2 part instances.
+    const std::vector<std::size_t> part_rows{0, 1, 2, 7, 8}, mesh_rows{3, 4, 5};
+
+    const json before = doc::asm_component_fingerprints(root, base);
+    REQUIRE(before.size() == 9);
+    for (std::size_t i : part_rows) {
+        CHECK(before[i].at("path") == "part.step+");
+        REQUIRE(before[i].contains("doc_hash"));
+        CHECK(before[i] == before[0]);
+    }
+    for (std::size_t i : mesh_rows) {
+        CHECK(before[i].at("path") == "mesh.brep");
+        CHECK_FALSE(before[i].contains("doc_hash"));
+        CHECK(before[i] == before[3]);
+    }
+    CHECK(doc::asm_fingerprints_match(root, base, before));
+    CHECK(doc::asm_live_fingerprints_match(root, base, before));
+
+    // A native document edit: every instance of the part, top level and nested, changes.
+    doc::stepplus_save(part_doc(30.0), part.string(), {});
+    CHECK_FALSE(doc::asm_fingerprints_match(root, base, before));
+    CHECK_FALSE(doc::asm_live_fingerprints_match(root, base, before));
+    const json edited = doc::asm_component_fingerprints(root, base);
+    REQUIRE(edited.size() == 9);
+    for (std::size_t i : part_rows) CHECK(edited[i].at("doc_hash") != before[i].at("doc_hash"));
+    for (std::size_t i : mesh_rows) CHECK(edited[i] == before[i]);
+
+    // A non-native rewrite with a different size.
+    doc::export_bodies({BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape(),
+                        BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 0), 5.0, 5.0, 5.0).Shape()},
+                       mesh.string(), "brep");
+    CHECK_FALSE(doc::asm_fingerprints_match(root, base, edited));
+    const json rewritten = doc::asm_component_fingerprints(root, base);
+    for (std::size_t i : mesh_rows) CHECK(rewritten[i].at("size") != edited[i].at("size"));
+    CHECK(doc::asm_fingerprints_match(root, base, rewritten));
+
+    // A bare touch: same bytes, later mtime.
+    fs::last_write_time(mesh, fs::last_write_time(mesh) + std::chrono::seconds(5));
+    CHECK_FALSE(doc::asm_fingerprints_match(root, base, rewritten));
+    const json touched = doc::asm_component_fingerprints(root, base);
+    for (std::size_t i : mesh_rows) {
+        CHECK(touched[i].at("size") == rewritten[i].at("size"));
+        CHECK(touched[i].at("mtime") != rewritten[i].at("mtime"));
+    }
+
+    // An open assembly session: repeated edits keep matching until the shared file
+    // changes, then the next edit rebuilds every instance from the new document.
+    const std::string did = doc::doc_new("assembly", "shared_source_instances", false,
+                                         base).at("doc_id").get<std::string>();
+    opened.push_back(did);
+    json ops = json::array();
+    for (int i = 0; i < 3; ++i)
+        ops.push_back({{"op", "asm_insert_component"}, {"source", {{"path", "part.step+"}}},
+                       {"fixed", true}, {"transform", pose_tx(100.0 * i)}});
+    json r = doc::doc_apply_ops(did, -1, ops, false);
+    REQUIRE_MESSAGE(!r.contains("code"), r.dump());
+    const std::string moved = r.at("id_map").at("$2").get<std::string>();
+    doc::drain_background_tasks();  // let any build-state write-back to the part settle
+    CHECK(doc::doc_asm_source_status(did).at("status") == "current");
+    CHECK(doc::doc_bbox(did).at("max").at(0).get<double>() == doctest::Approx(230.0));
+
+    const auto stamp = fs::last_write_time(part);
+    doc::stepplus_save(part_doc(50.0), part.string(), {});
+    fs::last_write_time(part, stamp + std::chrono::seconds(2));
+    const json status = doc::doc_asm_source_status(did);
+    CHECK(status.at("status") == "stale");
+    REQUIRE(status.at("sources").size() == 3);
+    for (const json& row : status.at("sources")) CHECK(row.at("changed") == true);
+    r = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_edit_component"}, {"id", moved}, {"transform", pose_tx(300.0)}}}), false);
+    REQUIRE_MESSAGE(!r.contains("code"), r.dump());
+    CHECK(doc::doc_asm_source_status(did).at("status") == "current");
+    CHECK(doc::doc_bbox(did).at("max").at(0).get<double>() == doctest::Approx(350.0));
+}

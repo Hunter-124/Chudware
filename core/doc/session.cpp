@@ -1028,10 +1028,11 @@ void capture_assembly_source(Session& s, std::vector<std::string>& changed_paths
 void update_assembly_dependencies(const Session& s, const json& sources,
                                   const std::string& base_dir) {
     if (!s.owns_journal) return;
-    std::set<std::string> paths;
+    std::set<std::string> paths, rows;
     if (sources.is_array()) for (const auto& row : sources) {
         const std::string path = row.value("path", std::string());
-        if (path.empty()) continue;
+        // Repeated instances of one source canonicalise once.
+        if (path.empty() || !rows.insert(path).second) continue;
         auto full = std::filesystem::u8path(path);
         if (full.is_relative()) full = std::filesystem::u8path(base_dir) / full;
         paths.insert(canonical_source_path(full.string()));

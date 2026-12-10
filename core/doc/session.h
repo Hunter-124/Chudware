@@ -170,7 +170,7 @@ nlohmann::json doc_rebuild(const std::string& doc_id);  // forced rebuild, no re
 // WITHOUT recompiling or re-tessellating. Falls back to doc_rebuild's forced path when
 // the cache is cold/stale (fresh daemon restart, disabled read cache). Assembly docs
 // reuse the retained asm_result the same way. Never bumps the revision; never mutates.
-nlohmann::json doc_activate(const std::string& doc_id);
+nlohmann::json doc_activate(const std::string& doc_id, bool with_exact = true);
 bool doc_close(const std::string& doc_id);
 
 // Live source tree + equation env for an associative re-pull by a drawing / derived

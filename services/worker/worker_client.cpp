@@ -1705,6 +1705,15 @@ bool WorkerClient::callWithLiveRouting(const std::string &method,
 bool WorkerClient::call(const std::string &method, const json &params,
                         json &result, std::string &err, int timeoutMs,
                         const EventFn &onEvent) {
+  // The GUI never reads doc_activate's `exact` B-rep statistics (exact mass and
+  // bounds integration, 0.5-1.9 s on a fillet-heavy part after every edit), so
+  // every GUI activation opts out unless a caller asks for them explicitly.
+  if (method == "doc_activate" && params.is_object() &&
+      !params.contains("with_exact")) {
+    json p = params;
+    p["with_exact"] = false;
+    return call(method, p, result, err, timeoutMs, onEvent);
+  }
   static const char *tracePath = std::getenv("CHUDWARE_RPC_TRACE");
   if (!tracePath || !*tracePath)
     return callWithLiveRouting(method, params, result, err, timeoutMs, onEvent);

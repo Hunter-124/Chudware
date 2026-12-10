@@ -2365,7 +2365,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (m == "doc_rebuild")
                 return emit(chudware::doc::doc_rebuild(params.value("doc_id", std::string())), out_json, 0);
             if (m == "doc_activate")
-                return emit(chudware::doc::doc_activate(params.value("doc_id", std::string())), out_json, 0);
+                return emit(chudware::doc::doc_activate(params.value("doc_id", std::string()),
+                                                        params.value("with_exact", true)),
+                            out_json, 0);
             if (m == "doc_solve_mates")
                 return emit(chudware::doc::doc_solve_mates(
                                 params.value("doc_id", std::string()),

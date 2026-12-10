@@ -11059,7 +11059,7 @@ json doc_open_embedded(const json& document) {
 // no tessellation), so switching the GUI onto a doc the daemon already built — the shared-
 // daemon AI-audit case — costs a JSON serialize instead of a full recompile + re-tess.
 // Cold/stale cache falls back to the exact doc_rebuild body below.
-json doc_activate(const std::string& doc_id) {
+json doc_activate(const std::string& doc_id, bool with_exact) {
     DocLock lk;
     Session& s = require_session(doc_id);
     if (s.is_assembly()) {
@@ -11075,7 +11075,7 @@ json doc_activate(const std::string& doc_id) {
         return ops_response_assembly(s, json::object());
     }
     if (s.compiled && s.compiled_rev == s.revision)
-        return ops_response(s, *s.compiled, json::object(), /*with_tess=*/true);
+        return ops_response(s, *s.compiled, json::object(), /*with_tess=*/true, nullptr, with_exact);
     CompileCache* cache = inc_rebuild_enabled() ? s.compile_cache.get() : nullptr;
     try {
         refresh_sketch_external_refs(s.doc, cache, s.display_quality, &s.external_projection_cache);
@@ -11084,7 +11084,8 @@ json doc_activate(const std::string& doc_id) {
         refresh_sketch3d_external_refs(s.doc, cache, s.display_quality);
     } catch (...) { /* keep last-good ground points */ }
     CompileResult r = compile_session(s);
-    return warm_and_respond(s, std::move(r), json::object(), /*with_tess=*/true);
+    return warm_and_respond(s, std::move(r), json::object(), /*with_tess=*/true,
+                            /*restoring_cache=*/false, with_exact);
 }
 static json write_back_build_state(Session& s, const std::string& path,
                                    const NativeFileStamp& stamp, const std::string& source_hash,

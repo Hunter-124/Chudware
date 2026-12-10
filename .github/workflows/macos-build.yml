@@ -5,18 +5,12 @@
 # override, signing or packaging.
 #
 # Linux is covered by linux-gate.yml and Windows by windows-gate.yml.
+#
+# macOS is not a supported target for now (AGENTS.md), so this runs only when
+# started by hand (workflow_dispatch), not on every push.
 name: macos-build
 
 on:
-  push:
-    branches: [master]
-    paths:
-      - 'core/**'
-      - 'host/**'
-      - 'cmake/**'
-      - 'CMakeLists.txt'
-      - 'CMakePresets.json'
-      - '.github/workflows/macos-build.yml'
   workflow_dispatch:
 
 permissions:

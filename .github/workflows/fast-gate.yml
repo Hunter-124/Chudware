@@ -36,10 +36,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04, windows-2025]   # macOS is not a supported target for now (AGENTS.md)
     env:
       # check.py prints non-ASCII audit names and findings; UTF-8 mode keeps
-      # redirected output identical on all three platforms.
+      # redirected output identical on both platforms.
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
     steps:

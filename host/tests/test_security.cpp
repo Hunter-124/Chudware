@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <string>
 #include <chrono>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -11,6 +12,85 @@ namespace fs = std::filesystem;
 using namespace chudware::security;
 static void require(bool v,const char*m){if(!v){std::cerr<<"FAILED: "<<m<<'\n';std::exit(1);}}
 static void put(const fs::path&p,std::string_view s){fs::create_directories(p.parent_path());std::ofstream(p,std::ios::binary).write(s.data(),s.size());}
+#if defined(_WIN32) && defined(CHUDWARE_DEVELOPER_BUILD)
+#include <cstring>
+#include <vector>
+#include <windows.h>
+#include <nlohmann/json.hpp>
+extern "C" {
+#include "util/tweetnacl.h"
+}
+// A canonical payload manifest over (path, kind, bytes) rows, signed with the
+// developer-only dev-test-v1 key (seed 00..1f), written as manifest/signature.
+static void signedManifest(const fs::path& manifest,const fs::path& signature,
+                           const std::vector<std::array<std::string,3>>& rows){
+    nlohmann::json files=nlohmann::json::array();
+    for(const auto& r:rows)files.push_back({{"path",r[0]},{"kind",r[1]},{"size",r[2].size()},
+                                           {"sha256",payloadSha256Hex(r[2],true)},{"mode",0u}});
+    const std::string bytes=nlohmann::json{{"schema","chudware-payload-v1"},{"product","Chudware"},
+        {"version","0.0.0"},{"platform","windows"},{"arch","x86_64"},
+        {"created_at","2026-12-10T00:00:00Z"},{"key_id","dev-test-v1"},{"files",files}}.dump();
+    unsigned char sk[64];for(int i=0;i<32;++i)sk[i]=static_cast<unsigned char>(i);
+    std::memcpy(sk+32,release::findKey("dev-test-v1")->publicKey.data(),32);
+    std::string pre="chudware-payload-v1";pre.push_back('\0');pre+="dev-test-v1";pre.push_back('\0');pre+=bytes;
+    std::vector<unsigned char> sm(pre.size()+64);unsigned long long n=0;
+    crypto_sign(sm.data(),&n,reinterpret_cast<const unsigned char*>(pre.data()),pre.size(),sk);
+    static const char* k="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string b64;for(int i=0;i<64;i+=3){const unsigned v=(sm[i]<<16)|((i+1<64?sm[i+1]:0)<<8)|(i+2<64?sm[i+2]:0);
+        b64+=k[(v>>18)&63];b64+=k[(v>>12)&63];b64+=i+1<64?k[(v>>6)&63]:'=';b64+=i+2<64?k[v&63]:'=';}
+    put(manifest,bytes);put(signature,b64+"\n");
+}
+static bool writeOpenRefused(const fs::path& p){
+    const HANDLE h=CreateFileW(p.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+    if(h!=INVALID_HANDLE_VALUE){CloseHandle(h);return false;}
+    return GetLastError()==ERROR_SHARING_VIOLATION;
+}
+static bool allPinned(const IntegrityResult& r){
+    for(const auto& f:r.files)if(f.detail!="unchanged since pinned")return false;
+    return !r.files.empty();
+}
+// hostd pins what its startup check verified so worker/agent spawns skip re-hashing
+// ~1 GB. The pin must keep tamper detection intact: pinned bytes cannot change, and
+// anything a pin cannot vouch for is hashed and fails closed.
+static void pinnedPayload(const fs::path& root){
+    const fs::path m=root/"payload-manifest.v1.json",sig=root/"payload-manifest.v1.sig",exe=root/"chudware-hostd.exe";
+    const std::vector<std::array<std::string,3>> rows={{"chudware-hostd.exe","executable","HOSTD"},
+        {"lib/core.dll","library","CORE-LIBRARY"},{"res/a.txt","resource","RESOURCE"},
+        {"worker/chudware-worker.exe","worker","WORKER-BINARY"}};
+    for(const auto& r:rows)put(root/r[0],r[2]);
+    signedManifest(m,sig,rows);
+    // A user-writable mapping outlives its file handle; NTFS still refuses the
+    // deny-write open, so a pin can never be taken over bytes someone can still change.
+    {const HANDLE w=CreateFileW((root/"lib/core.dll").c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+     require(w!=INVALID_HANDLE_VALUE,"open library for a writable mapping");
+     const HANDLE map=CreateFileMappingW(w,nullptr,PAGE_READWRITE,0,0,nullptr);void* view=map?MapViewOfFile(map,FILE_MAP_WRITE,0,0,0):nullptr;
+     require(view!=nullptr,"writable view of the library");CloseHandle(map);CloseHandle(w);
+     require(!verifyPayloadManifestPinned(root,m,sig,exe).ok,"a live writable mapping blocks pinning");
+     UnmapViewOfFile(view);}
+    const auto pinned=verifyPayloadManifestPinned(root,m,sig,exe);
+    if(!pinned.ok)std::cerr<<pinned.detail<<" reason="<<integrityReasonName(pinned.reason)<<'\n';
+    require(pinned.ok,"pinned startup verification");
+    require(writeOpenRefused(root/"worker/chudware-worker.exe")&&writeOpenRefused(root/"lib/core.dll")&&writeOpenRefused(exe),"pinned rows refuse write opens");
+    require(!writeOpenRefused(root/"res/a.txt"),"resources are not pinned");
+    auto spawn=verifyPayloadManifest(root,m,sig,VerifyMode::ProtectedOperation,exe);
+    require(spawn.ok&&spawn.files.size()==3&&allPinned(spawn),"spawn check reuses every pinned row");
+    const auto full=verifyPayloadManifest(root,m,sig,VerifyMode::Full,exe);
+    require(full.ok,"full verification");for(const auto& f:full.files)require(f.detail.empty(),"full verification never reuses pins");
+    // Pins share delete, so the path can be re-pointed; the new file is hashed.
+    require(MoveFileExW((root/"worker/chudware-worker.exe").c_str(),(root/"worker/old.exe").c_str(),0)!=0,"pinned worker can be renamed away");
+    put(root/"worker/chudware-worker.exe","WORKER-BINARZ");
+    spawn=verifyPayloadManifest(root,m,sig,VerifyMode::ProtectedOperation,exe);
+    require(!spawn.ok&&spawn.reason==IntegrityReason::HashMismatch,"replaced worker is re-hashed and rejected");
+    put(root/"worker/chudware-worker.exe","WORKER-BINARY");
+    spawn=verifyPayloadManifest(root,m,sig,VerifyMode::ProtectedOperation,exe);
+    require(spawn.ok&&spawn.files.size()==3,"identical replacement accepted");
+    for(const auto& f:spawn.files)require((f.path=="worker/chudware-worker.exe")==f.detail.empty(),"only the replaced row is re-hashed");
+    // A pin vouches only for the digest it verified: a manifest row expecting other bytes is hashed.
+    auto changed=rows;changed[1][2]="CORE-LIBRARX";signedManifest(root/"other.json",root/"other.sig",changed);
+    spawn=verifyPayloadManifest(root,root/"other.json",root/"other.sig",VerifyMode::ProtectedOperation,exe);
+    require(!spawn.ok&&spawn.reason==IntegrityReason::HashMismatch,"pin never vouches for a different manifest digest");
+}
+#endif
 // Flushed stage markers so a hang or crash names the section it stopped in.
 static void stage(const char*name){std::cerr<<"stage: "<<name<<std::endl;}
 // Process-unique fixture root so concurrent or orphaned runs never share files.
@@ -65,4 +145,8 @@ require(installedPayloadRoot("/tmp/AppDir/usr/bin/chudware")==fs::path("/tmp/App
 require(installedPayloadRoot(root/"chudware")==root,"executable parent root");
 #endif
 put(root/"manifest.json","{\"product\":\"Chudware\"}\n");put(root/"manifest.sig","AAAA\n");require(verifyPayloadManifest(root,root/"manifest.json",root/"manifest.sig",VerifyMode::Full).reason==IntegrityReason::NonCanonicalManifest,"noncanonical manifest rejected");
-fs::remove_all(root);std::cout<<"security tests passed\n";}
+#if defined(_WIN32) && defined(CHUDWARE_DEVELOPER_BUILD)
+stage("pinned-payload");pinnedPayload(root/"pinned");
+#endif
+// Pinned files stay open (shared for delete) until exit, so cleanup is best effort.
+std::error_code cleanup;fs::remove_all(root,cleanup);std::cout<<"security tests passed\n";}

@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iomanip>
 #include <atomic>
+#include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <sstream>
@@ -197,6 +199,84 @@ private:
 };
 #endif
 
+#if defined(_WIN32)
+// hostd pins the payload rows it verifies at startup (verifyPayloadManifestPinned): the
+// handle each row was hashed through stays open, sharing read and delete but never write,
+// until the process exits. While it is held no process can open the file for writing, and
+// NTFS also refuses that deny-write open while a user-writable mapping of the file exists,
+// so the file keeps the bytes that were hashed. A later ProtectedOperation check in the
+// same process (every worker/agent spawn) accepts a row without re-reading it only when
+// the path still names the pinned file -- same volume, same 128-bit file ID, read live from
+// both handles -- and the re-authenticated manifest still expects the size and digest that
+// were verified. A renamed-away or replaced file, a changed manifest row, or any failed
+// query falls through to the full hash, which fails closed exactly as before. Pins live
+// in this process's memory only; nothing about them is ever written to disk.
+struct PinnedRow {
+    HANDLE handle = nullptr;
+    std::uintmax_t size = 0;
+    std::string sha256;
+};
+struct PayloadPins {
+    std::mutex mutex;
+    fs::path root;
+    std::map<std::string, PinnedRow> rows;
+};
+// Never destroyed: a spawn thread may still check pins while statics are torn down.
+PayloadPins& payloadPins() { static auto* pins = new PayloadPins; return *pins; }
+
+bool sameFile(HANDLE a, HANDLE b) {
+    FILE_ID_INFO x{}, y{};
+    return GetFileInformationByHandleEx(a, FileIdInfo, &x, sizeof x) &&
+           GetFileInformationByHandleEx(b, FileIdInfo, &y, sizeof y) &&
+           x.VolumeSerialNumber == y.VolumeSerialNumber &&
+           std::memcmp(x.FileId.Identifier, y.FileId.Identifier, sizeof x.FileId.Identifier) == 0;
+}
+
+// Only NTFS gives a file one ID for its whole life (renames included) and never reuses
+// it while the file exists; a pinned file is held open, so it always exists. FAT IDs
+// follow the directory entry and ReFS IDs can change on a move, so other volumes are
+// never pinned and every check there re-hashes.
+bool pinnableVolume(HANDLE h) {
+    wchar_t name[MAX_PATH + 1] = {};
+    return GetVolumeInformationByHandleW(h, nullptr, 0, nullptr, nullptr, nullptr, name, MAX_PATH + 1) &&
+           _wcsicmp(name, L"NTFS") == 0;
+}
+
+bool unchangedSincePinned(const fs::path& root, std::string_view rel, std::uintmax_t size,
+                          std::string_view sha256) {
+    const HANDLE now = CreateFileW((root / fs::path(std::string(rel))).c_str(), FILE_READ_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (now == INVALID_HANDLE_VALUE) return false;
+    bool same = false;
+    {
+        auto& pins = payloadPins();
+        std::lock_guard<std::mutex> lock(pins.mutex);
+        const auto it = pins.root == root ? pins.rows.find(std::string(rel)) : pins.rows.end();
+        same = it != pins.rows.end() && it->second.size == size && it->second.sha256 == sha256 &&
+               sameFile(it->second.handle, now);
+    }
+    CloseHandle(now);
+    return same;
+}
+#endif
+
+// verifyManifestEntry, plus (Windows) `pin`: when non-null and the verdict is Ok on a
+// pinnable volume, the still-open handle the bytes were hashed through moves to *pin.
+// A pinned open shares delete as well as read, so renames around a running hostd keep
+// working; it never shares write.
+FileVerdict verifyEntry(const fs::path& root,std::string_view rel,std::uintmax_t expectedSize,std::string_view expectedHash,std::uint32_t expectedMode,void** pin){FileVerdict v{false,IntegrityReason::IoError,std::string(rel),{}};if(!safePath(rel)||expectedHash.size()!=64||!std::all_of(expectedHash.begin(),expectedHash.end(),[](unsigned char c){return std::isdigit(c)||(c>='a'&&c<='f');})){v.reason=IntegrityReason::UnsafePath;v.detail="unsafe path or hash";return v;}auto path=root/fs::path(std::string(rel));
+#if defined(_WIN32)
+struct Held{HANDLE h;~Held(){if(h)CloseHandle(h);}};HANDLE fd=CreateFileW(path.c_str(),GENERIC_READ,pin?FILE_SHARE_READ|FILE_SHARE_DELETE:FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);if(fd==INVALID_HANDLE_VALUE){v.reason=IntegrityReason::MissingFile;v.detail="open failed";return v;}Held held{fd};BY_HANDLE_FILE_INFORMATION st{};if(!GetFileInformationByHandle(fd,&st)||(st.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))){v.reason=IntegrityReason::SymlinkRejected;v.detail="not regular non-reparse file";return v;}std::uintmax_t size=(static_cast<std::uintmax_t>(st.nFileSizeHigh)<<32)|st.nFileSizeLow;PayloadSha256 sha;unsigned char buf[65536];DWORD n=0;while(ReadFile(fd,buf,sizeof buf,&n,nullptr)&&n)sha.add(buf,n);std::array<unsigned char,32> d{};const std::string digest=sha.finish(d)?hex(d):std::string();
+#else
+(void)pin;int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0){v.reason=errno==ELOOP?IntegrityReason::SymlinkRejected:IntegrityReason::MissingFile;v.detail=std::strerror(errno);return v;}struct stat st{};if(::fstat(fd,&st)||!S_ISREG(st.st_mode)){::close(fd);v.reason=IntegrityReason::NotRegularFile;v.detail="not regular";return v;}std::uintmax_t size=st.st_size;if(expectedMode&&(static_cast<std::uint32_t>(st.st_mode)&0777)!=expectedMode){::close(fd);v.reason=IntegrityReason::ModeMismatch;v.detail="mode mismatch";return v;}Sha256 sha;unsigned char buf[65536];for(;;){ssize_t n=::read(fd,buf,sizeof buf);if(n>0)sha.add(buf,n);else if(n==0)break;else if(errno!=EINTR){::close(fd);v.reason=IntegrityReason::IoError;v.detail=std::strerror(errno);return v;}}::close(fd);const std::string digest=hex(sha.finish());
+#endif
+if(size!=expectedSize){v.reason=IntegrityReason::SizeMismatch;v.detail="size mismatch";return v;}if(digest.empty()){v.reason=IntegrityReason::IoError;v.detail="sha256 backend failed";return v;}if(digest!=expectedHash){v.reason=IntegrityReason::HashMismatch;v.detail="sha256 mismatch";return v;}v.ok=true;v.reason=IntegrityReason::Ok;
+#if defined(_WIN32)
+if(pin&&pinnableVolume(fd)){*pin=fd;held.h=nullptr;}
+#endif
+return v;}
+
 bool selected(std::string_view kind, VerifyMode mode, std::string_view path,
               const fs::path& executable, std::size_t resourceIndex) {
     if (mode == VerifyMode::Full) return true;
@@ -213,6 +293,7 @@ bool selected(std::string_view kind, VerifyMode mode, std::string_view path,
 
 struct PendingRow {
     std::string path;
+    std::string kind;
     std::uintmax_t size = 0;
     std::string sha256;
     std::uint32_t mode = 0;
@@ -222,10 +303,24 @@ struct PendingRow {
 // the caller still reports the FIRST failure in manifest order no matter how the
 // threads interleave. Startup mode covers ~800 MB on a packaged install; hashing it
 // on one thread cost ~2.7 s before hostd bound its socket or drew its tray icon.
-std::vector<FileVerdict> hashRows(const fs::path& root, const std::vector<PendingRow>& rows) {
+// `reusePins` lets a row still pinned by this process skip its hash; `pins`, when
+// non-null, collects the pinned handle of every verified non-resource row (else nullptr).
+std::vector<FileVerdict> hashRows(const fs::path& root, const std::vector<PendingRow>& rows,
+                                  bool reusePins, std::vector<void*>* pins) {
     std::vector<FileVerdict> out(rows.size());
+    if (pins) pins->assign(rows.size(), nullptr);
     const auto hashOne = [&](std::size_t i) {
-        out[i] = verifyManifestEntry(root, rows[i].path, rows[i].size, rows[i].sha256, rows[i].mode);
+        const PendingRow& row = rows[i];
+#if defined(_WIN32)
+        if (reusePins && unchangedSincePinned(root, row.path, row.size, row.sha256)) {
+            out[i] = {true, IntegrityReason::Ok, row.path, "unchanged since pinned"};
+            return;
+        }
+#else
+        (void)reusePins;
+#endif
+        out[i] = verifyEntry(root, row.path, row.size, row.sha256, row.mode,
+                             pins && row.kind != "resource" ? &(*pins)[i] : nullptr);
     };
     unsigned hw = std::thread::hardware_concurrency();
     if (hw == 0) hw = 1;
@@ -264,13 +359,7 @@ auto q=p.parent_path();if(q.filename()=="bin"&&q.parent_path().filename()=="usr"
 #endif
 return p.parent_path();}
 
-FileVerdict verifyManifestEntry(const fs::path& root,std::string_view rel,std::uintmax_t expectedSize,std::string_view expectedHash,std::uint32_t expectedMode){FileVerdict v{false,IntegrityReason::IoError,std::string(rel),{}};if(!safePath(rel)||expectedHash.size()!=64||!std::all_of(expectedHash.begin(),expectedHash.end(),[](unsigned char c){return std::isdigit(c)||(c>='a'&&c<='f');})){v.reason=IntegrityReason::UnsafePath;v.detail="unsafe path or hash";return v;}auto path=root/fs::path(std::string(rel));
-#if defined(_WIN32)
-HANDLE fd=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);if(fd==INVALID_HANDLE_VALUE){v.reason=IntegrityReason::MissingFile;v.detail="open failed";return v;}BY_HANDLE_FILE_INFORMATION st{};if(!GetFileInformationByHandle(fd,&st)||(st.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))){CloseHandle(fd);v.reason=IntegrityReason::SymlinkRejected;v.detail="not regular non-reparse file";return v;}std::uintmax_t size=(static_cast<std::uintmax_t>(st.nFileSizeHigh)<<32)|st.nFileSizeLow;PayloadSha256 sha;unsigned char buf[65536];DWORD n=0;while(ReadFile(fd,buf,sizeof buf,&n,nullptr)&&n)sha.add(buf,n);CloseHandle(fd);std::array<unsigned char,32> d{};const std::string digest=sha.finish(d)?hex(d):std::string();
-#else
-int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0){v.reason=errno==ELOOP?IntegrityReason::SymlinkRejected:IntegrityReason::MissingFile;v.detail=std::strerror(errno);return v;}struct stat st{};if(::fstat(fd,&st)||!S_ISREG(st.st_mode)){::close(fd);v.reason=IntegrityReason::NotRegularFile;v.detail="not regular";return v;}std::uintmax_t size=st.st_size;if(expectedMode&&(static_cast<std::uint32_t>(st.st_mode)&0777)!=expectedMode){::close(fd);v.reason=IntegrityReason::ModeMismatch;v.detail="mode mismatch";return v;}Sha256 sha;unsigned char buf[65536];for(;;){ssize_t n=::read(fd,buf,sizeof buf);if(n>0)sha.add(buf,n);else if(n==0)break;else if(errno!=EINTR){::close(fd);v.reason=IntegrityReason::IoError;v.detail=std::strerror(errno);return v;}}::close(fd);const std::string digest=hex(sha.finish());
-#endif
-if(size!=expectedSize){v.reason=IntegrityReason::SizeMismatch;v.detail="size mismatch";return v;}if(digest.empty()){v.reason=IntegrityReason::IoError;v.detail="sha256 backend failed";return v;}if(digest!=expectedHash){v.reason=IntegrityReason::HashMismatch;v.detail="sha256 mismatch";return v;}v.ok=true;v.reason=IntegrityReason::Ok;return v;}
+FileVerdict verifyManifestEntry(const fs::path& root,std::string_view rel,std::uintmax_t expectedSize,std::string_view expectedHash,std::uint32_t expectedMode){return verifyEntry(root,rel,expectedSize,expectedHash,expectedMode,nullptr);}
 
 FileVerdict verifyInstalledManifestEntry(const fs::path& executable,
                                          std::string_view relativePath,
@@ -420,9 +509,38 @@ FileVerdict verifyInstalledManifestFd(const fs::path& executable,
 }
 #endif
 
-IntegrityResult verifyPayloadManifestBytes(const fs::path& root,std::string_view manifestBytes,std::string_view signatureBytes,VerifyMode mode,const fs::path& executable){std::string bytes(manifestBytes),sigText(signatureBytes);if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");json j=json::parse(bytes,nullptr,false);if(j.is_discarded())return fail(IntegrityReason::InvalidJson,"manifest is not JSON",root);if(j.dump(-1,' ',false,json::error_handler_t::strict)!=bytes)return fail(IntegrityReason::NonCanonicalManifest,"manifest bytes are not canonical",root);if(!exact(j,{"schema","product","version","platform","arch","created_at","key_id","files"})||!j["schema"].is_string()||j["schema"].get<std::string_view>()!=kSchema||!j["product"].is_string()||j["product"].get<std::string_view>()!="Chudware"||!j["key_id"].is_string()||!j["files"].is_array())return fail(IntegrityReason::InvalidSchema,"manifest schema invalid",root);std::string keyId=j["key_id"];auto key=release::findKey(keyId);if(!key)return fail(IntegrityReason::UnknownKey,"release key untrusted",root);std::vector<unsigned char> sig;if(!decode64(sigText,sig))return fail(IntegrityReason::InvalidSignature,"signature encoding invalid",root);std::string pre(kSchema);pre.push_back('\0');pre+=keyId;pre.push_back('\0');pre+=bytes;std::vector<unsigned char> sm(64+pre.size()),opened(sm.size());std::memcpy(sm.data(),sig.data(),64);std::memcpy(sm.data()+64,pre.data(),pre.size());unsigned long long n=0;if(crypto_sign_open(opened.data(),&n,sm.data(),sm.size(),key->publicKey.data())||n!=pre.size()||std::memcmp(opened.data(),pre.data(),pre.size()))return fail(IntegrityReason::InvalidSignature,"manifest signature invalid",root);IntegrityResult result{true,IntegrityReason::Ok,root,{},{} };std::string previous;std::size_t ri=0;std::vector<PendingRow> rows;for(const auto&e:j["files"]){if(!exact(e,{"path","size","sha256","mode","kind"})||!e["path"].is_string()||!e["size"].is_number_unsigned()||!e["sha256"].is_string()||!e["mode"].is_number_unsigned()||!e["kind"].is_string())return fail(IntegrityReason::InvalidSchema,"file entry invalid",root);std::string p=e["path"],kind=e["kind"];if(!safePath(p)||(!previous.empty()&&p<=previous))return fail(IntegrityReason::UnsafePath,"paths unsafe, duplicated, or unsorted",root);previous=p;if(kind!="executable"&&kind!="library"&&kind!="worker"&&kind!="policy"&&kind!="resource")return fail(IntegrityReason::InvalidSchema,"unknown kind",root);auto i=ri;if(kind=="resource")++ri;if(!selected(kind,mode,p,executable,i))continue;rows.push_back({p,e["size"].get<std::uintmax_t>(),e["sha256"].get<std::string>(),e["mode"].get<std::uint32_t>()});}// Schema/order validation above stays strictly sequential; only the hashing fans out.
-for(const auto&v:hashRows(root,rows)){result.files.push_back(v);if(!v.ok){result.ok=false;result.reason=v.reason;result.detail=v.path+": "+v.detail;return result;}}return result;}
-IntegrityResult verifyPayloadManifest(const fs::path& root,const fs::path& manifest,const fs::path& signature,VerifyMode mode,const fs::path& executable){std::string bytes,sigText;if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");if(!readFile(manifest,bytes,16*1024*1024))return fail(IntegrityReason::ManifestMissing,"manifest unreadable",root);if(!readFile(signature,sigText,256))return fail(IntegrityReason::SignatureMissing,"signature unreadable",root);return verifyPayloadManifestBytes(root,bytes,sigText,mode,executable);}
+namespace {
+#if defined(_WIN32)
+// Adopt the handles one pinned verification collected, replacing any earlier pins, or
+// release them all when the verification failed.
+void publishPins(const fs::path& root, const std::vector<PendingRow>& rows,
+                 const std::vector<void*>& handles, bool ok) {
+    std::map<std::string, PinnedRow> adopted;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (!handles[i]) continue;
+        if (ok) adopted[rows[i].path] = {static_cast<HANDLE>(handles[i]), rows[i].size, rows[i].sha256};
+        else CloseHandle(static_cast<HANDLE>(handles[i]));
+    }
+    if (!ok) return;
+    auto& pins = payloadPins();
+    std::lock_guard<std::mutex> lock(pins.mutex);
+    for (auto& [path, row] : pins.rows) CloseHandle(row.handle);
+    pins.root = root;
+    pins.rows = std::move(adopted);
+}
+#endif
+
+IntegrityResult verifyBytes(const fs::path& root,std::string_view manifestBytes,std::string_view signatureBytes,VerifyMode mode,const fs::path& executable,bool pin){std::string bytes(manifestBytes),sigText(signatureBytes);if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");json j=json::parse(bytes,nullptr,false);if(j.is_discarded())return fail(IntegrityReason::InvalidJson,"manifest is not JSON",root);if(j.dump(-1,' ',false,json::error_handler_t::strict)!=bytes)return fail(IntegrityReason::NonCanonicalManifest,"manifest bytes are not canonical",root);if(!exact(j,{"schema","product","version","platform","arch","created_at","key_id","files"})||!j["schema"].is_string()||j["schema"].get<std::string_view>()!=kSchema||!j["product"].is_string()||j["product"].get<std::string_view>()!="Chudware"||!j["key_id"].is_string()||!j["files"].is_array())return fail(IntegrityReason::InvalidSchema,"manifest schema invalid",root);std::string keyId=j["key_id"];auto key=release::findKey(keyId);if(!key)return fail(IntegrityReason::UnknownKey,"release key untrusted",root);std::vector<unsigned char> sig;if(!decode64(sigText,sig))return fail(IntegrityReason::InvalidSignature,"signature encoding invalid",root);std::string pre(kSchema);pre.push_back('\0');pre+=keyId;pre.push_back('\0');pre+=bytes;std::vector<unsigned char> sm(64+pre.size()),opened(sm.size());std::memcpy(sm.data(),sig.data(),64);std::memcpy(sm.data()+64,pre.data(),pre.size());unsigned long long n=0;if(crypto_sign_open(opened.data(),&n,sm.data(),sm.size(),key->publicKey.data())||n!=pre.size()||std::memcmp(opened.data(),pre.data(),pre.size()))return fail(IntegrityReason::InvalidSignature,"manifest signature invalid",root);IntegrityResult result{true,IntegrityReason::Ok,root,{},{} };std::string previous;std::size_t ri=0;std::vector<PendingRow> rows;for(const auto&e:j["files"]){if(!exact(e,{"path","size","sha256","mode","kind"})||!e["path"].is_string()||!e["size"].is_number_unsigned()||!e["sha256"].is_string()||!e["mode"].is_number_unsigned()||!e["kind"].is_string())return fail(IntegrityReason::InvalidSchema,"file entry invalid",root);std::string p=e["path"],kind=e["kind"];if(!safePath(p)||(!previous.empty()&&p<=previous))return fail(IntegrityReason::UnsafePath,"paths unsafe, duplicated, or unsorted",root);previous=p;if(kind!="executable"&&kind!="library"&&kind!="worker"&&kind!="policy"&&kind!="resource")return fail(IntegrityReason::InvalidSchema,"unknown kind",root);auto i=ri;if(kind=="resource")++ri;if(!selected(kind,mode,p,executable,i))continue;rows.push_back({p,kind,e["size"].get<std::uintmax_t>(),e["sha256"].get<std::string>(),e["mode"].get<std::uint32_t>()});}// Schema/order validation above stays strictly sequential; only the hashing fans out.
+// Only a ProtectedOperation check may reuse pins: Full and Startup always re-read.
+std::vector<void*> held;for(const auto&v:hashRows(root,rows,mode==VerifyMode::ProtectedOperation,pin?&held:nullptr)){result.files.push_back(v);if(!v.ok){result.ok=false;result.reason=v.reason;result.detail=v.path+": "+v.detail;break;}}
+#if defined(_WIN32)
+if(pin)publishPins(root,rows,held,result.ok);
+#endif
+return result;}
+IntegrityResult verifyFiles(const fs::path& root,const fs::path& manifest,const fs::path& signature,VerifyMode mode,const fs::path& executable,bool pin){std::string bytes,sigText;if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");if(!readFile(manifest,bytes,16*1024*1024))return fail(IntegrityReason::ManifestMissing,"manifest unreadable",root);if(!readFile(signature,sigText,256))return fail(IntegrityReason::SignatureMissing,"signature unreadable",root);return verifyBytes(root,bytes,sigText,mode,executable,pin);}
+}
+IntegrityResult verifyPayloadManifestBytes(const fs::path& root,std::string_view manifestBytes,std::string_view signatureBytes,VerifyMode mode,const fs::path& executable){return verifyBytes(root,manifestBytes,signatureBytes,mode,executable,false);}
+IntegrityResult verifyPayloadManifest(const fs::path& root,const fs::path& manifest,const fs::path& signature,VerifyMode mode,const fs::path& executable){return verifyFiles(root,manifest,signature,mode,executable,false);}
 IntegrityResult verifyInstalledPayload(const fs::path& exe,VerifyMode mode){
 #ifdef CHUDWARE_DEVELOPER_BUILD
 return {true,IntegrityReason::DeveloperBuild,installedPayloadRoot(exe),"developer build",{}};
@@ -430,6 +548,16 @@ return {true,IntegrityReason::DeveloperBuild,installedPayloadRoot(exe),"develope
 auto root=installedPayloadRoot(exe);return verifyPayloadManifest(root,root/"payload-manifest.v1.json",root/"payload-manifest.v1.sig",mode,exe);
 #endif
 }
+#if defined(_WIN32)
+IntegrityResult verifyPayloadManifestPinned(const fs::path& root,const fs::path& manifest,const fs::path& signature,const fs::path& executable){return verifyFiles(root,manifest,signature,VerifyMode::Startup,executable,true);}
+IntegrityResult verifyInstalledPayloadPinned(const fs::path& exe){
+#ifdef CHUDWARE_DEVELOPER_BUILD
+return {true,IntegrityReason::DeveloperBuild,installedPayloadRoot(exe),"developer build",{}};
+#else
+auto root=installedPayloadRoot(exe);return verifyPayloadManifestPinned(root,root/"payload-manifest.v1.json",root/"payload-manifest.v1.sig",exe);
+#endif
+}
+#endif
 const char* integrityReasonName(IntegrityReason r)noexcept{switch(r){case IntegrityReason::Ok:return"ok";case IntegrityReason::DeveloperBuild:return"developer_build";case IntegrityReason::RootNotFound:return"root_not_found";case IntegrityReason::ManifestMissing:return"manifest_missing";case IntegrityReason::SignatureMissing:return"signature_missing";case IntegrityReason::IoError:return"io_error";case IntegrityReason::InvalidJson:return"invalid_json";case IntegrityReason::NonCanonicalManifest:return"noncanonical_manifest";case IntegrityReason::InvalidSchema:return"invalid_schema";case IntegrityReason::UnknownKey:return"unknown_key";case IntegrityReason::InvalidSignature:return"invalid_signature";case IntegrityReason::UnsafePath:return"unsafe_path";case IntegrityReason::MissingFile:return"missing_file";case IntegrityReason::NotRegularFile:return"not_regular_file";case IntegrityReason::SymlinkRejected:return"symlink_rejected";case IntegrityReason::SizeMismatch:return"size_mismatch";case IntegrityReason::HashMismatch:return"hash_mismatch";case IntegrityReason::ModeMismatch:return"mode_mismatch";}return"unknown";}
 
 std::string payloadSha256Hex(std::string_view bytes, bool portable) {

@@ -97,6 +97,19 @@ IntegrityResult verifyPayloadManifestBytes(const std::filesystem::path& root,
 IntegrityResult verifyInstalledPayload(const std::filesystem::path& executable,
                                        VerifyMode mode);
 
+#if defined(_WIN32)
+// Startup verification for a long-lived process (hostd) that also pins what it verified:
+// each hashed non-resource row on an NTFS volume stays open, write sharing denied, until
+// the process exits. Later ProtectedOperation checks in this process skip the hash of a
+// row whose path still names its pinned file and whose signed manifest row is unchanged;
+// everything else is hashed as before. A failed verification pins nothing.
+IntegrityResult verifyPayloadManifestPinned(const std::filesystem::path& root,
+                                            const std::filesystem::path& manifest,
+                                            const std::filesystem::path& signature,
+                                            const std::filesystem::path& executable);
+IntegrityResult verifyInstalledPayloadPinned(const std::filesystem::path& executable);
+#endif
+
 const char* integrityReasonName(IntegrityReason reason) noexcept;
 
 // Test seam: lowercase-hex SHA-256 of `bytes`, fed in irregular pieces. `portable`

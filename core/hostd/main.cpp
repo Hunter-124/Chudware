@@ -709,8 +709,14 @@ int main(int argc, char** argv) {
     }
 
     const std::filesystem::path executable = selfPath();
+#ifdef _WIN32
+    // Pinned: every worker/agent spawn re-checks the payload (ProtectedOperation), and
+    // without pins each check re-hashed ~1 GB the startup check had just verified.
+    const auto integrity = chudware::security::verifyInstalledPayloadPinned(executable);
+#else
     const auto integrity = chudware::security::verifyInstalledPayload(
         executable, chudware::security::VerifyMode::Startup);
+#endif
     if (!integrity.ok) {
         std::fprintf(stderr, "chudware-hostd: installed payload integrity failed (%s): %s\n",
                      chudware::security::integrityReasonName(integrity.reason),

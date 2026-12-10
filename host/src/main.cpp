@@ -772,19 +772,18 @@ int main(int argc, char** argv) {
         desktopUpdater.start();
     }
 #ifdef CHUDWARE_ENABLE_CEF
-    // GUI path always boots CEF here — before run_gui / GLFW. Chromium must own
-    // display + signal setup first; initializing after GLFW (true "lazy" first-
-    // web-surface) aborts on Linux vendor open (SIGABRT / joinable-thread
-    // terminate on the way out). Headless CEF modes above already returned.
-    // Experimental only: CHUDWARE_CEF_LAZY=1 skips cold init (CefWebView::open
-    // still calls initialize()); do not use for vendor sign-in.
-    const bool cefLazy = [] {
-        const char* v = std::getenv("CHUDWARE_CEF_LAZY");
-        return v && v[0] && v[0] != '0';
-    }();
-    // CHUDWARE_CEF_EARLY=1 remains accepted as an alias for "eager" (no-op when
-    // lazy is unset). Prefer leaving both unset for the production path.
-    if (!cefLazy) ui::cef::initialize();
+    // The GUI starts CEF on first use, not here: CefWebView::available()/open() and the
+    // vendor-session restore call ui::cef::initialize() on this same main thread, which then
+    // becomes CEF's UI thread for the external message pump. That keeps CefInitialize
+    // (Linux: ~90 ms, ~210 ms on a first run that builds CEF's fontconfig cache) off the path
+    // to the first frame. It also keeps Chromium's in-process GPU thread from starting while
+    // GLFW and ImGui create their X11 cursors: that thread probes the Vulkan ICDs for ANGLE,
+    // and unloading the NVIDIA ICD calls XCloseDisplay under the dynamic-loader lock while
+    // XCreateFontCursor holds Xlib's global lock and waits in dlopen, a startup deadlock.
+    // The SIGABRT once blamed on late init was a joinable std::thread destructor (the mesh
+    // loader, now joined). CHUDWARE_CEF_EARLY=1 restores the eager init before run_gui.
+    if (const char* early = std::getenv("CHUDWARE_CEF_EARLY"); early && early[0] && early[0] != '0')
+        ui::cef::initialize();
 #endif
     if (argc >= 2 && std::strcmp(argv[1], "--ui-screenshot") == 0) {
         // Headless UI capture. An explicit output path is optional; when omitted (the common

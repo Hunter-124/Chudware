@@ -934,11 +934,10 @@ void CefWebView::finishFrame() {
     for (auto* view : Impl::instances())
         if (view->lastDrawFrame != frame) view->setVisible(false);
 }
-// available() == "can still host a browser". Only false after a hard cold-init
-// failure — while not yet initialized (lazy path) open() may still succeed.
-// Wizard must NOT treat "not yet init" as dead, or multi-site Connect falls
-// back to desktop before CEF has a chance.
-bool CefWebView::available() const { return !cef::init_failed(); }
+// available() == "can host a browser". Every caller asks right before it opens one, on
+// the GUI thread, and the GUI starts CEF on first use (main.cpp), so start it here: a
+// failed start then still sends the wizard / OAuth flow to their desktop fallback.
+bool CefWebView::available() const { return cef::initialize(); }
 
 CefWebView::CefWebView() : impl_(std::make_unique<Impl>()) {
     cef::setWakeCallback(ui::anim::wakeLoop);
@@ -951,9 +950,7 @@ CefWebView::~CefWebView() {
 }
 
 void CefWebView::open(AppState& st, const std::string& siteOrUrl, bool isUrl) {
-    // Prefer cold-start initialize() in main (before GLFW). This is a safety
-    // net for CHUDWARE_CEF_LAZY=1 / re-open after shutdown — late init after
-    // GLFW is unsupported for vendor sign-in on Linux.
+    // The GUI initialises CEF on first use (main.cpp); this is that first use.
     if (!cef::initialize()) {
         std::lock_guard<std::mutex> lk(impl_->s->mtx);
         impl_->s->starting = false;
@@ -1065,7 +1062,8 @@ bool CefWebView::usesWorkerEmbed() const { return false; }
 void CefWebView::restoreVendorSessions(
     AppState& st,
     const std::vector<std::pair<std::string, std::vector<std::string>>>& sites) {
-    if (sites.empty() || !cef::initialized()) return;
+    // Called from the GUI thread's RPC drain, so this may be CEF's first use (main.cpp).
+    if (sites.empty() || !cef::initialize()) return;
     if (!CefCurrentlyOn(TID_UI)) {
         post_to_ui([&st, sites] { restoreVendorSessions(st, sites); });
         return;

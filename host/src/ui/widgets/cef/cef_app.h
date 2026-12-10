@@ -27,8 +27,8 @@ int execute_subprocess(int argc, char** argv);
 // the argc/argv captured by stash_args (call that first). Returns false (and
 // init_failed()==true) if CEF failed to start; CefWebView::available() then
 // reports false so the sign-in wizard falls back to desktop login. Safe to call
-// once; also the lazy-init entry — first CefWebView::open() calls this
-// if main() did not (default). Force early init with CHUDWARE_CEF_EARLY=1.
+// once; also the lazy-init entry — the GUI calls it on first use (CefWebView::
+// available()/open(), vendor-session restore). CHUDWARE_CEF_EARLY=1 forces early init.
 // persistent_global is for the daemon's private cache root, not the GUI.
 bool initialize(bool persistent_global = false);
 

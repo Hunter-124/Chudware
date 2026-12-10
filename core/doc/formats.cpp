@@ -2802,7 +2802,7 @@ void write_gltf(const std::vector<TopoDS_Shape>& bodies, const std::string& path
     Handle(TDocStd_Document) doc = new_xcaf_doc();
     Handle(XCAFDoc_ShapeTool) tool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
     for (const TopoDS_Shape& s : bodies)
-        tool->AddShape(s, /*makeAssembly=*/Standard_False);  // premeshed by export_bodies
+        tool->AddShape(s, /*makeAssembly=*/Standard_False);  // meshed copies from export_bodies
     TColStd_IndexedDataMapOfStringString file_info;
     RWGltf_CafWriter writer(path.c_str(), binary);
     // OCCT's converter describes source/destination units as metres per unit.
@@ -4003,8 +4003,14 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
         }
         if (fmt == "gltf" || fmt == "glb") {
             std::vector<TopoDS_Shape> meshed;
-            for (const TopoDS_Shape& body : source)
-                if (shape_to_mesh(body, tess).triangle_count() != 0) meshed.push_back(body);
+            for (const TopoDS_Shape& body : source) {
+                if (!body.IsNull()) {
+                    // The writer reads the triangulation off the shape, so hand it the meshed copy.
+                    const TopoDS_Shape copy = mesh_shape(body, tess);
+                    if (shape_triangulations_to_mesh(copy).triangle_count() != 0)
+                        meshed.push_back(copy);
+                }
+            }
             if (meshed.empty())
                 throw OpError("export_failed", "export: no triangles to write as " + fmt,
                               {{"path", out}, {"format", fmt}});

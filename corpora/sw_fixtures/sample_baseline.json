@@ -1,0 +1,101 @@
+{
+ "_note": "SolidWorks 2026 sample parts the native import must keep rebuilding from their own feature tree, at the volume SolidWorks measured (COM mass properties). Paths are relative to the SOLIDWORKS 2026 public documents folder (CHUDWARE_SW_SAMPLES). The parts are Dassault's and are not committed.",
+ "parts": {
+  "CAM Examples/TBM_SampleParts/TBM Metric Sample Parts/machine to the mean_mm.sldprt": {
+   "volume_mm3": 427073.231899,
+   "guards": "hole wizard, cut-extrudes, fillets; metric"
+  },
+  "samples/Simulation Examples/Dynamics/sps_transistor_d.sldprt": {
+   "volume_mm3": 2444.045115,
+   "guards": "sweep along a sketch, cuts, fillets"
+  },
+  "samples/learn/Sprinkler/Shaft (sprinkler).SLDPRT": {
+   "volume_mm3": 5617.038071,
+   "guards": "revolve, chamfers, cuts"
+  },
+  "CAM Examples/tutorial_parts/Assemblies/mill2ax_9.sldprt": {
+   "volume_mm3": 550675.842711,
+   "guards": "circular pattern, up-to boss, draft on pattern copies"
+  },
+  "CAM Examples/tutorial_parts/Mill/mill2ax_7.sldprt": {
+   "volume_mm3": 504217.559211,
+   "guards": "pattern axis, up-to boss, draft copies, a no-op sweep"
+  },
+  "CAM Examples/tutorial_parts/Mill/millp2.sldprt": {
+   "volume_mm3": 1389134.199295,
+   "guards": "bosses, cuts, hole wizard"
+  },
+  "samples/Simulation Examples/Nonlinear/nl_archwire.sldprt": {
+   "volume_mm3": 6.249883,
+   "guards": "sweep along an open 3D-ish path"
+  },
+  "samples/introsw/box.sldprt": {
+   "volume_mm3": 230500.0,
+   "guards": "shell"
+  },
+  "CAM Examples/tutorial_parts/Turn/turn2ax_3.sldprt": {
+   "volume_mm3": 670455.133661,
+   "guards": "imported base body"
+  },
+  "CAM Examples/tutorial_parts/Turn/turn2ax_2.sldprt": {
+   "volume_mm3": 670455.133661,
+   "guards": "imported base body"
+  },
+  "samples/learn/Carving Knife/Components/Right Knife Sleeve.SLDPRT": {
+   "volume_mm3": 4672.444603,
+   "guards": "mirrored derived body"
+  },
+  "CAM Examples/tutorial_parts/Turn/turn2ax_8.sldprt": {
+   "volume_mm3": 154444.439629,
+   "guards": "revolve"
+  },
+  "samples/tutorial/tolanalyst/introduction/housing.sldprt": {
+   "volume_mm3": 274839.767709,
+   "guards": "mirror, circular pattern, fillets"
+  },
+  "samples/tutorial/api/MechanicalMates/housing.sldprt": {
+   "volume_mm3": 282506.862981,
+   "guards": "patterns of features"
+  },
+  "CAM Examples/TBM_SampleParts/TBM Inch Sample Parts/adapter plate.sldprt": {
+   "volume_mm3": 10888.203713,
+   "guards": "linear and circular hole patterns; inch"
+  },
+  "CAM Examples/tutorial_parts/Mill/mill2ax_12.sldprt": {
+   "volume_mm3": 208935.066,
+   "guards": "pattern instances"
+  },
+  "CAM Examples/tutorial_parts/Mill/mill3ax_1.sldprt": {
+   "volume_mm3": 314760.643917,
+   "guards": "draft"
+  },
+  "CAM Examples/TBM_SampleParts/TBM Metric Sample Parts/ISO286/iso286 ex-1.sldprt": {
+   "volume_mm3": 777401.632202,
+   "guards": "toleranced holes"
+  },
+  "CAM Examples/TBM_SampleParts/Tutorial Parts/tbm_tutorial_2.sldprt": {
+   "volume_mm3": 777401.632202,
+   "guards": "hole wizard"
+  },
+  "samples/tutorial/api/bagel.sldprt": {
+   "volume_mm3": 323467.677951,
+   "guards": "a suppressed sweep"
+  },
+  "samples/learn/Sprinkler/Engage Spring (sprinkler).SLDPRT": {
+   "volume_mm3": 72.556184,
+   "guards": "sweep along a closed, out-of-order path"
+  },
+  "samples/learn/Sprinkler/Spring-upper bearing (sprinkler).SLDPRT": {
+   "volume_mm3": 407.368229,
+   "guards": "helix sweep; exact body wrong, SolidWorks' saved volume decides"
+  },
+  "samples/introsw/can_lid.sldprt": {
+   "volume_mm3": 14419.91028,
+   "guards": "revolved lid, fillets"
+  },
+  "CAM Examples/tutorial_parts/Turn/turn_ex2.sldprt": {
+   "volume_mm3": 286381.436873,
+   "guards": "turned part"
+  }
+ }
+}

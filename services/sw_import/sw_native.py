@@ -413,11 +413,23 @@ def handle_table(sketch_regions) -> dict:
     line (or arc) list that has the point as an end fixes the class's kind and the offset k
     between the handle's index and the segment's list position (often 1 for lines and 0 for
     arcs, but it varies from sketch to sketch). Classes not seen there (point handles) resolve
-    as points, k = 0."""
+    as points, k = 0.
+
+    A point that ends both a line and an arc votes each of its handles for both, which can tie.
+    A class written by name says its own kind, and in one archive no two tags share a kind, so
+    tags are settled most-voted first, each kind going to one tag."""
     votes: dict = {}
     for region in sketch_regions:
         _tag_votes(region, *_sketch_lists(region), votes)
-    return {cls: max(v, key=v.get) for cls, v in votes.items()}
+    out, taken = {}, set()
+    for cls, v in sorted(votes.items(), key=lambda cv: -max(cv[1].values())):
+        allowed = ({_HANDLE_CLASS.get(cls)} if isinstance(cls, str)
+                   else {"line", "arc"} - taken)
+        fit = {key: n for key, n in v.items() if key[0] in allowed}
+        out[cls] = max(fit or v, key=(fit or v).get)
+        if not isinstance(cls, str):
+            taken.add(out[cls][0])
+    return out
 
 
 def _tag_votes(region: bytes, pts: list[_Ent], lists: dict, votes: dict) -> None:
@@ -445,7 +457,8 @@ def _tag_votes(region: bytes, pts: list[_Ent], lists: dict, votes: dict) -> None
 def _resolve_class(cls, tag_kind: dict) -> tuple[str, int]:
     if cls in tag_kind:
         return tag_kind[cls]
-    kind = _HANDLE_CLASS.get(cls, "point") if isinstance(cls, str) else "point"
+    # a class named here but not read (an ellipse, a spline) is no point: it resolves to nothing
+    kind = _HANDLE_CLASS.get(cls, "other") if isinstance(cls, str) else "point"
     same = [k for kd, k in tag_kind.values() if kd == kind]
     return kind, (same[0] if same else {"line": 1}.get(kind, 0))
 
@@ -800,12 +813,13 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
 
 
 def _referenced(region: bytes, part: SWPart) -> list:
-    """The features a record selects, in its order: each reference is eight zero bytes, the
-    word a0 41 00 00 and then the FeatureManager id, matched against the features read so far.
-    Older files write the word as zeros, which zero padding can mimic, so that form is read
-    only when the marked one finds fewer than two."""
+    """The features a record selects, in its order: each reference is eight zero bytes, a
+    version word (a0 41 00 00 in older releases, 38 4a 00 00 from SolidWorks 2026) and then the
+    FeatureManager id, matched against the features read so far. Still older files write the
+    word as zeros, which zero padding can mimic, so that form is read only when the marked ones
+    find fewer than two."""
     by_id = {getattr(x, "kw_id", None): x for x in part.features}
-    for word in (rb"\xa0\x41", rb"\x00\x00"):
+    for word in (rb"(?:\xa0\x41|\x38\x4a)", rb"\x00\x00"):
         out = []
         for m in re.finditer(rb"(?=\x00{8}" + word + rb"\x00\x00(....))", region, re.S):
             x = by_id.get(struct.unpack("<I", m.group(1))[0])

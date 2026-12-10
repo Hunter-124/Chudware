@@ -2250,6 +2250,597 @@
     ],
     "volume_mm3": 7151.999999999993
    }
+  },
+  "sweep_tube.SLDPRT": {
+   "ir": {
+    "name": "sweep_tube",
+    "path": "C:\\Users\\Yakub\\Desktop\\Chudware\\corpora\\sw_fixtures\\sweep_tube.SLDPRT",
+    "is_assembly": false,
+    "features": [
+     {
+      "sw_name": "Front Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Top Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Right Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Sketch1",
+      "sw_type": "ProfileFeature",
+      "kind": "sketch",
+      "params": {},
+      "plane": {
+       "sel_type": 4,
+       "principal": "top",
+       "rot": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.0,
+        0.0
+       ],
+       "trans_mm": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "entities": [
+       {
+        "id": "e0",
+        "type": "arc",
+        "construction": false,
+        "center": [
+         30.0,
+         10.0
+        ],
+        "radius": 10.0,
+        "start": 270.0,
+        "end": 0.0,
+        "ccw": true
+       },
+       {
+        "id": "e1",
+        "type": "line",
+        "construction": false,
+        "p1": [
+         0.0,
+         0.0
+        ],
+        "p2": [
+         30.0,
+         0.0
+        ]
+       },
+       {
+        "id": "e2",
+        "type": "line",
+        "construction": false,
+        "p1": [
+         40.0,
+         10.0
+        ],
+        "p2": [
+         40.0,
+         40.0
+        ]
+       }
+      ],
+      "constraints": [
+       {
+        "type": "coincident",
+        "refs": [
+         "e1.p1"
+        ],
+        "value": null
+       },
+       {
+        "type": "tangent",
+        "refs": [
+         "e0",
+         "e2"
+        ],
+        "value": null
+       },
+       {
+        "type": "horizontal",
+        "refs": [
+         "e1"
+        ],
+        "value": null
+       },
+       {
+        "type": "vertical",
+        "refs": [
+         "e2"
+        ],
+        "value": null
+       }
+      ]
+     },
+     {
+      "sw_name": "Sketch2",
+      "sw_type": "ProfileFeature",
+      "kind": "sketch",
+      "params": {},
+      "plane": {
+       "sel_type": 4,
+       "principal": "right",
+       "rot": [
+        -0.0,
+        0.0,
+        1.0,
+        -0.0,
+        1.0,
+        0.0,
+        -1.0,
+        0.0,
+        0.0
+       ],
+       "trans_mm": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "entities": [
+       {
+        "id": "e0",
+        "type": "circle",
+        "construction": false,
+        "center": [
+         0.0,
+         0.0
+        ],
+        "radius": 3.0
+       }
+      ],
+      "constraints": [
+       {
+        "type": "coincident",
+        "refs": [
+         "e0.center"
+        ],
+        "value": null
+       }
+      ]
+     }
+    ],
+    "unsupported": [
+     {
+      "sw_name": "Sweep1",
+      "sw_type": "Sweep",
+      "reason": "unrecognised SolidWorks feature type",
+      "severity": "blocking"
+     }
+    ]
+   },
+   "mass": {
+    "volume_mm3": 2140.5922309875104,
+    "area_mm2": 1483.6101550896228,
+    "com_mm": [
+     29.36928695557426,
+     3.499639027905868e-32,
+     -10.63071304442574
+    ]
+   }
+  },
+  "helix_spring.SLDPRT": {
+   "ir": {
+    "name": "helix_spring",
+    "path": "C:\\Users\\Yakub\\Desktop\\Chudware\\corpora\\sw_fixtures\\helix_spring.SLDPRT",
+    "is_assembly": false,
+    "features": [
+     {
+      "sw_name": "Front Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Top Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Right Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Sketch1",
+      "sw_type": "ProfileFeature",
+      "kind": "sketch",
+      "params": {},
+      "plane": {
+       "sel_type": 4,
+       "principal": "top",
+       "rot": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.0,
+        0.0
+       ],
+       "trans_mm": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "entities": [
+       {
+        "id": "e0",
+        "type": "circle",
+        "construction": false,
+        "center": [
+         0.0,
+         0.0
+        ],
+        "radius": 10.0
+       }
+      ],
+      "constraints": [
+       {
+        "type": "coincident",
+        "refs": [
+         "e0.center"
+        ],
+        "value": null
+       }
+      ]
+     },
+     {
+      "sw_name": "Plane1",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Sketch2",
+      "sw_type": "ProfileFeature",
+      "kind": "sketch",
+      "params": {},
+      "plane": {
+       "sel_type": 4,
+       "principal": "right",
+       "rot": [
+        0.0,
+        -0.063533,
+        0.99798,
+        0.0,
+        0.99798,
+        0.063533,
+        -1.0,
+        0.0,
+        0.0
+       ],
+       "trans_mm": [
+        10.0,
+        0.0,
+        -0.0
+       ]
+      },
+      "entities": [
+       {
+        "id": "e0",
+        "type": "circle",
+        "construction": false,
+        "center": [
+         0.0,
+         0.0
+        ],
+        "radius": 1.0
+       }
+      ],
+      "constraints": [
+       {
+        "type": "coincident",
+        "refs": [
+         "e0.center"
+        ],
+        "value": null
+       }
+      ]
+     }
+    ],
+    "unsupported": [
+     {
+      "sw_name": "Helix/Spiral1",
+      "sw_type": "Helix",
+      "reason": "unrecognised SolidWorks feature type",
+      "severity": "blocking"
+     },
+     {
+      "sw_name": "Sweep1",
+      "sw_type": "Sweep",
+      "reason": "unrecognised SolidWorks feature type",
+      "severity": "blocking"
+     }
+    ]
+   },
+   "mass": {
+    "volume_mm3": 593.246819327227,
+    "area_mm2": 1192.821800440713,
+    "com_mm": [
+     0.002257636361510127,
+     6.000022902205554,
+     0.0010843200381404146
+    ]
+   }
+  },
+  "revolve_groove.SLDPRT": {
+   "ir": {
+    "name": "revolve_groove",
+    "path": "C:\\Users\\Yakub\\Desktop\\Chudware\\corpora\\sw_fixtures\\revolve_groove.SLDPRT",
+    "is_assembly": false,
+    "features": [
+     {
+      "sw_name": "Front Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Top Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Right Plane",
+      "sw_type": "RefPlane",
+      "kind": "plane",
+      "params": {}
+     },
+     {
+      "sw_name": "Sketch1",
+      "sw_type": "ProfileFeature",
+      "kind": "sketch",
+      "params": {},
+      "plane": {
+       "sel_type": 4,
+       "principal": "top",
+       "rot": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.0,
+        0.0
+       ],
+       "trans_mm": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "entities": [
+       {
+        "id": "e0",
+        "type": "circle",
+        "construction": false,
+        "center": [
+         0.0,
+         0.0
+        ],
+        "radius": 20.0
+       }
+      ],
+      "constraints": [
+       {
+        "type": "coincident",
+        "refs": [
+         "e0.center"
+        ],
+        "value": null
+       }
+      ]
+     },
+     {
+      "sw_name": "Boss-Extrude1",
+      "sw_type": "Extrusion",
+      "kind": "extrude",
+      "params": {
+       "end": "blind",
+       "depth": 40.0,
+       "reversed": false
+      },
+      "dims": [
+       {
+        "name": "D1@Boss-Extrude1@revolve_groove.Part",
+        "value": 40.0
+       }
+      ]
+     },
+     {
+      "sw_name": "Sketch2",
+      "sw_type": "ProfileFeature",
+      "kind": "sketch",
+      "params": {},
+      "plane": {
+       "sel_type": 4,
+       "principal": "front",
+       "rot": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ],
+       "trans_mm": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "entities": [
+       {
+        "id": "e0",
+        "type": "line",
+        "construction": true,
+        "p1": [
+         0.0,
+         -10.0
+        ],
+        "p2": [
+         0.0,
+         50.0
+        ]
+       },
+       {
+        "id": "e1",
+        "type": "line",
+        "construction": false,
+        "p1": [
+         17.0,
+         18.0
+        ],
+        "p2": [
+         21.0,
+         18.0
+        ]
+       },
+       {
+        "id": "e2",
+        "type": "line",
+        "construction": false,
+        "p1": [
+         21.0,
+         18.0
+        ],
+        "p2": [
+         21.0,
+         22.0
+        ]
+       },
+       {
+        "id": "e3",
+        "type": "line",
+        "construction": false,
+        "p1": [
+         21.0,
+         22.0
+        ],
+        "p2": [
+         17.0,
+         22.0
+        ]
+       },
+       {
+        "id": "e4",
+        "type": "line",
+        "construction": false,
+        "p1": [
+         17.0,
+         22.0
+        ],
+        "p2": [
+         17.0,
+         18.0
+        ]
+       }
+      ],
+      "constraints": [
+       {
+        "type": "coincident",
+        "refs": [
+         "e0"
+        ],
+        "value": null
+       },
+       {
+        "type": "vertical",
+        "refs": [
+         "e0"
+        ],
+        "value": null
+       },
+       {
+        "type": "horizontal",
+        "refs": [
+         "e1"
+        ],
+        "value": null
+       },
+       {
+        "type": "vertical",
+        "refs": [
+         "e2"
+        ],
+        "value": null
+       },
+       {
+        "type": "horizontal",
+        "refs": [
+         "e3"
+        ],
+        "value": null
+       },
+       {
+        "type": "vertical",
+        "refs": [
+         "e4"
+        ],
+        "value": null
+       }
+      ]
+     },
+     {
+      "sw_name": "Cut-Revolve1",
+      "sw_type": "RevCut",
+      "kind": "revolve",
+      "params": {
+       "mode": "cut",
+       "angle_deg": 360.0
+      },
+      "dims": [
+       {
+        "name": "D1@Cut-Revolve1@revolve_groove.Part",
+        "value": 6283.185307
+       }
+      ]
+     }
+    ],
+    "unsupported": []
+   },
+   "mass": {
+    "volume_mm3": 48870.61531924283,
+    "area_mm2": 8161.857714026284,
+    "com_mm": [
+     -6.93286091628791e-17,
+     19.999999999999996,
+     -1.064176487401061e-15
+    ]
+   }
   }
  }
 }

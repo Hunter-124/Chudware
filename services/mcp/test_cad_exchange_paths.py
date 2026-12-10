@@ -425,13 +425,16 @@ def test_solidworks_native_exact_import_adopts_only_a_matching_recognition(
     assert M._CUR["doc_id"] == out["doc_id"]
 
 
-@pytest.mark.parametrize("rebuilt_volume, saved, adopted", [
-    (6000.0, None, True), (5000.0, None, False), (5000.0, 5000.2, True), (5000.0, 5100.0, False)])
+@pytest.mark.parametrize("rebuilt_volume, saved, helix, adopted", [
+    (6000.0, None, False, True), (5000.0, None, False, False), (5000.0, 5000.2, False, True),
+    (5000.0, 5100.0, False, False), (6002.0, None, False, False), (6002.0, None, True, True),
+    (6004.0, None, True, False)])
 def test_solidworks_native_tree_is_adopted_only_with_the_exact_volume(
-        exchange, tmp_path, monkeypatch, rebuilt_volume, saved, adopted):
+        exchange, tmp_path, monkeypatch, rebuilt_volume, saved, helix, adopted):
     """Without SolidWorks the part's own feature tree (read from the file) is rebuilt over the
     exact import and becomes current only when it has the exact body's volume, or the volume
-    SolidWorks saved with the part; otherwise recognition runs and says why the tree was not
+    SolidWorks saved with the part (a little looser for a part built on a helix, which
+    SolidWorks only approximates); otherwise recognition runs and says why the tree was not
     used."""
     tools, calls = exchange
     source = tmp_path / "bracket.SLDPRT"
@@ -447,7 +450,9 @@ def test_solidworks_native_tree_is_adopted_only_with_the_exact_volume(
     monkeypatch.setattr(sw_translate, "resolve", unavailable)
     monkeypatch.setattr(sw_translate, "resolve_native", lambda path, prov: seen_prov.append(prov)
                         or {"name": "bracket", "blocking": [], "degraded": [],
-                            "ops": [{"op": "add_feature"}], "feature_count": 3})
+                            "ops": [{"op": "add_feature", "feature": {
+                                "type": "helix" if helix else "extrude"}}],
+                            "feature_count": 3})
     exact = _native_exact_core(calls)
 
     def core(method, params):

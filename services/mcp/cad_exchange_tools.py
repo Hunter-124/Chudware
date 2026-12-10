@@ -344,8 +344,11 @@ def _then_z_up(xform16: list) -> list:
     return [sum(m[i][k] * rx[k][j] for k in range(4)) for i in range(4) for j in range(4)]
 
 
-# A rebuilt SolidWorks part must reproduce SolidWorks' own volume this closely.
+# A rebuilt SolidWorks part must reproduce SolidWorks' own volume this closely. SolidWorks
+# keeps a helix, and what is swept along it, as fitted B-splines whose volume sits a few 1e-4
+# off the exact sweep the engine builds, so a part built on a helix gets the looser bound.
 _REBUILD_VOLUME_RTOL = 1e-4
+_REBUILD_VOLUME_RTOL_HELIX = 5e-4
 
 
 def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float],
@@ -374,7 +377,10 @@ def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float],
         v = cb.call("eval_mass", {"doc_id": doc_id, "density_g_cm3": 1.0}).get("volume_mm3")
     except CoreError:
         v = None
-    if not v or all(abs(v - w) > _REBUILD_VOLUME_RTOL * abs(w) for w in (sw_volume, *saved)):
+    rtol = (_REBUILD_VOLUME_RTOL_HELIX
+            if any((o.get("feature") or {}).get("type") == "helix" for o in ops)
+            else _REBUILD_VOLUME_RTOL)
+    if not v or all(abs(v - w) > rtol * abs(w) for w in (sw_volume, *saved)):
         also = "".join(f", saved with it {w:.3f} mm^3" for w in saved[:1])
         return (f"the rebuilt features have volume {v or 0:.3f} mm^3, SolidWorks' part "
                 f"{sw_volume:.3f} mm^3{also}")

@@ -69,9 +69,20 @@ def mass_props(model):
     return float(mp.Volume) * 1e9, [c[0] * 1000, c[1] * 1000, c[2] * 1000]
 
 
+_UPDATE_MASS_ON_SAVE = 30                           # swUserPreferenceToggle_e
+
+
 def save(model, name):
+    """Save with SolidWorks' mass properties in the file (the reader checks rebuilds against
+    them), restoring the user's own setting afterwards."""
     path = os.path.join(OUT, name)
-    model.Extension.SaveAs(path, 0, 1, None, 0, 0)
+    app = _app()
+    was = app.GetUserPreferenceToggle(_UPDATE_MASS_ON_SAVE)
+    app.SetUserPreferenceToggle(_UPDATE_MASS_ON_SAVE, True)
+    try:
+        model.Extension.SaveAs(path, 0, 1, None, 0, 0)
+    finally:
+        app.SetUserPreferenceToggle(_UPDATE_MASS_ON_SAVE, was)
     return path
 
 
@@ -387,11 +398,115 @@ def author_asym_right(app):
     return _asym_rect_extrude(app, "Right Plane", "asym_right.SLDPRT")
 
 
+def _sweep(model, profile, path, cut=False):
+    """Sweep the sketch/curve named `profile` (mark 1) along `path` (mark 4)."""
+    fm = model.FeatureManager
+    model.ClearSelection2(True)
+    model.Extension.SelectByID2(profile, "SKETCH", 0, 0, 0, False, 1, None, 0)
+    kind = "REFERENCECURVES" if path.startswith("Helix") else "SKETCH"
+    model.Extension.SelectByID2(path, kind, 0, 0, 0, True, 4, None, 0)
+    if cut:
+        return fm.InsertCutSwept4(False, True, 0, False, False, 0, 0, False, 0, 0, 0, 0,
+                                  True, True, 0, False, False, False, False)
+    return fm.InsertProtrusionSwept4(False, True, 0, False, False, 0, 0, False, 0, 0, 0, 0,
+                                     True, True, True, 0, False, False, 0, 0)
+
+
+def author_sweep_tube(app):
+    """A radius-3 tube swept from the origin along an open line-arc-line path on Top; the
+    profile circle sits on Right, normal to the path's start."""
+    model = new_part(app)
+    select_plane(model, "Top Plane")
+    begin_sketch(model)
+    sm = model.SketchManager
+    line(model, 0, 0, 30, 0)
+    sm.CreateArc(30 * M, 10 * M, 0, 30 * M, 0, 0, 40 * M, 10 * M, 0, 1)
+    line(model, 40, 10, 40, 40)
+    end_sketch(model)
+    select_plane(model, "Right Plane")
+    begin_sketch(model)
+    circle(model, 0, 0, 3)
+    end_sketch(model)
+    feat = _sweep(model, "Sketch2", "Sketch1")
+    v = volume_mm3(model)
+    p = save(model, "sweep_tube.SLDPRT")
+    close(app, model)
+    return p, v, feat is not None
+
+
+def author_helix_spring(app):
+    """A spring: a radius-1 wire swept along a 3-turn, pitch-4 helix round a radius-10 circle
+    on Top, its profile on a plane normal to the helix at its start (as SolidWorks users make
+    one), so the profile alone shows which way the helix turns."""
+    model = new_part(app)
+    select_plane(model, "Top Plane")
+    begin_sketch(model)
+    circle(model, 0, 0, 10)
+    end_sketch(model)
+    model.ClearSelection2(True)
+    model.Extension.SelectByID2("Sketch1", "SKETCH", 0, 0, 0, False, 0, None, 0)
+    fm = model.FeatureManager
+    # Reversed, Clockwised, Tapered, Outward, Helixdef (pitch and revolutions), Height, Pitch,
+    # Revolution, TaperAngle, Startangle
+    model.InsertHelix(False, False, False, False, 0, 12 * M, 4 * M, 3, 0, 0)
+    helix = _cast(model.FeatureByPositionReverse(0), "IFeature")
+    edge = _cast(_cast(helix.GetSpecificFeature2(), "IReferenceCurve").GetFirstSegment(),
+                 "IEdge")
+    start = _cast(edge.GetStartVertex(), "IVertex")
+    model.ClearSelection2(True)
+    sm = _cast(model.SelectionManager, "ISelectionMgr")
+    for k, entity in enumerate((edge, start)):     # InsertRefPlane reads references by mark
+        data = _cast(sm.CreateSelectData(), "ISelectData")
+        data.Mark = k
+        _cast(entity, "IEntity").Select4(k > 0, data)
+    fm.InsertRefPlane(2, 0, 4, 0, 0, 0)            # normal to the helix, through its start
+    plane = _cast(model.FeatureByPositionReverse(0), "IFeature")
+    model.ClearSelection2(True)
+    plane.Select2(False, 0)
+    begin_sketch(model)
+    circle(model, 0, 0, 1)                         # the plane's origin is the helix start
+    end_sketch(model)
+    feat = _sweep(model, "Sketch2", helix.Name)
+    v = volume_mm3(model)
+    p = save(model, "helix_spring.SLDPRT")
+    close(app, model)
+    return p, v, feat is not None
+
+
+def author_revolve_groove(app):
+    """A radius-20, 40-tall cylinder with a 4x4 groove revolve-cut round it from Front."""
+    import math
+    model = new_part(app)
+    select_plane(model, "Top Plane")
+    begin_sketch(model)
+    circle(model, 0, 0, 20)
+    end_sketch(model)
+    fm = model.FeatureManager
+    fm.FeatureExtrusion3(True, False, False, 0, 0, 40 * M, 0, False, False, False, False,
+                         0, 0, False, False, False, False, True, True, True, 0, 0, False)
+    select_plane(model, "Front Plane")
+    begin_sketch(model)
+    centerline(model, 0, -10, 0, 50)
+    line(model, 17, 18, 21, 18)
+    line(model, 21, 18, 21, 22)
+    line(model, 21, 22, 17, 22)
+    line(model, 17, 22, 17, 18)
+    end_sketch(model)
+    feat = fm.FeatureRevolve2(True, True, False, True, False, False, 0, 0, 2 * math.pi, 0,
+                              False, False, 0, 0, 0, 0, 0, True, True, True)
+    v = volume_mm3(model)
+    p = save(model, "revolve_groove.SLDPRT")
+    close(app, model)
+    return p, v, feat is not None
+
+
 if __name__ == "__main__":
+    import sys
     app = _app()
     manifest = {}
-    for fn in (author_extrude_front, author_revolve,
-               author_asym_top, author_asym_front, author_asym_right):
+    chosen = [globals()[f"author_{n}"] for n in sys.argv[1:]]
+    for fn in chosen or (author_extrude_front, author_revolve,
+                         author_asym_top, author_asym_front, author_asym_right):
         try:
             res = fn(app)
             path, vol = res[0], res[1]

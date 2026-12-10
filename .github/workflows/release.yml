@@ -143,6 +143,11 @@ jobs:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
           fetch-depth: 0
 
+      - name: Clear the previous run's outputs
+        # A self-hosted runner keeps its temp directory between jobs, and the packaging
+        # steps refuse to overwrite earlier outputs. Toolchain caches there stay.
+        run: rm -rf "${RUNNER_TEMP}"/{dist,final,prepared,prepared.tar,payload.sig,test-results,verify}
+
       - name: Initialize private state and checkout trust
         run: bash .github/scripts/prepare-linux-ci.sh
 
@@ -421,6 +426,14 @@ jobs:
           git config --global --unset-all safe.directory
           git config --global --add safe.directory $workspace
           git config --global --add safe.directory "$workspace/*"
+
+      - name: Clear the previous run's outputs
+        # A self-hosted runner keeps its temp directory between jobs, and the packaging
+        # steps refuse to overwrite earlier outputs. Toolchain caches there stay.
+        run: |
+          foreach ($name in 'dist', 'installer', 'sidecars', 'prebuilt-sidecars', 'payload.sig', 'test-results') {
+            Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $name) -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

@@ -584,6 +584,11 @@ Result execute(const Request& request, const fs::path& exe, const fs::path& proj
     if (timeout) return {Status::timed_out, -1, std::move(diagnostics)};
     if (limit) return {Status::resource_limit, -1, std::move(diagnostics)};
     if (wait_error) return {Status::sandbox_unavailable, -1, std::move(diagnostics)};
+    // STATUS_DLL_INIT_FAILED: user32 refuses an AppContainer the current window station,
+    // as on a service's non-interactive one. The renderer never ran the model.
+    if (exit == 0xC0000142u)
+        return {Status::sandbox_unavailable, static_cast<int>(exit),
+                "Confined renderer could not initialize on this session's window station"};
     if (exit) return {Status::model_failure, static_cast<int>(exit), std::move(diagnostics)};
     return {Status::success, 0, std::move(diagnostics)};
 }

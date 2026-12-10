@@ -188,6 +188,17 @@ std::string contents(const fs::path& path) {
     std::ifstream f(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
+// An AppContainer child cannot initialize user32 on a service's non-interactive window
+// station, where self-hosted CI runners live; Chudware itself runs on the user's desktop.
+// There the sandbox must report itself unavailable rather than blame the model.
+bool sandbox_desktop() {
+    wchar_t name[256]{};
+    if (GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, name, sizeof(name), nullptr) &&
+        _wcsicmp(name, L"WinSta0") == 0) return true;
+    CHECK(capability(utf8(module_path())).status == Status::sandbox_unavailable);
+    MESSAGE("Confined renderer probes need an interactive window station");
+    return false;
+}
 Request request(const fs::path& dir) {
     Request r;
     r.executable = utf8(module_path());
@@ -211,6 +222,7 @@ int main(int argc, char** argv) {
 }
 
 TEST_CASE("Windows SCAD literal argv and cleared environment") {
+    if (!sandbox_desktop()) return;
     Directory dir;
     REQUIRE_FALSE(dir.path.empty());
     REQUIRE(SetEnvironmentVariableW(L"CHUDWARE_TEST_SECRET", L"private"));
@@ -225,6 +237,7 @@ TEST_CASE("Windows SCAD literal argv and cleared environment") {
 }
 
 TEST_CASE("Windows SCAD denies access outside staged project and network") {
+    if (!sandbox_desktop()) return;
     Directory dir, outside;
     REQUIRE_FALSE(dir.path.empty()); REQUIRE_FALSE(outside.path.empty());
     // A protected owner-only DACL ensures this is a private user file even if the
@@ -261,6 +274,7 @@ TEST_CASE("Windows SCAD denies access outside staged project and network") {
 }
 
 TEST_CASE("Windows SCAD stages a read-only project with only its output writable") {
+    if (!sandbox_desktop()) return;
     Directory dir(true);
     REQUIRE_FALSE(dir.path.empty());
     const auto original_dacl = dacl(dir.path);
@@ -297,6 +311,7 @@ TEST_CASE("Windows SCAD rejects reparse-point dependencies and arbitrary resourc
 }
 
 TEST_CASE("Windows SCAD failures and output limits preserve the old artifact") {
+    if (!sandbox_desktop()) return;
     Directory dir;
     REQUIRE_FALSE(dir.path.empty());
     std::ofstream(dir.path / "output.stl", std::ios::binary) << "previous";
@@ -317,6 +332,7 @@ TEST_CASE("Windows SCAD failures and output limits preserve the old artifact") {
 }
 
 TEST_CASE("Windows SCAD timeout terminates or refuses descendants") {
+    if (!sandbox_desktop()) return;
     Directory dir;
     REQUIRE_FALSE(dir.path.empty());
     std::ofstream(dir.path / "output.stl", std::ios::binary) << "previous";
@@ -352,6 +368,7 @@ TEST_CASE("Windows SCAD rejects ambiguous output paths") {
 }
 
 TEST_CASE("Windows SCAD capability runs a confined version probe") {
+    if (!sandbox_desktop()) return;
     const auto result = capability(utf8(module_path()));
     INFO(result.diagnostics);
     CHECK(result.status == Status::success);

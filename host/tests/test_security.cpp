@@ -1,5 +1,6 @@
 #include "security/integrity.h"
 #include "security/release_keys.h"
+#include <cstdint>
 #include <cstdlib>
 #include <string>
 #include <chrono>
@@ -35,6 +36,27 @@ struct ShaVector{std::size_t size;const char*digest;};
 static const ShaVector kShaVectors[]={{0,"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},{1,"084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5"},{55,"e7313d333c272e639f790978283f9eb392e843d0f29b7016828bb1daa4aac70b"},{56,"4324d65f3c103567f5589c710bc08f8523f929a9272e3af36fc968e52abc6c27"},{57,"35df609437dcfea3279283ab79fd554e2bf78f8f7ae2de532d8ee300b09e8f73"},{63,"81c80242132f230c3bd41b3e63bbcff16107339549214a99614ff26664625055"},{64,"39e3d7b6b5d075d37d053ad89b24b41bef4f3c29760c84447cab3f3be1882241"},{65,"aacca6ff74fdbb296d165a45cecfa04e5127bc008770fbbdd48006f2d2fae95e"},{119,"9ce7368e4daf32341631b492e80359dc9f594b48453cd0dd5bf0b19279cc177e"},{128,"d2742f1f4ac6bb7ca2b239ee18402ba8b3f9f8e652d2a72973c2b9ba11c08cf6"},{129,"307f8fc2c1622b92762e818d39a185d4d667ad49a4b07ceae1f4afa008a93ec4"},{1023,"0978ee87031e207b01d2b755b5bd45956d991339b7455cd99251c30d2938840d"},{1024,"e9183d9a79aad8a047b8e67981210d50b01fc75b1edba5bc32ba3d3ec4d5056d"},{65535,"feaacf5dfeada48ff99357abd0998dd8b350c8b0603a81f573cf3ea577885f99"},{65536,"510b126e1d4ced49107fe4ab03ee54cb1c8e4caf6064e1dd29c48d4a3e74c38b"},{65537,"ad8b370d36508e55e3c9cd44667a6e36e35955d0ff9f8fe59805bb18c2db5dd8"},{65599,"5f8e1c35e118a967b1173d0c0403f861ee2abbc16b751dc54713efb2fbf728c5"},{200000,"ec0ebf98b6f2954bf0f7b839402b1ba245996c39d18e155414e91a2b4353c157"}};
 for(const auto&v:kShaVectors){std::string bytes(v.size,'\0');for(std::size_t i=0;i<v.size;++i)bytes[i]=static_cast<char>((i*7+3)&0xFF);const fs::path p=root/"sha"/("v"+std::to_string(v.size)+".bin");put(p,bytes);const auto verdict=verifyManifestEntry(root,("sha/v"+std::to_string(v.size)+".bin"),v.size,v.digest);if(!verdict.ok)std::cerr<<"size="<<v.size<<" reason="<<integrityReasonName(verdict.reason)<<'\n';require(verdict.ok,"sha256 boundary vector");// One flipped bit anywhere must still fail: a fast path that skips blocks would pass above.
 if(v.size){std::string flipped=bytes;flipped[v.size/2]=static_cast<char>(flipped[v.size/2]^0x01);put(p,flipped);require(verifyManifestEntry(root,("sha/v"+std::to_string(v.size)+".bin"),v.size,v.digest).reason==IntegrityReason::HashMismatch,"sha256 detects a single flipped bit");}}
+stage("sha256-backends");// Windows hashes payload files through CNG; the built-in software compressor is
+// its fallback and every other platform's hasher. Both must match the published
+// vectors, and each other byte for byte, at block, padding and 64 KiB chunk edges.
+struct TextVector{const char*text;const char*digest;};
+static const TextVector kFips[]={{"","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},{"abc","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},{"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq","248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"}};
+for(const auto&v:kFips){require(payloadSha256Hex(v.text,true)==v.digest,"software sha256 FIPS 180-2 vector");
+#if defined(_WIN32)
+require(payloadSha256Hex(v.text,false)==v.digest,"CNG sha256 FIPS 180-2 vector");
+#endif
+}
+{std::string million(1000000,'a');require(payloadSha256Hex(million,true)=="cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0","software sha256 million-a vector");
+#if defined(_WIN32)
+require(payloadSha256Hex(million,false)=="cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0","CNG sha256 million-a vector");
+#endif
+}
+for(const auto&v:kShaVectors){std::string bytes(v.size,'\0');for(std::size_t i=0;i<v.size;++i)bytes[i]=static_cast<char>((i*7+3)&0xFF);require(payloadSha256Hex(bytes,true)==v.digest,"software sha256 boundary vector");require(payloadSha256Hex(bytes,false)==v.digest,"payload hasher boundary vector");}
+{std::uint32_t x=0x9E3779B9u;static const std::size_t kSizes[]={0,1,55,56,63,64,65,127,128,129,65535,65536,65537,131072,131073,3*1024*1024+17};
+for(std::size_t size:kSizes){std::string bytes(size,'\0');for(auto&c:bytes){x^=x<<13;x^=x>>17;x^=x<<5;c=static_cast<char>(x);}
+const std::string soft=payloadSha256Hex(bytes,true),platform=payloadSha256Hex(bytes,false);if(soft!=platform)std::cerr<<"size="<<size<<" software="<<soft<<" platform="<<platform<<'\n';require(soft.size()==64&&soft==platform,"payload hasher matches the software sha256");
+// And through the real file path (64 KiB ReadFile/read chunks), against the software digest.
+const std::string rel="sha/r"+std::to_string(size)+".bin";put(root/rel,bytes);require(verifyManifestEntry(root,rel,size,soft).ok,"file hash matches the software sha256");}}
 require(verifyPayloadManifestBytes(root,"{\"product\":\"Chudware\"}\n","AAAA",VerifyMode::ManifestOnly).reason==IntegrityReason::NonCanonicalManifest,"ManifestOnly still authenticates the manifest");require(verifyPayloadManifestBytes(root,"{}","AAAA",VerifyMode::ManifestOnly).reason==IntegrityReason::InvalidSchema,"ManifestOnly still enforces the manifest schema");
 require(chudware::security::release::findKey("release-v1")!=nullptr,"release key lookup");require(chudware::security::release::findKey("unknown")==nullptr,"unknown key rejected");
 #if defined(__linux__)

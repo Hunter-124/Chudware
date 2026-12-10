@@ -99,4 +99,10 @@ IntegrityResult verifyInstalledPayload(const std::filesystem::path& executable,
 
 const char* integrityReasonName(IntegrityReason reason) noexcept;
 
+// Test seam: lowercase-hex SHA-256 of `bytes`, fed in irregular pieces. `portable`
+// forces the built-in software compressor; otherwise this is the hasher payload files
+// go through (Windows: CNG, and "" if CNG is unavailable or fails, so a test can tell
+// it did not silently fall back). Off Windows both choices are the built-in one.
+std::string payloadSha256Hex(std::string_view bytes, bool portable);
+
 }  // namespace chudware::security

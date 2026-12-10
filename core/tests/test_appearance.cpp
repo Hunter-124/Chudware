@@ -43,6 +43,22 @@ using doctest::Approx;
 
 namespace {
 
+// The persistent assembly cache (doc/asm_disk_cache) is keyed by content, and these tests
+// build the same documents on every run, so a store left by an earlier run answers the
+// cold loads they check. Each run gets a private, empty store.
+struct PrivateAssemblyCache {
+    std::filesystem::path dir = std::filesystem::temp_directory_path() /
+        ("chudware_appearance_asm_cache_" +
+         std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
+    PrivateAssemblyCache() {
+        chudware::test::setEnvironment("CHUDWARE_ASM_CACHE_DIR", dir.string().c_str());
+    }
+    ~PrivateAssemblyCache() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+} private_assembly_cache;
+
 std::string make_box_doc() {
     using chudware::doc::doc_new;
     using chudware::doc::doc_apply_ops;

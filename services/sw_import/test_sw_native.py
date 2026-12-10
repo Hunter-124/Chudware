@@ -280,3 +280,66 @@ def test_a_boss_without_a_depth_ends_at_the_parallel_face_its_walls_meet():
 def test_a_point_turns_right_handed_about_an_axis():
     q = sw_native._rotate_about([2, 1, 5], [1, 1, 0], [0, 0, 1], math.pi / 2)
     assert q == pytest.approx([1, 2, 5])
+
+
+def _helix_part(profile_at, tangent):
+    """A helix about a radius-10 circle in the model XY plane, pitch 2, 3 turns, and a sweep
+    whose radius-0.5 profile sits at `profile_at`, normal to `tangent`."""
+    from services.sw_import.sw_feature_import import SWEntity, SWFeature, SWPart
+    part = SWPart(name="p", path="p.sldprt", is_assembly=False)
+
+    def sketch(name, origin, x, n, entity):
+        y = [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]]
+        rot = [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]]
+        trans = [-sum(rot[3 * i + j] * origin[i] for i in range(3)) for j in range(3)]
+        sk = SWFeature(name, "ProfileFeature", "sketch", plane={"rot": rot, "trans_mm": trans})
+        sk.entities = [entity]
+        return sk
+
+    n = [t / math.sqrt(sum(c * c for c in tangent)) for t in tangent]
+    x = [0.0, 0.0, 1.0] if abs(n[2]) < 0.9 else [1.0, 0.0, 0.0]
+    k = sum(a * b for a, b in zip(x, n))
+    x = [a - k * b for a, b in zip(x, n)]
+    x = [a / math.sqrt(sum(c * c for c in x)) for a in x]
+    circle = lambda r: SWEntity("e0", "circle", False, {"center": [0.0, 0.0], "radius": r})  # noqa
+    helix = SWFeature("Helix1", "Helix", "helix")
+    assert sw_native._helix(helix, None, {"D4": 0.002, "D5": 3.0}, None,
+                            sketch("Sketch1", [0, 0, 0], [1, 0, 0], [0, 0, 1], circle(10.0))) is None
+    sweep = SWFeature("Sweep1", "Sweep", "sweep",
+                      params={"mode": "boss", "profile": "Sketch2", "path": "Helix1"})
+    part.features = [sketch("Sketch1", [0, 0, 0], [1, 0, 0], [0, 0, 1], circle(10.0)), helix,
+                     sketch("Sketch2", profile_at, x, n, circle(0.5)), sweep]
+    part.by_name = {f.sw_name: f for f in part.features}
+    sw_native._orient_helices(part, None)
+    return part
+
+
+@pytest.mark.parametrize("ccw", [True, False])
+def test_a_helix_turns_the_way_the_profile_on_its_start_faces(ccw):
+    lead = math.atan2(2.0, 2 * math.pi * 10.0)
+    for sense in (1, -1):    # a profile's normal may face either way along the helix
+        t = [0.0, sense * (1 if ccw else -1) * math.cos(lead), sense * math.sin(lead)]
+        part = _helix_part([10.0, 0.0, 0.0], t)
+        h = part.by_name["Helix1"].params
+        assert not part.unsupported
+        assert h["ccw"] is ccw
+        assert h["axis_model"] == pytest.approx([0, 0, 1])
+        assert h["start_model"] == pytest.approx([10, 0, 0])
+    ops = translate(part)["ops"]
+    i = next(k for k, o in enumerate(ops) if o["feature"]["type"] == "helix")
+    helix = ops[i]["feature"]["params"]
+    assert helix["pitch"] == pytest.approx(2.0)
+    assert helix["turns"] == 3.0 and helix["ccw"] is ccw
+    assert helix["start_angle"] == pytest.approx(0.0)
+    assert ops[-1]["feature"]["refs"]["path"] == f"${i}"
+
+
+def test_a_profile_at_the_far_end_runs_the_helix_back_to_its_sketch():
+    # The profile sits a helix height (6) above the sketch, a quarter turn round: the engine's
+    # helix starts there and climbs back down.
+    lead = math.atan2(2.0, 2 * math.pi * 10.0)
+    part = _helix_part([0.0, 10.0, 6.0], [-math.cos(lead), 0.0, math.sin(lead)])
+    h = part.by_name["Helix1"].params
+    assert h["axis_model"] == pytest.approx([0, 0, -1])
+    assert h["center_model"] == pytest.approx([0, 0, 6])
+    assert h["start_model"] == pytest.approx([0, 10, 6])

@@ -756,12 +756,40 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                     "refs": {"face": {"of": "face", "near": _T(entries[0]), "count": 1}}}})
             _record(f.sw_name, len(groups))
 
+        elif f.kind == "helix":
+            if "ccw" not in f.params:
+                continue    # reported by the reader
+            # The engine's helix climbs its base plane's normal from the plane origin, its start
+            # angle measured from that plane's u axis (world +X in the plane, else +Y).
+            c, n = _T(f.params["center_model"]), _dir_T(f.params["axis_model"])
+            r0 = [a - b for a, b in zip(_T(f.params["start_model"]), c)]
+            u = [1.0, 0.0, 0.0] if abs(n[0]) < 1 - 1e-9 else [0.0, 1.0, 0.0]
+            k = sum(a * b for a, b in zip(u, n))
+            u = [a - k * b for a, b in zip(u, n)]
+            u = [a / math.sqrt(sum(x * x for x in u)) for a in u]
+            v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+            angle = math.degrees(math.atan2(sum(a * b for a, b in zip(r0, v)),
+                                            sum(a * b for a, b in zip(r0, u))))
+            ops.append({"op": "add_feature", "feature": {
+                "type": "plane", "name": f"{f.sw_name}_Plane",
+                "params": {"method": "point_normal", "origin": c, "normal": n}}})
+            ops.append({"op": "add_feature", "feature": {
+                "type": "helix", "name": f.sw_name,
+                "params": {"radius": f.params["radius"], "pitch": f.params["pitch"],
+                           "turns": f.params["turns"],
+                           "height": round(f.params["pitch"] * f.params["turns"], 6),
+                           "start_angle": round(angle, 6),
+                           "ccw": f.params["ccw"]},
+                "refs": {"base": {"kind": "datum", "feature": f"${len(ops) - 1}"}}}})
+            sketch_op_index[f.sw_name] = len(ops) - 1   # a sweep path
+            _record(f.sw_name)
+
         elif f.kind == "sweep":
             prof, path = f.params.get("profile"), f.params.get("path")
             if prof not in sketch_op_index or path not in sketch_op_index:
                 if prof and path:
                     unsupported.append(SWUnsupported(
-                        f.sw_name, f.sw_type, "the sweep's profile or path sketch was not rebuilt"))
+                        f.sw_name, f.sw_type, "the sweep's profile or path was not rebuilt"))
                 continue
             profile = [{"kind": "region", "sketch": f"${sketch_op_index[prof]}", "centroid": c,
                         "hint_index": 0} for c in _region_points(part.by_name[prof])]

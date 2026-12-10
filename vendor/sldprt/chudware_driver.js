@@ -18,6 +18,9 @@
  * finished body still holds it; one a later feature used up (cut, filleted) carries its own exact
  * body as "step", since the finished body no longer shows it.
  *
+ * "saved" also lists, as "mass", the mass properties SolidWorks cached for each configuration
+ * ({volume_mm3, area_mm2, com_mm}); a configuration it never measured is left out.
+ *
  * The exit code is 0 only when the STEP was written. Upstream code under src/ is used unmodified
  * (see SLDPRT_ARTIFACT.lock); runs under Node 18+ or Bun (omp with BUN_BE_BUN=1).
  */
@@ -69,6 +72,7 @@ function main(argv) {
         release: info.saved ? info.saved.release : null,
         created: created ? created.release : null,
         container: info.container,
+        mass: savedMass(sldprt, bytes),
       };
     } catch (_) { /* provenance is informative only */ }
   } else {
@@ -79,6 +83,27 @@ function main(argv) {
   if (provenance) res.provenance = provenance;
   if (provenanceError) res.provenance_error = provenanceError;
   emit(res, 0);
+}
+
+// Contents/CMgr keeps each configuration's last computed mass properties after the record
+// marker FF FE FF 00 FF FF FF FF 80 01 <flags u16> FF FE FF 00 and 12 bytes: centre of mass
+// (3 doubles), volume, area, mass, inertia, in SI units. A volume of 0 was never computed.
+function savedMass(sldprt, bytes) {
+  const modern = sldprt.container.modern;
+  if (modern.isOLE2(bytes)) return [];
+  const c = modern.decompressOpenSX(bytes, sldprt.inflateRaw, sldprt.inflateZlib)['Contents/CMgr'];
+  if (!c) return [];
+  const buf = Buffer.from(c.buffer, c.byteOffset, c.length), out = [];
+  const sig = Buffer.from('fffeff00ffffffff8001', 'hex'), tail = Buffer.from('fffeff00', 'hex');
+  for (let i = buf.indexOf(sig); i >= 0; i = buf.indexOf(sig, i + 1)) {
+    const at = i + sig.length + 2 + tail.length + 12;
+    if (at + 40 > buf.length || !buf.subarray(i + 12, i + 16).equals(tail)) continue;
+    const d = k => buf.readDoubleLE(at + 8 * k);
+    const vol = d(3), area = d(4);
+    if (!(vol > 0 && area > 0 && isFinite(vol) && isFinite(area))) continue;
+    out.push({ volume_mm3: vol * 1e9, area_mm2: area * 1e6, com_mm: [d(0) * 1e3, d(1) * 1e3, d(2) * 1e3] });
+  }
+  return out;
 }
 
 // The swXmlContents/KeyWords stream (UTF-8 XML, SolidWorks 2015+): every FeatureManager node

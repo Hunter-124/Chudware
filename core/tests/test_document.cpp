@@ -3112,6 +3112,58 @@ TEST_CASE("sweep along a helix feature -> closed coil solid (thread path)") {
     CHECK((hi[2] - lo[2]) >= height - 1.0);
 }
 
+TEST_CASE("a sweep from the end cap of a helix coil fuses on, all of it") {
+    // The SolidWorks sprinkler swing-arm spring: a coil swept along a helix, and its tail
+    // swept from the coil's end cap. The two only touch, on the cap; the exact fuse dropped
+    // the whole tail there.
+    auto circle_at = [](double u, double v, double r) {
+        return json{{"id", "e0"}, {"type", "circle"}, {"center", {u, v}}, {"radius", r}};
+    };
+    auto region = [](const char* sketch, double u, double v) {
+        return json::array({json{{"kind", "region"}, {"sketch", sketch}, {"centroid", {u, v}}}});
+    };
+    json doc;
+    doc["features"] = json::array({
+        json{{"id", "f1"}, {"type", "plane"}, {"name", "Base"}, {"params", {
+            {"method", "point_normal"}, {"origin", {0, -10.16, 0}}, {"normal", {0, 1, 0}}}}},
+        json{{"id", "f2"}, {"type", "helix"}, {"name", "Helix"}, {"params", {
+            {"radius", 6.9342}, {"pitch", 1.212411}, {"turns", 8.38}, {"height", 10.160004},
+            {"start_angle", 136.799996}, {"ccw", false}}},
+            {"refs", {{"base", {{"kind", "datum"}, {"feature", "f1"}}}}}},
+        json{{"id", "f3"}, {"type", "plane"}, {"name", "CoilEnd"}, {"params", {
+            {"method", "point_normal"}, {"origin", {-5.054814, -10.16, -4.746787}},
+            {"normal", {-0.684282214369, -0.027816684882, 0.728686546562}}}}},
+        json{{"id", "f4"}, {"type", "sketch"}, {"name", "Wire"}, {"params", {
+            {"entities", json::array({circle_at(0, 0, 0.381)})},
+            {"constraints", json::array()}}}, {"refs", {{"plane", "f3"}}}},
+        json{{"id", "f5"}, {"type", "sweep"}, {"name", "Coil"},
+             {"params", {{"mode", "boss"}, {"orientation", "follow_path"}}},
+             {"refs", {{"profile", region("f4", 0, 0)}, {"path", "f2"}}}},
+        json{{"id", "f6"}, {"type", "sketch"}, {"name", "TailPath"}, {"params", {
+            {"entities", json::array({
+                json{{"id", "e0"}, {"type", "arc"}, {"center", {8.0772, 0.0}}, {"radius", 1.143},
+                     {"start", 90.0}, {"end", 180.0}, {"ccw", true}},
+                line("e1", 8.0772, 1.143, 14.0462, 1.143)})},
+            {"constraints", json::array()}}}, {"refs", {{"plane", "plane.front"}}}},
+        json{{"id", "f7"}, {"type", "plane"}, {"name", "TailStart"}, {"params", {
+            {"method", "point_normal"}, {"origin", {0, 0, 0}},
+            {"normal", {0, 0.027816684882, 0.999613041153}}}}},
+        json{{"id", "f8"}, {"type", "sketch"}, {"name", "TailWire"}, {"params", {
+            {"entities", json::array({circle_at(6.9342, 0, 0.381)})},
+            {"constraints", json::array()}}}, {"refs", {{"plane", "f7"}}}},
+        json{{"id", "f9"}, {"type", "sweep"}, {"name", "Tail"},
+             {"params", {{"mode", "boss"}, {"orientation", "follow_path"}}},
+             {"refs", {{"profile", region("f8", 6.9342, 0)}, {"path", "f6"}}}},
+    });
+    CompileResult r = compile_document(doc, json::object());
+    for (const auto& st : r.statuses)
+        if (!st.ok) MESSAGE("feature " << st.id << " error: " << st.error);
+    REQUIRE(r.ok);
+    REQUIRE(r.shapes.size() == 1);
+    // The coil (166.567 mm^3) and the tail (3.539 mm^3) touch only on the cap.
+    CHECK(exact_shape_volume(r.shapes.front()) == doctest::Approx(170.106).epsilon(1e-4));
+}
+
 // 9. THE USER'S REAL CASE (Documents/sweep-test.step+): an OPEN 3-segment polyline on
 //    Top is the PATH; a circle on Right (perpendicular, at the path start) is the
 //    PROFILE. Sweeping the circle along the elbowed polyline must build one solid rod.

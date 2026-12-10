@@ -544,6 +544,7 @@ _KW_KIND = {
     ("Feature", "Draft"): ("Draft", "draft"),
     ("Feature", "Sweep"): ("Sweep", "sweep"),
     ("Feature", "Cut-Sweep"): ("SweepCut", "sweep"),
+    ("Feature", "Helix/Spiral"): ("Helix", "helix"),
 }
 
 
@@ -643,6 +644,7 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
                 f.params["no_faces"] = True
             part.features.append(f)
             part.by_name[f.sw_name] = f
+    _orient_helices(part, geo)
     _check_imported(part)
     return part
 
@@ -817,12 +819,105 @@ def _referenced(region: bytes, part: SWPart) -> list:
 def _sweep(f, region, part) -> Optional[str]:
     """A sweep of a profile sketch along a path sketch, which its record selects in that order."""
     f.params["mode"] = "cut" if f.sw_type == "SweepCut" else "boss"
-    refs = [x for x in _referenced(region, part) if x.kind == "sketch"]
-    if len(refs) < 2:
-        return ("sweep profile or path is not a sketch read here (a circular profile, or a "
-                "path curve or helix, is not rebuilt yet)")
+    refs = [x for x in _referenced(region, part) if x.kind in ("sketch", "helix")]
+    if len(refs) < 2 or refs[0].kind != "sketch":
+        return ("sweep profile or path is not a sketch or helix read here (a circular profile, "
+                "or a path curve, is not rebuilt yet)")
     f.params.update(profile=refs[0].sw_name, path=refs[1].sw_name)
     return None
+
+
+def _helix(f, rec, params, geo, sketch) -> Optional[str]:
+    """A constant-pitch helix about its sketch's circle: D4 pitch, D5 revolutions. Which way
+    it climbs and turns is read afterwards from a sweep along it (_orient_helices)."""
+    pitch, turns, taper = _length(params, "D4"), params.get("D5"), params.get("D6")
+    if pitch is None or not isinstance(turns, (int, float)) or turns <= 0:
+        return "could not read the helix pitch and revolutions"
+    if isinstance(taper, float) and abs(taper) > 1e-9:
+        return "a tapered helix is not rebuilt yet"
+    circles = [e for e in (sketch.entities if sketch else []) if e.type == "circle"
+               and not e.construction]
+    if len(circles) != 1 or not sketch.plane:
+        return "the helix's sketch is not a single circle"
+    f.params.update(sketch=sketch.sw_name, pitch=pitch, turns=float(turns),
+                    radius=circles[0].data["radius"], center_uv=circles[0].data["center"])
+    return None
+
+
+def _sketch_frame(sk):
+    """(origin, x axis, y axis, normal) of a sketch in model space (rot's columns are the
+    sketch axes; its origin is -trans . rot^T)."""
+    rot, tr = sk.plane["rot"], sk.plane["trans_mm"]
+    o = [-sum(tr[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
+    return o, [rot[0], rot[3], rot[6]], [rot[1], rot[4], rot[7]], [rot[2], rot[5], rot[8]]
+
+
+def _orient_helices(part: SWPart, geo) -> None:
+    """A sweep along a helix has its profile on one end of it, normal to it. The profile's
+    centre (or sketch origin) on the helix's cylinder is that end: at the sketch plane it is
+    the start and the helix climbs to the side the sweep's faces lie on; a helix height away
+    it is the far end, and the sweep runs back toward the sketch plane. Failing both, the
+    start is where the profile plane crosses the circle. The profile normal (the tangent there)
+    tells whether the helix turns counter-clockwise about the way the sweep runs."""
+    for h in part.features:
+        if h.kind != "helix" or "radius" not in h.params:
+            continue
+        sweep = next((x for x in part.features if x.kind == "sweep"
+                      and x.params.get("path") == h.sw_name), None)
+        prof = part.by_name.get(sweep.params.get("profile")) if sweep else None
+        if prof is None or not prof.plane:
+            part.unsupported.append(SWUnsupported(
+                h.sw_name, h.sw_type, "no sweep along this helix shows which way it turns",
+                severity="degraded"))
+            continue
+        o, sx, sy, n = _sketch_frame(part.by_name[h.params["sketch"]])
+        cu, cv = h.params["center_uv"]
+        c = [o[i] + cu * sx[i] + cv * sy[i] for i in range(3)]
+        r, height = h.params["radius"], h.params["pitch"] * h.params["turns"]
+        q, px, py, m = _sketch_frame(prof)
+        pts = [p for p in (e.data.get("center") or e.data.get("p1") for e in prof.entities
+                           if not e.construction) if p]
+        near = (_mean([[q[i] + u * px[i] + v * py[i] for i in range(3)] for u, v in pts])
+                if pts else q)
+
+        def on_cylinder(x):
+            w = _sub(x, c)
+            ax = _dot(w, n)
+            return abs(math.dist(w, [ax * k for k in n]) - r) < 1e-3
+
+        start = next((x for x in (near, q) if on_cylinder(x)), None)
+        tol = 1e-3 * max(1.0, height)
+        if start is not None:
+            hq = _dot(_sub(start, c), n)
+            if abs(hq) > tol and abs(abs(hq) - height) > tol:
+                start = None
+        if start is None:
+            a, b, d = _dot(sx, m), _dot(sy, m), _dot(_sub(q, c), m)
+            rr = math.hypot(a, b)
+            if rr < 1e-9 or abs(d) > r * rr + 1e-6:
+                part.unsupported.append(SWUnsupported(
+                    h.sw_name, h.sw_type, "the sweep's profile is not on either end of the helix"))
+                continue
+            phi, delta = math.atan2(b, a), math.acos(max(-1.0, min(1.0, d / (r * rr))))
+            start = min(([c[i] + r * (math.cos(t) * sx[i] + math.sin(t) * sy[i])
+                          for i in range(3)] for t in (phi + delta, phi - delta)),
+                        key=lambda x: _dot(_sub(x, near), _sub(x, near)))
+        hq = _dot(_sub(start, c), n)
+        if abs(hq) > tol:
+            up = -1.0 if hq > 0 else 1.0     # from the far end back to the sketch plane
+        else:
+            up = 1.0
+            if geo is not None:
+                ts = [_dot(_sub(p, c), n) for p in (geo.face_point(x)
+                                                    for x in geo._made_by(sweep.kw_id)) if p]
+                if ts and sum(ts) < 0:
+                    up = -1.0
+        axis = [up * x for x in n]
+        base = [c[i] + hq * n[i] for i in range(3)]
+        radial = _unit(_sub(start, base))
+        t_c, t_a = _dot(m, _cross(axis, radial)), _dot(m, axis)
+        h.params.update(center_model=base, axis_model=axis, start_model=start,
+                        ccw=t_c * t_a > 0)
 
 
 def _draft(f, params, geo, part) -> Optional[str]:
@@ -1138,7 +1233,7 @@ _FEATURE_READERS = {
     "extrude": _extrude, "cut": _extrude, "revolve": _revolve, "fillet": _fillet,
     "chamfer": _chamfer, "shell": _shell, "linear_pattern": _linear_pattern,
     "circular_pattern": _circular_pattern, "mirror": _mirror, "hole": _hole_wizard,
-    "imported": _imported,
+    "imported": _imported, "helix": _helix,
 }
 
 

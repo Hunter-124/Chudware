@@ -91,6 +91,13 @@ bool has_unsafe_merge(const TopoDS_Shape& input);
 // flush-touching fuses keep the clean() face-merge. Empty on kernel failure.
 TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);
 
+// Fuse solids that only touch, sharing a face but no volume (a sweep started from another
+// body's end cap). There the exact fuse can misclassify a coincident boundary on curved faces
+// and quietly drop part of a solid, so it also tries a fuzzy and a glued fuse. `va` and `vb`
+// are the operands' volumes; empty unless a result is valid and holds exactly both, i.e.
+// unless they did only touch. Not unified: the faces meeting at the cap differ anyway.
+TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double va, double vb);
+
 // Cut then UnifySameDomain: the feature-level material-removal counterpart of
 // fuse_unify, so a flush cut leaves no coplanar seam faces. Empty on kernel failure.
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b);

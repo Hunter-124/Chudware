@@ -87,6 +87,10 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
     if not vol:
         return None, "could not measure the exact body to check the rebuilt feature tree"
     ops, degraded = plan["ops"], list(plan["degraded"])
+    # The exact body comes through STEP, where a face can come back bounded on the wrong side
+    # of a closed surface; the volumes SolidWorks saved with the part vouch for a rebuild too.
+    saved = [m["volume_mm3"] for m in ((payload.get("solidworks_source") or {}).get("saved")
+                                       or {}).get("mass") or [] if m.get("volume_mm3")]
     if any("sw_local_body" in op for op in ops):
         ops, why = _fill_imported(ops, ref_doc, prov)
         if why:
@@ -100,7 +104,7 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
     while True:
         d = cb.call("doc_new", {"name": plan["name"]}).get("doc_id")
         failed: list = []
-        why = _rebuild_mismatch(d, ops, vol, failed)
+        why = _rebuild_mismatch(d, ops, vol, failed, saved)
         if not why:
             break
         first_why = first_why or why
@@ -345,9 +349,10 @@ _REBUILD_VOLUME_RTOL = 1e-4
 
 
 def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float],
-                      failed_out: Optional[list] = None) -> Optional[str]:
+                      failed_out: Optional[list] = None, saved=()) -> Optional[str]:
     """Apply a resolved feature tree to ``doc_id``; why it is not the SolidWorks part, or None.
-    ``failed_out`` collects (feature id, error) of the features that failed to rebuild.
+    ``failed_out`` collects (feature id, error) of the features that failed to rebuild;
+    ``saved`` are volumes SolidWorks stored with the part, which a rebuild may match instead.
 
     The translator can produce ops that rebuild without error yet build a different solid (a
     reference the engine reads differently), so the result is checked against the volume
@@ -369,9 +374,10 @@ def _rebuild_mismatch(doc_id: str, ops: list, sw_volume: Optional[float],
         v = cb.call("eval_mass", {"doc_id": doc_id, "density_g_cm3": 1.0}).get("volume_mm3")
     except CoreError:
         v = None
-    if not v or abs(v - sw_volume) > _REBUILD_VOLUME_RTOL * abs(sw_volume):
+    if not v or all(abs(v - w) > _REBUILD_VOLUME_RTOL * abs(w) for w in (sw_volume, *saved)):
+        also = "".join(f", saved with it {w:.3f} mm^3" for w in saved[:1])
         return (f"the rebuilt features have volume {v or 0:.3f} mm^3, SolidWorks' part "
-                f"{sw_volume:.3f} mm^3")
+                f"{sw_volume:.3f} mm^3{also}")
     return None
 
 

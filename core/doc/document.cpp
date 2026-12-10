@@ -68,6 +68,7 @@
 #include <Message_ProgressIndicator.hxx>
 #include <Message_ProgressScope.hxx>
 #include <BRepGProp.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>  // hole world_points: does the bore axis hit the face?
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -6446,9 +6447,27 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 const std::string stgt = targets.ids.empty() ? std::string() : targets.ids.front();
                 if (!stgt.empty()) {
                     const TopoDS_Shape& tgt = targets.shape;
-                    TopoDS_Shape out = (smode == "cut")
-                        ? ::geom::cut_unify(tgt, solid)
-                        : ::geom::fuse_unify(tgt, solid);
+                    // A sweep from a face of the body (a spring's tail swept from the coil's
+                    // end cap) only touches it, and the exact fuse can drop part of it there.
+                    TopoDS_Shape out;
+                    if (smode != "cut") {
+                        bool on_body = false;
+                        BRepClass3d_SolidClassifier where(tgt);
+                        for (const TopoDS_Face& f : sw_faces) {
+                            GProp_GProps fp;
+                            BRepGProp::SurfaceProperties(f, fp);
+                            where.Perform(fp.CentreOfMass(), 1e-4);
+                            on_body = on_body || where.State() == TopAbs_ON;
+                        }
+                        if (on_body) {
+                            GProp_GProps gt;
+                            BRepGProp::VolumeProperties(tgt, gt);
+                            out = ::geom::fuse_touching(tgt, solid, gt.Mass(), sweep_volume);
+                        }
+                    }
+                    if (out.IsNull())
+                        out = (smode == "cut") ? ::geom::cut_unify(tgt, solid)
+                                               : ::geom::fuse_unify(tgt, solid);
                     if (out.IsNull())
                         throw std::runtime_error(
                             std::string("sweep ") + smode + " produced an empty shape");

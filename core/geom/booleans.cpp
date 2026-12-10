@@ -2,11 +2,14 @@
 
 #include <BOPAlgo_PaveFiller.hxx>
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepTools_History.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <GProp_GProps.hxx>
 #include <Geom_ElementarySurface.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
@@ -18,6 +21,8 @@
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <gp_Lin.hxx>
+
+#include <cmath>
 
 #include "geom/op_history.h"
 
@@ -130,6 +135,37 @@ TopoDS_Shape fuse_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {
     const bool merged = solid_count(out) < solid_count(a) + solid_count(b);
     if (se.IsEmpty() && !merged) return out;
     return unify_same_domain(out);
+}
+
+TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double va, double vb) {
+    if (a.IsNull() || b.IsNull()) return TopoDS_Shape();
+    // Both volumes, to B-spline integration accuracy; a fuse that lost any material fails it.
+    auto holds_both = [&](const TopoDS_Shape& s) {
+        if (s.IsNull() || solid_count(s) != solid_count(a)) return false;
+        GProp_GProps g;
+        BRepGProp::VolumeProperties(s, g);
+        return std::abs(g.Mass() - (va + vb)) <= 1e-5 * (va + vb) &&
+               BRepCheck_Analyzer(s).IsValid();
+    };
+    TopTools_ListOfShape args, tls;
+    args.Append(a);
+    tls.Append(b);
+    // Exact first; then snapping within a micron; then gluing on the shared face. Which one
+    // gets a coincident curved boundary right depends on the shapes.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        BRepAlgoAPI_Fuse op;
+        op.SetArguments(args);
+        op.SetTools(tls);
+        if (attempt == 1) op.SetFuzzyValue(1e-3);
+        if (attempt == 2) op.SetGlue(BOPAlgo_GlueShift);
+        op.SetRunParallel(want_run_parallel(a, b) ? Standard_True : Standard_False);
+        op.SetNonDestructive(Standard_True);
+        op.Build();
+        if (!op.IsDone() || op.HasErrors() || !holds_both(op.Shape())) continue;
+        if (op_history_recording()) op_history_record(op.History());
+        return op.Shape();
+    }
+    return TopoDS_Shape();
 }
 
 TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b) {

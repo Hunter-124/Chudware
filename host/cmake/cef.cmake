@@ -44,8 +44,25 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CEF_ROOT}/cmake")
 set(CEF_ROOT "${CEF_ROOT}" CACHE INTERNAL "" FORCE)
+# On Windows + Ninja, CEF's cef_variables.cmake clears CMAKE_CXX_FLAGS, _DEBUG and
+# _RELEASE (CEF issue #2120). This file is include()d, so that clear lands in the
+# host's own scope: every CEF-enabled Windows build compiled chudware.exe with no
+# /O2 (MSVC's default is /Od), no /EHsc and no NDEBUG. Let CEF's wrapper
+# subdirectory keep its choice (its targets carry CEF_COMPILER_FLAGS), then restore
+# the host's flags so the GUI builds exactly as it does without CEF.
+foreach(_chudware_flag_var CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE)
+  set(_chudware_saved_${_chudware_flag_var} "${${_chudware_flag_var}}")
+endforeach()
 find_package(CEF REQUIRED)                       # sets CEF_* vars + macros
 add_subdirectory("${CEF_ROOT}/libcef_dll" libcef_dll_wrapper)
+foreach(_chudware_flag_var CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE)
+  set(${_chudware_flag_var} "${_chudware_saved_${_chudware_flag_var}}")
+endforeach()
+if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release" AND
+   NOT CMAKE_CXX_FLAGS_RELEASE MATCHES "/O[12x]")
+  message(FATAL_ERROR "CEF integration left the host's Release C++ flags without "
+                      "optimization ('${CMAKE_CXX_FLAGS_RELEASE}')")
+endif()
 if(MSVC AND TARGET libcef_dll_wrapper)
   # Belt-and-suspenders: force dynamic CRT even if CEF macros re-inject /MT.
   set_property(TARGET libcef_dll_wrapper PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")

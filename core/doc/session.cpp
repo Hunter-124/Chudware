@@ -62,6 +62,7 @@
 #endif
 
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -25404,12 +25405,20 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
     CompileResult result;
     result.ok = part->compiled->ok;
     result.statuses = part->compiled->statuses;
-    result.shapes = part->compiled->shapes;
     result.owner_map = part->compiled->owner_map;
     if (!result.ok) {
         build_state = {{"written", false}, {"reason", "feature_failed"}};
         return result;
     }
+    // The assembly gets its own topology. It meshes these bodies at its display quality
+    // while the write-back below reads the part's bodies (BRepCheck, BinTools, STEP), and
+    // BRepMesh rewrites each edge's polygon-on-triangulation list in place: on shared
+    // TShapes that read raced the mesher and faulted. The copy shares the immutable curves
+    // and surfaces and keeps the compile's triangulation, so nothing is re-meshed for it.
+    result.shapes.reserve(part->compiled->shapes.size());
+    for (const TopoDS_Shape& shape : part->compiled->shapes)
+        result.shapes.push_back(shape.IsNull() ? shape
+            : BRepBuilderAPI_Copy(shape, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_True).Shape());
 
     // The caller may own an assembly's document lock (and may itself be a
     // prefetch worker). Serialize and publish in the background, once per file

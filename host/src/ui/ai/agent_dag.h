@@ -26,6 +26,8 @@ nlohmann::json agentDagToJson(const std::string& convId);
 uint64_t agentDagRevision(const std::string& convId);
 std::function<nlohmann::json()> agentDagSnapshot(const std::string& convId);
 void agentDagFromJson(const std::string& convId, const nlohmann::json& j);
+// Drop every trace of a deleted conversation.
+void agentDagForget(const std::string& convId);
 AgentDagSummary agentDagSummary(const std::string& convId);
 
 // One timeline step, copied out for the docked inspector.

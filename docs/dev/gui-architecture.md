@@ -389,8 +389,8 @@ sketch / form. A tab the user closed by hand stays dismissed. See
 
 **Assembly component tree** (`feature_tree.cpp` `drawAssemblyTree`). Each component expands
 into a nested, read-only feature tree (a Reference folder plus history features with sketches
-nested under their consuming feature), fed by `ui::componentFeatures()`
-(`component_features.*`). Only native `.step+` components populate it. Component context menu:
+nested under their consuming feature), drawn from the cached referenced documents in
+`feature_tree_nested.cpp`. Only native `.step+` components populate it. Component context menu:
 **Edit** (placement/mates) and **Edit Model** (in-context edit via
 `AppState::enterComponentEdit`).
 

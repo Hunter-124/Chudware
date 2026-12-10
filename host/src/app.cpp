@@ -4559,6 +4559,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.addLog("[worker] " + method + ": " + err);
         return;
       }
+      for (auto old = lastToast.begin(); old != lastToast.end();)
+        old = now - old->second < std::chrono::seconds(60)
+                  ? std::next(old)
+                  : lastToast.erase(old);
       lastToast[key] = now;
     }
     st.toast(ui::ToastLevel::Error, "Worker error (" + method + "): " + err);
@@ -5843,6 +5847,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // / sketch / eval callbacks that captured `this`) has now fully drained —
     // safe to destroy once rpc is idle.
     st.sweepRetiredSessions();
+    // Same for the run slots of deleted conversations; the event drain below
+    // is the only holder of references into st.runs.
+    if (ImGui::GetFrameCount() % 300 == 0)
+      ui::sweepOrphanedRuns(st);
 
     // Live MCP handoff: if the external Chudware MCP server (the engine Claude
     // drives) published a new part, open/refresh it in the viewport so the user

@@ -1177,7 +1177,7 @@ void CefWebView::clearSession(AppState& /*st*/, std::function<void()> done) {
     // (logout + auth.x.ai) that could miss OnLoadEnd / hang forever.
     //
     // HARD DEADLINE (~4s): if DeleteCookies OnComplete never arrives, still call
-    // done() so OauthCapture cannot wedge on "Resetting browser session…".
+    // done() so the caller cannot wedge on "Resetting browser session…".
     Client* c = impl_->client.get();
     if (!c || !c->browser()) {
         CEF_TRACE("clearSession: no live browser — nothing to wipe");

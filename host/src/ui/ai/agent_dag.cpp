@@ -101,6 +101,7 @@ struct FallbackTrace {
     TraceStore store;
     size_t sig = 0;
     double builtAt = -1.0;
+    int sigFrame = -1;   // frame `sig` was last checked; callers ask several times a frame
     bool built = false;
 };
 static std::unordered_map<std::string, FallbackTrace> s_fallback;  // conv id -> transcript trace
@@ -754,6 +755,11 @@ nlohmann::json agentDagToJson(const std::string& convId) {
     return it == s_traces.end() ? nlohmann::json() : serializeTrace(it->second);
 }
 
+void agentDagForget(const std::string& convId) {
+    s_traces.erase(convId);
+    s_fallback.erase(convId);
+}
+
 uint64_t agentDagRevision(const std::string& convId) {
     const auto it = s_traces.find(convId);
     return it == s_traces.end() ? 0 : it->second.revision;
@@ -1139,15 +1145,18 @@ static TraceStore* activeTrace(AppState& st, const std::string& convId, bool* fr
     const std::vector<ChatMsg>* msgs = conversationMsgs(st, convId);
     if (!msgs || msgs->empty()) return nullptr;
     FallbackTrace& fb = s_fallback[convId];
-    const size_t sig = transcriptSig(*msgs);
-    const double now = ImGui::GetTime();
-    const size_t liveTail = pendingSteerTail(*msgs);   // pending steers trail the live turn
-    const bool live = liveTail > 0 && (*msgs)[liveTail - 1].running;
-    if (!fb.built || fb.sig != sig || (live && now - fb.builtAt > 1.0)) {
-        buildFallback(*msgs, fb.store);
-        fb.sig = sig;
-        fb.builtAt = now;
-        fb.built = true;
+    if (const int frame = ImGui::GetFrameCount(); !fb.built || fb.sigFrame != frame) {
+        fb.sigFrame = frame;
+        const size_t sig = transcriptSig(*msgs);
+        const double now = ImGui::GetTime();
+        const size_t liveTail = pendingSteerTail(*msgs);   // pending steers trail the live turn
+        const bool live = liveTail > 0 && (*msgs)[liveTail - 1].running;
+        if (!fb.built || fb.sig != sig || (live && now - fb.builtAt > 1.0)) {
+            buildFallback(*msgs, fb.store);
+            fb.sig = sig;
+            fb.builtAt = now;
+            fb.built = true;
+        }
     }
     if (!fb.store.hasContent()) return nullptr;
     if (!st.convRunning(convId)) settleTrace(fb.store);

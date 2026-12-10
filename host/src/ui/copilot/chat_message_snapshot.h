@@ -82,6 +82,7 @@ struct MessageSnapshot {
     explicit MessageSnapshot(const ChatMsg& message) : source(message) {}
     const ChatMsg source;
     mutable std::shared_ptr<const std::string> bytes;
+    bool archived = false;  // GUI thread only: the finished message reached the raw archive
 };
 struct JsonFragment {
     std::function<nlohmann::json()> encode;
@@ -91,5 +92,28 @@ struct SessionSnapshot {
     std::vector<std::shared_ptr<MessageSnapshot>> messages;
     uint64_t dagRevision = ~uint64_t(0);
     std::shared_ptr<JsonFragment> dag;
+    const ChatMsg* checkedData = nullptr;  // live buffer at the last full comparison
+    uint64_t checkedGen = 0;               // dirty generation of the last full comparison
+    // The session file's encoder, reusable (with its encoded bytes) while metadata, messages
+    // and dag are unchanged. Cleared BEFORE any of them is replaced.
+    nlohmann::json metadata;
+    std::function<std::shared_ptr<const std::string>()> encode;
 };
+// Cheap test that `live` MAY differ from the snapshot. True is always safe. False is not proof
+// (an in-place edit outside the event seam can keep every size), so the caller must still give
+// the conversation a full comparison before its save counts as complete.
+inline bool mayDiffer(const SessionSnapshot& cached, const std::vector<ChatMsg>& live) {
+    if (!cached.encode || cached.checkedData != live.data() ||
+        cached.messages.size() != live.size()) return true;
+    for (size_t i = 0; i < live.size(); ++i) {
+        const auto& m = live[i];
+        if (!cached.messages[i] || m.running) return true;
+        const auto& s = cached.messages[i]->source;
+        if (s.revision != m.revision || s.running || s.ts != m.ts ||
+            s.text.size() != m.text.size() || s.activity.size() != m.activity.size() ||
+            s.asks.size() != m.asks.size() || s.steerState != m.steerState ||
+            s.errKind != m.errKind || s.planApprovePending != m.planApprovePending) return true;
+    }
+    return false;
+}
 }  // namespace ui::chat_persistence

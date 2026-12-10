@@ -171,6 +171,10 @@ void saveSubagentToolCallBudget(int budget);
 // pending writes; the per-frame debounce below snapshots to an ordered background writer.
 void persistChatHistory(AppState& state);
 
+// Release the run slots of deleted conversations once their runs have settled. Call where no
+// reference into AppState::runs is held.
+void sweepOrphanedRuns(AppState& state);
+
 // Save the latest transcript and composer draft, then drain pending writes before teardown.
 void flushChatPersistence(AppState& state);
 

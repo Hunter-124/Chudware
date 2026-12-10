@@ -182,7 +182,6 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/provider_usage.cpp             # shared subscription usage poll (Settings + composer rings)
   src/ui/omp_descriptors.cpp           # OMP worker payload parsing (GL-free; unit-tested)
   src/ui/omp_session_actions.cpp       # OMP session recovery actions + link (GL-free; unit-tested)
-  src/ui/oauth_capture.cpp  # in-app xAI multi-account CEF OAuth (Settings → Accounts)
   src/ui/web_capabilities.cpp  # WASM-build gap table (ui::webBuild / ui::webGapReason)
   src/ui/console_panel.cpp
   # --- W1-B: core infrastructure (toast / cursor manager / shared appearance picker) ---
@@ -215,7 +214,6 @@ set(CHUDWARE_CORE_SOURCES
   ../core/util/platform_paths.cpp # executablePath(): one readlink/_NSGetExecutablePath/GetModuleFileNameW
   src/ui/feature_tree.cpp
   src/ui/feature_tree_nested.cpp # recursive cached referenced-part/assembly document tree
-  src/ui/component_features.cpp  # assembly tree: cached read of a component `.step+` feature list
   src/ui/file_dialog.cpp   # C41: native Win32 Save/Open dialogs
   src/ui/file_explorer.cpp # Wave 3: File Explorer panel (workspace browser + recent)
   src/ui/file_thumbs.cpp   # Explorer previews of native .step+ documents (saved tessellation)
@@ -720,6 +718,19 @@ target_link_libraries(test_active_work_feed PRIVATE nlohmann_json::nlohmann_json
 set_target_properties(test_active_work_feed PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_active_work_feed COMMAND test_active_work_feed)
+
+# The cheap changed-conversation test that decides which transcripts a save compares in full.
+add_executable(test_chat_message_snapshot tests/test_chat_message_snapshot.cpp)
+target_include_directories(test_chat_message_snapshot PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/worker
+  ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/include
+  ${imgui_SOURCE_DIR})
+target_link_libraries(test_chat_message_snapshot PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_chat_message_snapshot PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_chat_message_snapshot COMMAND test_chat_message_snapshot)
 
 # PM field validation, readiness, serialization and unit transitions use the shared
 # field implementation without desktop lifecycle/rendering dependencies.

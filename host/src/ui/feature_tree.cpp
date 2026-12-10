@@ -4694,6 +4694,14 @@ void drawFeatureTreeBody(AppState& st,
         const std::string secDocKey = st.docMirror.hasDoc()
             ? st.docMirror.docId()
             : std::string();   // empty key covers the no-doc / pre-open panel state
+        if (s_secByDoc.size() > 64 && !s_secByDoc.count(secDocKey)) {
+            // A new doc is about to be added: drop the state of docs no tab holds any more.
+            for (auto it = s_secByDoc.begin(); it != s_secByDoc.end();) {
+                const bool open = std::any_of(st.docTabs.begin(), st.docTabs.end(),
+                    [&](const AppState::DocTab& t) { return t.docId == it->first; });
+                it = open ? std::next(it) : s_secByDoc.erase(it);
+            }
+        }
         SecCollapseState& sec = s_secByDoc[secDocKey];
         const bool hasMesh = st.hasDocMesh;
         if (!sec.seeded) {
@@ -6833,6 +6841,11 @@ void pollAiCadHandoff(AppState& st) {
     static std::map<std::string, std::chrono::steady_clock::time_point> retryAfter;
     static fs::file_time_type lastMtime{};
     static std::string lastCtrl;   // which control file lastMtime belongs to (reset on a switch)
+    // Legacy path: look for a new file (and retry pending reveals) about 4 times a second.
+    static std::chrono::steady_clock::time_point nextPoll{};
+    const auto pollNow = std::chrono::steady_clock::now();
+    if (pollNow < nextPoll) return;
+    nextPoll = pollNow + std::chrono::milliseconds(250);
     std::error_code ec;
 
     // 1) Cheaply pick up a newer control file (mtime-gated). Prefer docs.json; fall back to the

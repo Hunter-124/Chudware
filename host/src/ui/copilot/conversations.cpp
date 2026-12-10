@@ -24,6 +24,10 @@
 #include <memory>
 #include "chat_message_snapshot.h"
 
+// Parked conversations whose messages were handed out mutably since their last full comparison
+// against the saved snapshot (see snapshotChatHistory).
+static std::set<std::string> s_parkedMsgsTouched;
+
 // Resolve the live message vector for a conversation id — see core/app_state.h for the
 // contract. Global scope (not ui::) to match its app_state.h declaration.
 std::vector<ChatMsg>* conversationMsgs(AppState& st, const std::string& convId) {
@@ -32,7 +36,10 @@ std::vector<ChatMsg>* conversationMsgs(AppState& st, const std::string& convId) 
         st.conversations[st.activeConv].id == convId)
         return &st.chat;
     for (auto& c : st.conversations)
-        if (c.id == convId) return &c.msgs;
+        if (c.id == convId) {
+            s_parkedMsgsTouched.insert(convId);
+            return &c.msgs;
+        }
     return nullptr;
 }
 
@@ -963,6 +970,8 @@ static nlohmann::json rawMessageToJson(const ChatMsg& m) {
 }
 
 static std::unordered_map<const ChatMsg*, std::pair<std::string, size_t>> s_chatRawOwners;
+// Every s_chatRawOwners key a conversation may hold, so rebinding one never scans them all.
+static std::unordered_map<std::string, std::vector<const ChatMsg*>> s_chatRawBound;
 static std::unordered_map<std::string, std::vector<std::shared_ptr<const ChatMsg>>> s_chatRawMessageSnapshots;
 struct RawRowStamp {
     uint64_t stamp = 0;
@@ -1133,14 +1142,26 @@ static std::string activeConversationId(const AppState& st) {
     return st.conversations[(size_t)st.activeConv].id;
 }
 
+static void unbindChatRawOwners(const std::string& conversationId) {
+    const auto bound = s_chatRawBound.find(conversationId);
+    if (bound == s_chatRawBound.end()) return;
+    for (const ChatMsg* message : bound->second) {
+        const auto owner = s_chatRawOwners.find(message);
+        // The address may since have been reused by another conversation.
+        if (owner != s_chatRawOwners.end() && owner->second.first == conversationId)
+            s_chatRawOwners.erase(owner);
+    }
+    s_chatRawBound.erase(bound);
+}
+
 static void bindChatRawOwners(const std::string& conversationId,
                               const std::vector<ChatMsg>& messages) noexcept {
     if (conversationId.empty()) return;
     try {
-        for (auto it = s_chatRawOwners.begin(); it != s_chatRawOwners.end();) {
-            if (it->second.first == conversationId) it = s_chatRawOwners.erase(it);
-            else ++it;
-        }
+        unbindChatRawOwners(conversationId);
+        auto& bound = s_chatRawBound[conversationId];
+        bound.reserve(messages.size());
+        for (const auto& message : messages) bound.push_back(&message);
         for (size_t i = 0; i < messages.size(); ++i)
             s_chatRawOwners[&messages[i]] = {conversationId, i};
     } catch (...) {
@@ -1190,21 +1211,29 @@ static void archiveChangedChatMessages(const std::string& conversationId,
         bindChatRawOwners(conversationId, messages);
         auto& snapshots = s_chatRawMessageSnapshots[conversationId];
         snapshots.resize(messages.size());
+        auto& rowCache = s_chatRawRows[conversationId];
+        // A snapshot is replaced whenever its message changes, so an archived one needs nothing.
+        bool allArchived = rowCache.size() == messages.size();
+        for (size_t i = 0; allArchived && i < messages.size(); ++i)
+            allArchived = current[i]->archived;
+        if (allArchived) return;
         std::set<RawMessageKey> liveTimes;
         for (size_t i = 0; i < messages.size(); ++i) liveTimes.emplace(messages[i].ts, i);
-        auto& rowCache = s_chatRawRows[conversationId];
         for (auto it = rowCache.begin(); it != rowCache.end();) {
             if (!liveTimes.count(it->first)) it = rowCache.erase(it);
             else ++it;
         }
         for (size_t i = 0; i < messages.size(); ++i) {
             const auto& m = messages[i];
+            if (current[i]->archived) continue;
             archiveChatRows(conversationId, m, i, !m.running);
-            if (snapshots[i] && chat_persistence::sameMessage(*snapshots[i], m, false)) continue;
-            std::shared_ptr<const ChatMsg> source(current[i], &current[i]->source);
-            appendChatRawRecord(conversationId, "message", "message",
-                                [source] { return rawMessageToJson(*source); });
-            snapshots[i] = std::move(source);
+            if (!snapshots[i] || !chat_persistence::sameMessage(*snapshots[i], m, false)) {
+                std::shared_ptr<const ChatMsg> source(current[i], &current[i]->source);
+                appendChatRawRecord(conversationId, "message", "message",
+                                    [source] { return rawMessageToJson(*source); });
+                snapshots[i] = std::move(source);
+            }
+            current[i]->archived = !m.running;
         }
     } catch (...) {}
 }
@@ -1418,7 +1447,46 @@ static bool conversationIsFresh(const AppState& st, int idx);
 
 // Immutable message fragments are encoded once by the ordered writer, then concatenated.
 static std::map<std::string, chat_persistence::SessionSnapshot> s_sessionSnapshots;
-static void snapshotChatHistory(AppState& st) {
+// Bumped by each dirty save; a conversation is settled once fully compared at this generation.
+static uint64_t s_chatDirtyGen = 1;
+// The last partial save left conversations uncompared; later ticks finish them.
+static bool s_chatComparePending = false;
+
+// Every save submits every session. `full` compares every message of every session with its
+// saved snapshot. Otherwise a parked session that looks unchanged reuses its snapshot, and those
+// not yet compared since the last change are compared oldest-first within a small budget, so an
+// edit the cheap test cannot see is still saved by one of the next ticks.
+static void snapshotChatHistory(AppState& st, bool full) {
+    std::set<std::string> compareIds;
+#ifndef __EMSCRIPTEN__
+    if (!full) {
+        std::vector<std::pair<uint64_t, int>> stale;
+        for (int i = 0; i < (int)st.conversations.size(); ++i) {
+            const auto& c = st.conversations[i];
+            const auto cached = s_sessionSnapshots.find(c.id);
+            if (i == st.activeConv || st.convRunning(c.id) || s_parkedMsgsTouched.count(c.id) ||
+                cached == s_sessionSnapshots.end() ||
+                chat_persistence::mayDiffer(cached->second, c.msgs))
+                compareIds.insert(c.id);
+            else if (cached->second.checkedGen < s_chatDirtyGen)
+                stale.emplace_back(cached->second.checkedGen, i);
+        }
+        std::sort(stale.begin(), stale.end());
+        constexpr size_t kMessageBudget = 200;
+        size_t messages = 0, taken = 0;
+        for (; taken < stale.size() && (taken == 0 || messages < kMessageBudget); ++taken) {
+            const auto& c = st.conversations[stale[taken].second];
+            compareIds.insert(c.id);
+            messages += c.msgs.size();
+        }
+        s_chatComparePending = taken < stale.size();
+    } else
+#endif
+    {
+        full = true;
+        s_chatComparePending = false;
+    }
+    s_parkedMsgsTouched.clear();
 #ifndef __EMSCRIPTEN__
     chat_persistence::Snapshot snapshot;
     snapshot.history = true;
@@ -1498,6 +1566,7 @@ static void snapshotChatHistory(AppState& st) {
 #endif
         const auto dagRevision = ui::agentDagRevision(st.conversations[i].id);
         if (!cached.dag || cached.dagRevision != dagRevision) {
+            cached.encode = nullptr;
             cached.dagRevision = dagRevision;
             cached.dag = std::make_shared<chat_persistence::JsonFragment>();
             cached.dag->encode = ui::agentDagSnapshot(st.conversations[i].id);
@@ -1520,52 +1589,73 @@ static void snapshotChatHistory(AppState& st) {
                                               : st.conversations[i].queuedPromptDrafts;
         if (!qd.empty()) convObj["queued_prompt_drafts"] = qd;
         auto& snapshots = cached.messages;
-        snapshots.resize(liveMsgs.size());
-        for (size_t mi = 0; mi < liveMsgs.size(); ++mi) {
-            const auto& m = liveMsgs[mi];
-            if (snapshots[mi] && snapshots[mi]->source.revision == m.revision &&
-                chat_persistence::sameMessage(snapshots[mi]->source, m)) continue;
-            snapshots[mi] = std::make_shared<chat_persistence::MessageSnapshot>(m);
-        }
-        archiveChangedChatMessages(st.conversations[i].id, liveMsgs, snapshots);
-        auto encode = [metadata = std::move(convObj), messages = cached.messages, dag = cached.dag,
-                       encoded = std::make_shared<std::shared_ptr<const std::string>>()] {
-            if (*encoded) return *encoded;
-            auto array = [](const auto& rows) {
-                std::string wire = "[";
-                bool first = true;
-                for (const auto& row : rows) {
-                    if (!row->bytes)
-                        row->bytes = std::make_shared<const std::string>(serializeChatMessage(row->source).dump());
-                    if (!first) wire += ',';
-                    first = false;
-                    wire += *row->bytes;
-                }
-                wire += ']';
-                return wire;
-            };
-            std::string wire = metadata.dump();
-            wire.pop_back();
-            wire += ",\"msgs\":" + array(messages);
-            if (!dag->bytes) {
-                const auto value = dag->encode();
-                dag->bytes = std::make_shared<const std::string>(
-                    value.is_object() && value.contains("nodes") && !value["nodes"].empty()
-                        ? value.dump() : std::string());
+        if (full || compareIds.count(st.conversations[i].id) ||
+            snapshots.size() != liveMsgs.size()) {
+            if (snapshots.size() != liveMsgs.size()) {
+                cached.encode = nullptr;
+                snapshots.resize(liveMsgs.size());
             }
-            if (!dag->bytes->empty()) wire += ",\"agent_dag\":" + *dag->bytes;
-            wire += '}';
-            *encoded = std::make_shared<const std::string>(std::move(wire));
-            return *encoded;
-        };
+            for (size_t mi = 0; mi < liveMsgs.size(); ++mi) {
+                const auto& m = liveMsgs[mi];
+                if (snapshots[mi] && snapshots[mi]->source.revision == m.revision &&
+                    chat_persistence::sameMessage(snapshots[mi]->source, m)) continue;
+                cached.encode = nullptr;
+                snapshots[mi] = std::make_shared<chat_persistence::MessageSnapshot>(m);
+            }
+            archiveChangedChatMessages(st.conversations[i].id, liveMsgs, snapshots);
+            cached.checkedData = liveMsgs.data();
+            cached.checkedGen = s_chatDirtyGen;
+        }
+        if (cached.metadata != convObj) {
+            cached.encode = nullptr;
+            cached.metadata = std::move(convObj);
+        }
+        if (!cached.encode) {
+            auto encode = [metadata = cached.metadata, messages = cached.messages,
+                           dag = cached.dag,
+                           encoded = std::make_shared<std::shared_ptr<const std::string>>()] {
+                if (*encoded) return *encoded;
+                auto array = [](const auto& rows) {
+                    std::string wire = "[";
+                    bool first = true;
+                    for (const auto& row : rows) {
+                        if (!row->bytes)
+                            row->bytes = std::make_shared<const std::string>(serializeChatMessage(row->source).dump());
+                        if (!first) wire += ',';
+                        first = false;
+                        wire += *row->bytes;
+                    }
+                    wire += ']';
+                    return wire;
+                };
+                std::string wire = metadata.dump();
+                wire.pop_back();
+                wire += ",\"msgs\":" + array(messages);
+                if (!dag->bytes) {
+                    const auto value = dag->encode();
+                    dag->bytes = std::make_shared<const std::string>(
+                        value.is_object() && value.contains("nodes") && !value["nodes"].empty()
+                            ? value.dump() : std::string());
+                }
+                if (!dag->bytes->empty()) wire += ",\"agent_dag\":" + *dag->bytes;
+                wire += '}';
+                *encoded = std::make_shared<const std::string>(std::move(wire));
+                return *encoded;
+            };
+            // Every save copies the encoder: share its captures rather than deep-copying them.
+            cached.encode = [shared = std::make_shared<decltype(encode)>(std::move(encode))] {
+                return (*shared)();
+            };
+        }
 #ifdef __EMSCRIPTEN__
-        const auto bytes = encode();
+        const auto bytes = cached.encode();
+        cached.encode = nullptr;  // no incremental saves here: do not retain the bytes
         sessions.push_back(nlohmann::json::parse(*bytes));
         if (!atomicWriteFileDurable(chatSessionFilePath(st.conversations[i].id), *bytes))
             markChatHistoryDirty();
         else s_pruneableSessionStems.insert(chatSessionFileStem(st.conversations[i].id));
 #else
-        snapshot.serialized[chatSessionFilePath(st.conversations[i].id)] = std::move(encode);
+        snapshot.serialized[chatSessionFilePath(st.conversations[i].id)] = cached.encode;
         snapshot.keep.insert(chatSessionFileStem(st.conversations[i].id));
 #endif
         order.push_back(st.conversations[i].id);
@@ -1650,10 +1740,7 @@ static void snapshotChatHistory(AppState& st) {
         if (!writtenIds.count(it->first)) {
             s_chatRawMessageSnapshots.erase(it->first);
             s_chatRawRows.erase(it->first);
-            for (auto owner = s_chatRawOwners.begin(); owner != s_chatRawOwners.end();) {
-                if (owner->second.first == it->first) owner = s_chatRawOwners.erase(owner);
-                else ++owner;
-            }
+            unbindChatRawOwners(it->first);
             it = s_sessionSnapshots.erase(it);
         }
         else ++it;
@@ -1661,12 +1748,12 @@ static void snapshotChatHistory(AppState& st) {
 }
 
 void persistChatHistory(AppState& st) {
-    snapshotChatHistory(st);
+    snapshotChatHistory(st, /*full=*/true);
 }
 
 void flushChatPersistence(AppState& st) {
     savePromptDraft(st, true);
-    snapshotChatHistory(st);
+    snapshotChatHistory(st, /*full=*/true);
 #ifndef __EMSCRIPTEN__
     if (!chatWriter().flush()) markChatHistoryDirty();
     reportChatSaveFailure(st);
@@ -1678,7 +1765,8 @@ void maybePersistChatHistoryDebounced(AppState& st, bool force) {
 #ifndef __EMSCRIPTEN__
     reportChatSaveFailure(st);
 #endif
-    if (!force && !s_chatHistoryDirty.load(std::memory_order_relaxed)) return;
+    const bool dirty = s_chatHistoryDirty.load(std::memory_order_relaxed);
+    if (!force && !dirty && !s_chatComparePending) return;
     const double now = ImGui::GetTime();
     if (!force && (now - s_chatHistoryLastPersist) < 1.0) return;
     // persistChatHistory no-ops when the session binding isn't ready yet. Clearing the dirty
@@ -1690,7 +1778,8 @@ void maybePersistChatHistoryDebounced(AppState& st, bool force) {
         return;
     s_chatHistoryDirty.store(false, std::memory_order_relaxed);
     s_chatHistoryLastPersist = now;
-    snapshotChatHistory(st);
+    if (dirty) ++s_chatDirtyGen;
+    snapshotChatHistory(st, /*full=*/force);
 }
 
 // A transcript restored from disk or forked into a new session owns no live stream. Keep
@@ -2043,6 +2132,7 @@ void loadChatHistory(AppState& st) {
     s_chatRawMessageSnapshots.clear();
     s_chatRawRows.clear();
     s_chatRawOwners.clear();
+    s_chatRawBound.clear();
     // Park + drop everything resident — this runs before any session work has happened
     // (or from the WASM merge, which accepts a rebuild).
     parkActiveConversation(st);
@@ -2576,6 +2666,23 @@ static bool conversationIsFresh(const AppState& st, int idx) {
     return msgs.empty() && queued.empty() && !st.convRunning(c.id) && !s_userTitled.count(c.id);
 }
 
+// Drop the run slots (and traces) of conversations that no longer exist. A deleted conversation's
+// run is kept until its thread has finished and the event drain has finalized it.
+void sweepOrphanedRuns(AppState& st) {
+    for (auto it = st.runs.begin(); it != st.runs.end();) {
+        const bool resident = std::any_of(st.conversations.begin(), st.conversations.end(),
+            [&](const Conversation& c) { return c.id == it->first; });
+        // The launch thread sets `ready` before it clears `running`: test in that order.
+        if (resident || (it->second && (it->second->running.load() || it->second->ready.load() ||
+                                        agentEventsPending(*it->second)))) {
+            ++it;
+            continue;
+        }
+        agentDagForget(it->first);
+        it = st.runs.erase(it);
+    }
+}
+
 static void clearConversationViewState(AppState& st) {
     st.status = "Ready.";
     st.statusKind = 0;
@@ -2594,6 +2701,7 @@ static bool discardActiveConversationIfFresh(AppState& st) {
     st.queuedPrompts.clear();
     st.queuedPromptDrafts.clear();
     clearConversationViewState(st);
+    agentDagForget(st.conversations[st.activeConv].id);
     st.conversations.erase(st.conversations.begin() + st.activeConv);
     st.activeConv = -1;  // callers set the new active index right after
     return true;
@@ -2605,6 +2713,7 @@ void parkActiveConversation(AppState& st) {
     savePromptDraft(st, /*force=*/true);
     Conversation& c = st.conversations[st.activeConv];
     c.msgs = std::move(st.chat);
+    s_parkedMsgsTouched.insert(c.id);  // may hold edits made since the last save
     c.lastContextTokens = st.lastContextTokens;
     c.lastContextWindow = st.lastContextWindow;
     c.lastContextWindowSource = std::move(st.lastContextWindowSource);
@@ -2792,6 +2901,7 @@ void closeConversation(AppState& st, int idx) {
             st.rpc.call(kOmpCloseSessionMethod, ompCloseSessionParams(closedId),
                         [](const core::RpcResult&) {}, 15000);
         ompSessionLinkErase(closedId);
+        agentDagForget(closedId);
     }
     st.conversations.erase(st.conversations.begin() + idx);
     if (!closingActive) {

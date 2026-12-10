@@ -1,12 +1,14 @@
 """Actor-owned persisted DAG handle mapping; caller IDs never name cell files."""
 from __future__ import annotations
 
+import os
+import platform
 import secrets
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from services.agent.request_context import actor_state_root, owner_key, require_owner
+from services.agent.request_context import actor_state_root, in_cell, owner_key, require_owner
 from .run_ids import validate_run_id
 
 
@@ -29,6 +31,27 @@ class RunRecord:
 def private_runs_dir() -> Path:
     owner_key()  # fail closed before even resolving a directory
     return actor_state_root() / "dag"
+
+
+def default_runs_dir() -> Path:
+    """Return the platform default runs directory.
+
+    - Linux/macOS: $XDG_DATA_HOME/Chudware/runs/  (default ~/.local/share/Chudware/runs/)
+    - Windows:     %APPDATA%\\Chudware\\runs\\
+
+    Note: services/paths.py does not have a Linux XDG branch (known issue).
+    This function is the authoritative runs-dir resolver for services/dag.
+    Override via the runs_dir parameter to run() for hermetic tests.
+    Lives here rather than in executor.py so callers that only need the directory do
+    not import LangGraph; executor re-exports it.
+    """
+    if in_cell():
+        return private_runs_dir()
+    if platform.system() == "Windows":
+        appdata = os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
+        return Path(appdata) / "Chudware" / "runs"
+    xdg = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return Path(xdg) / "Chudware" / "runs"
 
 
 def _connect(*, create: bool = False) -> sqlite3.Connection:

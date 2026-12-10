@@ -26,6 +26,51 @@ import tempfile
 import threading
 import time
 
+_MALLOC_CHECKED = False
+
+
+def _reexec_with_fast_malloc() -> None:
+    """Re-exec THIS process with a fast allocator preloaded (tcmalloc), then return in the child.
+
+    OCCT's booleans/meshing are allocation-heavy; tcmalloc cuts modeling time ~5-10% vs glibc
+    malloc (measured, tools/perf_regression.py) with no logic change and ctest still green. The
+    engine is dlopened via ctypes, so linking an allocator into libchudware wouldn't override the
+    already-resolved glibc malloc — LD_PRELOAD before the process allocates is the only reliable
+    way, hence this early self-reexec. Opt out with CHUDWARE_NO_FAST_MALLOC=1. Loop-guarded + fully
+    best-effort: any problem just continues on the default allocator.
+    """
+    global _MALLOC_CHECKED
+    if _MALLOC_CHECKED:
+        return  # already decided in this process (the __main__ guard below runs it first)
+    _MALLOC_CHECKED = True
+    if os.name == "nt":
+        return
+    if os.environ.get("CHUDWARE_NO_FAST_MALLOC") or os.environ.get("_CHUDWARE_MALLOC_REEXEC"):
+        return
+    pre = os.environ.get("LD_PRELOAD", "")
+    if "tcmalloc" in pre or "jemalloc" in pre:
+        return  # an allocator is already preloaded (by a launcher) — respect it
+    import ctypes.util
+    lib = None
+    for cand in ("/lib64/libtcmalloc_minimal.so.4", "/usr/lib64/libtcmalloc_minimal.so.4",
+                 "/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4"):
+        if os.path.exists(cand):
+            lib = cand
+            break
+    if lib is None:
+        found = ctypes.util.find_library("tcmalloc_minimal") or ctypes.util.find_library("jemalloc")
+        lib = found
+    if not lib:
+        return
+    try:
+        env = dict(os.environ)
+        env["LD_PRELOAD"] = (lib + (":" + pre if pre else ""))
+        env["_CHUDWARE_MALLOC_REEXEC"] = "1"  # sentinel: never re-exec twice
+        os.execve(sys.executable, [sys.executable] + sys.argv, env)
+    except Exception:  # noqa: BLE001
+        pass  # exec failed -> fall through and run on the default allocator
+
+
 if __name__ == "__main__":
     # `python -m services.mcp.server` starts the stdio supervisor, which runs this module
     # again as its worker child (CHUDWARE_MCP_WORKER=1) and swaps that child for current
@@ -33,6 +78,11 @@ if __name__ == "__main__":
     from services.mcp import supervisor as _supervisor
     if _supervisor.should_supervise():
         raise SystemExit(_supervisor.run())
+    # The serving process (worker child, or an unsupervised run) re-execs onto the fast
+    # allocator HERE, before the tool imports, so they are not paid twice. main() calls it
+    # again for entry points that import this module (the compiled build); that call is a
+    # no-op once this one has run.
+    _reexec_with_fast_malloc()
 
 from mcp.server.fastmcp import FastMCP
 
@@ -1808,44 +1858,6 @@ def _warm_core() -> None:
         crash_bundle.install()
     except Exception:
         pass
-
-
-def _reexec_with_fast_malloc() -> None:
-    """Re-exec THIS process with a fast allocator preloaded (tcmalloc), then return in the child.
-
-    OCCT's booleans/meshing are allocation-heavy; tcmalloc cuts modeling time ~5-10% vs glibc
-    malloc (measured, tools/perf_regression.py) with no logic change and ctest still green. The
-    engine is dlopened via ctypes, so linking an allocator into libchudware wouldn't override the
-    already-resolved glibc malloc — LD_PRELOAD before the process allocates is the only reliable
-    way, hence this early self-reexec. Opt out with CHUDWARE_NO_FAST_MALLOC=1. Loop-guarded + fully
-    best-effort: any problem just continues on the default allocator.
-    """
-    if os.name == "nt":
-        return
-    if os.environ.get("CHUDWARE_NO_FAST_MALLOC") or os.environ.get("_CHUDWARE_MALLOC_REEXEC"):
-        return
-    pre = os.environ.get("LD_PRELOAD", "")
-    if "tcmalloc" in pre or "jemalloc" in pre:
-        return  # an allocator is already preloaded (by a launcher) — respect it
-    import ctypes.util
-    lib = None
-    for cand in ("/lib64/libtcmalloc_minimal.so.4", "/usr/lib64/libtcmalloc_minimal.so.4",
-                 "/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4"):
-        if os.path.exists(cand):
-            lib = cand
-            break
-    if lib is None:
-        found = ctypes.util.find_library("tcmalloc_minimal") or ctypes.util.find_library("jemalloc")
-        lib = found
-    if not lib:
-        return
-    try:
-        env = dict(os.environ)
-        env["LD_PRELOAD"] = (lib + (":" + pre if pre else ""))
-        env["_CHUDWARE_MALLOC_REEXEC"] = "1"  # sentinel: never re-exec twice
-        os.execve(sys.executable, [sys.executable] + sys.argv, env)
-    except Exception:  # noqa: BLE001
-        pass  # exec failed -> fall through and run on the default allocator
 
 
 # ---------------------------------------------------------------------------

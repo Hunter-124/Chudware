@@ -37,10 +37,9 @@ from typing import Annotated, Any, Optional
 from pydantic import Field
 
 from services.dag import session
-from services.dag.executor import default_runs_dir as _runs_dir
 from services.dag.run_ids import validate_run_id
 from services.agent.request_context import in_cell
-from .storage import list_run_ids, resolve_run
+from .storage import default_runs_dir as _runs_dir, list_run_ids, resolve_run
 from services.mcp.tool_registry import model_selectors
 
 # Var-keyword parameters below are annotated ``Annotated[Any, Field(default=None)]``

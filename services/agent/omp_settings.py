@@ -24,8 +24,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from services.agent import request_context as tenancy
 from services.agent.omp_bridge import BridgeError
 
@@ -195,6 +193,8 @@ def _assign(tree: dict[str, Any], key: str, value: Any) -> None:
 
 
 def _load(path: Path) -> dict[str, Any]:
+    import yaml  # deferred: only settings reads/writes need it
+
     try:
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
@@ -203,6 +203,8 @@ def _load(path: Path) -> dict[str, Any]:
 
 
 def _store(path: Path, tree: Mapping[str, Any]) -> None:
+    import yaml
+
     content = _HEADER + yaml.safe_dump(dict(tree), sort_keys=True, allow_unicode=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".cad-settings-", suffix=".yml")

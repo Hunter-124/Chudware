@@ -13,7 +13,6 @@ import math
 from typing import Callable
 
 import numpy as np
-from scipy.spatial import Delaunay, QhullError, cKDTree
 
 from .errors import CivilError
 
@@ -331,6 +330,7 @@ def build_tin(points, breaklines=None, boundary=None, *, id, name, dedupe_tol=1e
     and refuse inconsistent elevations. Boundary removal uses triangle centroids,
     as specified by the civil terrain API (not exact polygon-edge clipping).
     """
+    from scipy.spatial import Delaunay, QhullError
     tol = _number(dedupe_tol, "invalid_dedupe_tolerance")
     if tol <= 0:
         raise CivilError("invalid_dedupe_tolerance")
@@ -848,6 +848,7 @@ def _ray_daylight(p, direction, pad_z, slope, sign, triangles):
 
 def _mesh_from_facets(facets, id, name, boundary, source):
     """Merge facets and split T-junctions to preserve conforming edge topology."""
+    from scipy.spatial import cKDTree
     dedupe = _Dedupe(1e-8)
     triangles = []
     seen = set()

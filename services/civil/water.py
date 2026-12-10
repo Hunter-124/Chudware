@@ -20,8 +20,6 @@ import math
 import warnings as _warnings
 
 import numpy as np
-from scipy.sparse import bmat, coo_matrix, diags
-from scipy.sparse.linalg import MatrixRankWarning, spsolve
 
 from .errors import CivilError
 
@@ -421,6 +419,8 @@ def _status_updates(links, statuses, imposed, q, heads, nodes, levels, speeds):
 
 
 def _steady(net, options, formula, nodes, junctions, fixed, tanks, links, levels, imposed, t, initial=None):
+    from scipy.sparse import bmat, coo_matrix, diags
+    from scipy.sparse.linalg import MatrixRankWarning, spsolve
     n, m = len(junctions), len(links)
     index = {ident: i for i, ident in enumerate(junctions)}
     boundary = {ident: nodes[ident]["head"]*_pattern(net, options, nodes[ident].get("pattern"), t)

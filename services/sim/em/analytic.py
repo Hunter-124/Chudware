@@ -17,8 +17,6 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Tuple
 
-import numpy as np
-
 C0 = 299_792_458.0  # speed of light, m/s
 MU0 = 4.0e-7 * math.pi          # vacuum permeability, H/m (classical SI definition)
 EPS0 = 1.0 / (MU0 * C0**2)      # vacuum permittivity from c = 1/sqrt(mu0*eps0)
@@ -217,6 +215,7 @@ def gamma(f_hz: np.ndarray, fc_hz: float, eps_r: float = 1.0) -> np.ndarray:
 
     gamma = alpha + j*beta; evanescent (real) below cutoff, propagating above.
     """
+    import numpy as np
     f = np.asarray(f_hz, dtype=float)
     fc_hz = _positive_finite(fc_hz, "fc_hz")
     eps_r = _positive_finite(eps_r, "eps_r")
@@ -242,6 +241,7 @@ def uniform_section_sparams(f_hz: np.ndarray, fc_hz: float, length_m: float,
     |S21| = 1 with linear-in-beta phase.  This is the trusted reference the FDTD
     validation compares against.
     """
+    import numpy as np
     length_m = _positive_finite(length_m, "length_m")
     g = gamma(f_hz, fc_hz, eps_r)
     s21 = np.exp(-g * length_m)
@@ -253,6 +253,7 @@ def uniform_section_sparams(f_hz: np.ndarray, fc_hz: float, length_m: float,
 
 def gaussian_pulse(t_s: np.ndarray, f0_hz: float, fc_bw_hz: float) -> np.ndarray:
     """openEMS-style Gaussian-modulated sine: centre f0, 20 dB bandwidth ~ fc_bw."""
+    import numpy as np
     t_s = np.asarray(t_s, dtype=float)
     f0_hz = _positive_finite(f0_hz, "f0_hz")
     fc_bw_hz = _positive_finite(fc_bw_hz, "fc_bw_hz")
@@ -276,6 +277,7 @@ def timedomain_response(fc_hz: float, length_m: float, f0_hz: float, bw_hz: floa
 
     Returns dict with t_s, v_in (excitation), v_out (transmitted waveform).
     """
+    import numpy as np
     fc_hz = _positive_finite(fc_hz, "fc_hz")
     length_m = _positive_finite(length_m, "length_m")
     f0_hz = _positive_finite(f0_hz, "f0_hz")
@@ -304,6 +306,7 @@ def timedomain_response(fc_hz: float, length_m: float, f0_hz: float, bw_hz: floa
 def rect_te_field(a_m: float, b_m: float, m: int, n: int,
                   nx: int = 32, ny: int = 16) -> np.ndarray:
     """|Hz| of TEmn on an nx x ny preview grid (unit peak). For mode-preview payloads."""
+    import numpy as np
     a_m = _positive_finite(a_m, "a_m")
     b_m = _positive_finite(b_m, "b_m")
     nx = _positive_int(nx, "nx", 4096)

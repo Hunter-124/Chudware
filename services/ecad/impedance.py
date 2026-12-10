@@ -41,8 +41,6 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from scipy.special import ellipk  # complete elliptic integral K(m), m = k**2
-
 # Speed of light in vacuum (mm/s) -- delay is reported per-mm so we keep mm units throughout.
 _C_MM_PER_S = 299_792_458_000.0
 # One-way delay of a vacuum line, ps per mm (1/c expressed in ps/mm).
@@ -155,6 +153,7 @@ def stripline_z0(w: float, h: float, t: float, er: float) -> dict[str, float]:
 def _ellip_ratio(k: float) -> float:
     """K(k)/K(k') for the complete elliptic integral, with the standard small-/large-k asymptotes
     for numerical robustness near k->0 and k->1 (scipy's ``ellipk`` takes the parameter m=k^2)."""
+    from scipy.special import ellipk  # complete elliptic integral K(m), m = k**2
     k = min(max(k, 1e-9), 1.0 - 1e-12)
     kp = math.sqrt(1.0 - k * k)
     return float(ellipk(k * k) / ellipk(kp * kp))

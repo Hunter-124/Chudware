@@ -19,9 +19,6 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from scipy.integrate import quad
-from scipy.optimize import brentq
-from scipy.special import gammaincinv, gammaln
 
 from .errors import CivilError
 
@@ -376,6 +373,9 @@ def nrcs_unit_hydrograph(area_m2, tc_s, dt_s, peak_rate_factor=484):
         q = np.interp(t / tp, table["t_over_tp"], table["q_over_qp"], left=0, right=0) * peak_formula
         shape_factor = None
     else:
+        from scipy.optimize import brentq
+        from scipy.special import gammaincinv, gammaln
+
         def prf_of_m(m):
             integral = math.exp(m + float(gammaln(m + 1)) - (m + 1) * math.log(m))
             return 645.33 / integral
@@ -528,6 +528,7 @@ def _curve(points, field, *, increasing_y=False):
 
 
 def _prepare_outlet(outlet, stage_bounds):
+    from scipy.integrate import quad
     if not isinstance(outlet, dict):
         raise CivilError("invalid_outlet")
     kind = outlet.get("type")
@@ -627,6 +628,7 @@ def modified_puls(inflow_hydrograph, stage_storage, outlets, initial_stage, dt_s
     so interpolation does not discard storm volume. Each actual interval is no
     longer than dt_s. No extrapolation of stage-storage and no hidden spillway.
     """
+    from scipy.optimize import brentq
     dt = _number(dt_s, "dt_s", positive=True)
     if not isinstance(inflow_hydrograph, dict):
         raise CivilError("invalid_hydrograph")

@@ -22,9 +22,6 @@ import math
 from typing import Callable
 
 import numpy as np
-from scipy.integrate import quad
-from scipy.optimize import minimize_scalar
-from scipy.special import fresnel
 
 from .errors import CivilError
 
@@ -81,12 +78,16 @@ def _spiral_local(s: float, k0: float, rate: float) -> complex:
     u0 = k0 / rate / scale
     u1 = u0 + s / scale
     if max(abs(u0), abs(u1)) > 1000 or abs(u1 - u0) < 1e-4 * max(1, abs(u0)):
+        from scipy.integrate import quad
+
         phase = lambda u: k0 * u + rate * u * u / 2
         real, err_x = quad(lambda u: math.cos(phase(u)), 0, s, epsabs=1e-10, epsrel=1e-11, limit=500)
         imag, err_y = quad(lambda u: math.sin(phase(u)), 0, s, epsabs=1e-10, epsrel=1e-11, limit=500)
         if max(err_x, err_y) > max(1e-8, s * 1e-10):
             raise CivilError("spiral_integration_not_converged", "Reduce the spiral's angular extent")
         return complex(real, imag)
+    from scipy.special import fresnel
+
     s0, c0 = fresnel(u0)
     s1, c1 = fresnel(u1)
     phase = -k0 * k0 / (2 * rate)
@@ -424,6 +425,8 @@ def station_offset(al: dict, x: float, y: float) -> tuple[float, float]:
             def squared(s):
                 px, py, _ = segment.at(s)
                 return (px - target[0]) ** 2 + (py - target[1]) ** 2
+            from scipy.optimize import minimize_scalar
+
             for j in range(n):
                 lo, hi = segment.length * j / n, segment.length * (j + 1) / n
                 optimum = minimize_scalar(squared, bounds=(lo, hi), method="bounded",

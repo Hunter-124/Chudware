@@ -67,9 +67,18 @@ def enabled(environ: Mapping[str, str] | None = None, socket_path: str = LANE_SO
 
 
 # Loopback only and never through the egress proxy: the lane is the cell's own forwarder.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# Built on first use: build_opener loads the platform certificate store, which every
+# importer would otherwise pay for at startup.
+_OPENER: urllib.request.OpenerDirector | None = None
 _cache_lock = threading.Lock()
 _cache: tuple[float, list[dict[str, Any]]] | None = None
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    global _OPENER
+    if _OPENER is None:
+        _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return _OPENER
 
 
 def clear_cache() -> None:
@@ -163,8 +172,9 @@ def models(*, refresh: bool = False, timeout: float = 5.0) -> list[dict[str, Any
         if not refresh and _cache is not None and _cache[0] > now:
             return [dict(row) for row in _cache[1]]
     request = urllib.request.Request(LANE_BASE_URL + "/models", headers={"Accept": "application/json"})
+    opener = _opener()
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             if response.status != 200:
                 raise LaneError(f"demo model lane answered HTTP {response.status}")
             raw = response.read(_MAX_BYTES + 1)

@@ -1694,7 +1694,9 @@ def register_reveng_session_tools(mcp: FastMCP) -> None:
     def reveng_set_scale(
         session_id: str,
         method: str,
-        params: Optional[Union[dict, str]] = None,
+        # PEP 604 form: typing caches Optional[Union[...]] by set equality, so the
+        # advertised anyOf order would follow whichever equal Union was built first.
+        params: dict | str | None = None,
     ) -> str:
         """Solve and record scale calibration for *session_id* (contracts/reveng.md §8.2).
 

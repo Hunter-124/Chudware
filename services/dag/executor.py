@@ -10,8 +10,6 @@ Usage:
 from __future__ import annotations
 
 import json
-import os
-import platform
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -23,30 +21,7 @@ from .graph_loader import DagState, EmitFn, build_state_graph, validate_graph
 from .event_journal import EventJournal
 from .run_ids import validate_run_id
 from services.agent.request_context import in_cell
-from .storage import create_run, private_runs_dir, resolve_run
-
-# ---------------------------------------------------------------------------
-# Runs directory resolution
-# ---------------------------------------------------------------------------
-
-def default_runs_dir() -> Path:
-    """Return the platform default runs directory.
-
-    - Linux/macOS: $XDG_DATA_HOME/Chudware/runs/  (default ~/.local/share/Chudware/runs/)
-    - Windows:     %APPDATA%\\Chudware\\runs\\
-
-    Note: services/paths.py does not have a Linux XDG branch (known issue).
-    This function is the authoritative runs-dir resolver for services/dag.
-    Override via the runs_dir parameter to run() for hermetic tests.
-    """
-    if in_cell():
-        return private_runs_dir()
-    if platform.system() == "Windows":
-        appdata = os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
-        return Path(appdata) / "Chudware" / "runs"
-    xdg = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return Path(xdg) / "Chudware" / "runs"
-
+from .storage import create_run, default_runs_dir, private_runs_dir, resolve_run  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Public API

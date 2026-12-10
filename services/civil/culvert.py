@@ -17,8 +17,6 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from scipy.optimize import brentq
-
 from .errors import CivilError
 
 _G = 9.80665
@@ -92,6 +90,7 @@ def _circle_area(theta, diameter):
 
 
 def _critical(p, q):
+    from scipy.optimize import brentq
     if q == 0:
         return 0.0, 0.0, 0.0
     if p["shape"] == "rectangular":

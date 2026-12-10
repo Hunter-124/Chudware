@@ -10,18 +10,26 @@ from __future__ import annotations
 
 from collections import deque
 from copy import deepcopy
+from functools import lru_cache
 import math
 from typing import Callable
-
-from scipy.optimize import brentq
 
 from .errors import CivilError
 
 G = 9.80665
 _REFERENCE = "FHWA HEC-22, 4th ed. (2024), chapters 6 and 9; Chow (1959)"
-_THETA_MAX = brentq(lambda t: 5 * t * (1 - math.cos(t)) - 2 * (t - math.sin(t)), math.pi, 2 * math.pi)
-_MAX_RATIO = (1 - math.cos(_THETA_MAX / 2)) / 2
 _UNSET = object()
+
+
+@lru_cache(maxsize=None)
+def _max_ratio() -> float:
+    """Depth/diameter ratio of a circular section's maximum Manning discharge.
+
+    Solved on first use rather than at import, so importing this module does not load scipy.
+    """
+    from scipy.optimize import brentq
+    theta_max = brentq(lambda t: 5 * t * (1 - math.cos(t)) - 2 * (t - math.sin(t)), math.pi, 2 * math.pi)
+    return (1 - math.cos(theta_max / 2)) / 2
 
 
 def _result(name: str, **values) -> dict:
@@ -142,7 +150,7 @@ def full_flow_capacity(shape_spec: dict, slope: float, n: float) -> dict:
         raise CivilError("missing_height", "A full/bankfull capacity requires a section height.")
     q = _manning(shape_spec, height, s, roughness)
     area = _geometry(shape_spec, height)[0]
-    max_depth = height * _MAX_RATIO if kind == "circular" else height
+    max_depth = height * _max_ratio() if kind == "circular" else height
     max_q = _manning(shape_spec, max_depth, s, roughness)
     # The roof is wetted only in full closed rectangular flow; free-surface
     # limiting capacity just below the roof is larger than pressure-full Q.
@@ -159,6 +167,7 @@ def normal_depth(shape_spec: dict, flow_m3s: float, slope: float, n: float) -> d
     Circular flows above pressure-full Q but below maximum Q have two roots;
     the ascending-capacity (shallower) branch is chosen and reported explicitly.
     """
+    from scipy.optimize import brentq
     q, s, roughness = _flow_inputs(flow_m3s, slope, n)
     kind, width, height, _, closed = _shape(shape_spec)
     full = None
@@ -197,6 +206,7 @@ def normal_depth(shape_spec: dict, flow_m3s: float, slope: float, n: float) -> d
 
 def critical_depth(shape_spec: dict, flow_m3s: float) -> dict:
     """Solve Q²T/(g A³)=1; rectangular result equals (q²/g)^(1/3)."""
+    from scipy.optimize import brentq
     q, _, _ = _flow_inputs(flow_m3s)
     kind, width, height, _, closed = _shape(shape_spec)
     if q == 0:
@@ -628,6 +638,7 @@ def standard_step(channel_shape: dict, flow_m3s: float, n: float, slope: float, 
     upstream, supercritical downstream. Critical controls/jumps are not crossed.
     Station is measured in the flow direction from the control, so upstream x<0.
     """
+    from scipy.optimize import brentq
     q, s, roughness = _flow_inputs(flow_m3s, slope, n)
     if q == 0:
         raise CivilError("zero_flow_profile")

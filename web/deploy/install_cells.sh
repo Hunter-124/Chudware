@@ -56,8 +56,9 @@ CELL="$STAGE/cell"
 mkdir -p "$CELL/bin" "$CELL/agent/prompts" "$CELL/contracts"
 
 # Engine: hostd, the shape-build helper, the engine library and optional siblings
-# it loads from its own directory (meshing, 3MF, and the learned-mesh advisor runtime).
-for f in chudware-hostd chudware-shape-build-worker libchudware.so libngcore.so libnglib.so lib3mf.so "$ENGINE"/libonnxruntime*; do
+# it loads from its own directory (meshing, 3MF, the .3dm plugin, and the learned-mesh
+# advisor runtime).
+for f in chudware-hostd chudware-shape-build-worker libchudware.so libngcore.so libnglib.so lib3mf.so libchudware_3dm.so "$ENGINE"/libonnxruntime*; do
   f="$(basename "$f")"
   if [ -e "$ENGINE/$f" ]; then cp -L "$ENGINE/$f" "$CELL/bin/$f"; fi
 done

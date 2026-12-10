@@ -1125,6 +1125,49 @@ TEST_CASE("3MF model units scale the raw mesh to document millimetres") {
 }
 #endif
 
+#ifdef CHUDWARE_WITH_OPENNURBS
+// .3dm goes through the lazily loaded openNURBS plugin (libchudware_3dm beside this binary).
+TEST_CASE("3DM export round-trips named float32 meshes through the openNURBS plugin") {
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape();
+    const TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(40, 0, 0), gp_Dir(0, 0, 1)), 4.0, 12.0).Shape();
+    const fs::path path = tmp("plugin_roundtrip.3dm");
+    fs::remove(path);
+    chudware::doc::export_bodies({box, cyl}, path.string(), "3dm");
+    REQUIRE(fs::exists(path));
+
+    const auto raw = chudware::doc::read_mesh_raw(path.string(), "3dm");
+    REQUIRE(raw.size() == 2);
+    CHECK(raw[0].first == "Body1");
+    CHECK(raw[1].first == "Body2");
+    for (const auto& [name, mesh] : raw) {
+        CHECK(mesh.triangle_count() > 0);
+        // Every coordinate was stored as float32 and widened back exactly.
+        for (double v : mesh.verts) CHECK(static_cast<double>(static_cast<float>(v)) == v);
+        for (uint32_t i : mesh.tris) CHECK(i < mesh.vertex_count());
+    }
+    CHECK(*std::max_element(raw[0].second.verts.begin(), raw[0].second.verts.end()) ==
+          doctest::Approx(30.0).epsilon(1e-6));
+
+    const auto bodies = chudware::doc::import_bodies(path.string(), "3dm");
+    REQUIRE(bodies.size() == 2);
+    CHECK(bodies[0].first == "Body1");
+    CHECK(vol(bodies[0].second) == doctest::Approx(6000.0).epsilon(1e-6));
+    fs::remove(path);
+
+    const fs::path junk = tmp("not_rhino.3dm");
+    { std::ofstream(junk, std::ios::binary) << "not a rhino file"; }
+    try {
+        chudware::doc::read_mesh_raw(junk.string(), "3dm");
+        FAIL("junk .3dm read succeeded");
+    } catch (const chudware::doc::OpError& e) {
+        CHECK(e.code == "import_failed");
+        CHECK(std::string(e.what()).find("could not read Rhino file") != std::string::npos);
+    }
+    fs::remove(junk);
+}
+#endif
+
 TEST_CASE("native input boundary: PLY rejects malformed properties before mesh consumers") {
     using namespace chudware::doc;
     const fs::path path = tmp("ply_boundary.ply");

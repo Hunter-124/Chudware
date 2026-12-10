@@ -56,7 +56,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | doctest | 2.4.11 | MIT | fetched at build; test binaries only, not shipped | https://github.com/doctest/doctest |
 | Polyhedral-FEA (mesher and mesh advisor model) | commit `e14c773d3b332bdade0937de4f3b7def0b530e64` | BSD-3-Clause | fetched at build and statically linked; advisor model files shipped beside the engine | repository URL recorded in `core/cmake/ProvisionPolymesh.cmake` |
 | ONNX Runtime | 1.28.0 | MIT | prebuilt, fetched at build; Windows x64 and Linux x86-64 only | https://github.com/microsoft/onnxruntime |
-| openNURBS (from rhino3dm 8.17.0) | commit `6c91d229ab561fe21c92ffdd97934c77ff945e0a` | LicenseRef-openNURBS AND Zlib | fetched at build and statically linked | https://github.com/mcneel/opennurbs |
+| openNURBS (from rhino3dm 8.17.0) | commit `6c91d229ab561fe21c92ffdd97934c77ff945e0a` | LicenseRef-openNURBS AND Zlib | fetched at build and statically linked into the `libchudware_3dm` plugin | https://github.com/mcneel/opennurbs |
 | lib3mf | 2.5.0 | BSD-2-Clause | prebuilt, fetched at build; loaded at run time | https://github.com/3MFConsortium/lib3mf |
 | SuiteSparse CHOLMOD | build-host version | LGPL-2.1-or-later AND GPL-2.0-or-later (the Supernodal module used by Chudware is GPL-2.0-or-later; see `license_debt.md` item 22) | system library, optional (`CHUDWARE_WITH_CHOLMOD`); bundled in the Linux AppImage when enabled | https://github.com/DrTimothyAldenDavis/SuiteSparse |
 | Dear ImGui | v1.91.6-docking | MIT | fetched at build | https://github.com/ocornut/imgui |

@@ -416,7 +416,7 @@ SHAPE_WORKER="$ENGINE_DIR/chudware-shape-build-worker"
 }
 cp "$SHAPE_WORKER" "$FRAMEWORKS/chudware-shape-build-worker"
 chmod u+wx "$FRAMEWORKS/chudware-shape-build-worker"
-for sibling in libnglib.dylib libngcore.dylib lib3mf.dylib; do
+for sibling in libnglib.dylib libngcore.dylib lib3mf.dylib libchudware_3dm.dylib; do
     if [ -f "$ENGINE_DIR/$sibling" ]; then
         cp "$ENGINE_DIR/$sibling" "$FRAMEWORKS/$sibling"
         chmod u+w "$FRAMEWORKS/$sibling"

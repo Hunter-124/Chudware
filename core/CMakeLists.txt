@@ -1164,8 +1164,8 @@ if(CHUDWARE_WITH_OCCT)
   # Provision + build opennurbsStatic from the SAME rhino3dm v8.17.0 the retired
   # Python engine wrapped via the `rhino3dm 8.17.0` wheel, so the
   # .3dm mesh extraction (ON_Mesh m_V float32 + m_F quad/tri) is bit-identical.
-  # opennurbs.h lives ONLY in doc/formats.cpp; chudware_doc compiles with
-  # CHUDWARE_WITH_OPENNURBS + the include dir and links opennurbsStatic below.
+  # opennurbs.h lives ONLY in the chudware_3dm plugin (doc/formats_3dm_plugin.cpp), which
+  # links opennurbsStatic and is loaded lazily by doc/formats.cpp — see chudware_3dm below.
   if(CHUDWARE_WITH_OPENNURBS)
     include(ProvisionOpenNURBS)
   endif()
@@ -1564,6 +1564,9 @@ if(CHUDWARE_WITH_OCCT)
     target_compile_definitions(test_import_roundtrip PRIVATE CHUDWARE_WITH_POLYMESH)
     chudware_polymesh_stage_runtime(test_import_roundtrip)
   endif()
+  if(CHUDWARE_WITH_OPENNURBS)
+    target_compile_definitions(test_import_roundtrip PRIVATE CHUDWARE_WITH_OPENNURBS)
+  endif()
   add_test(NAME import_roundtrip COMMAND test_import_roundtrip)
   set_tests_properties(import_roundtrip PROPERTIES RUN_SERIAL TRUE
     ENVIRONMENT_MODIFICATION "${_occt_envmod}")
@@ -1706,14 +1709,13 @@ if(CHUDWARE_WITH_OCCT)
     target_include_directories(chudware_doc PRIVATE ${LIB3MF_INCLUDE_DIR})
     target_compile_definitions(chudware_doc PRIVATE CHUDWARE_WITH_LIB3MF)
   endif()
-  # openNURBS (.3dm): the opennurbs include dir + the enabling define, PRIVATE so
-  # opennurbs.h stays confined to formats.cpp's TU; opennurbsStatic is linked
-  # PUBLIC so it propagates onto the final libchudware DLL link line. UNICODE/_UNICODE
-  # are required by opennurbs.h (its ON_wString APIs assume the wide CRT) — set
-  # PRIVATE on chudware_doc so only this lib's TUs see them. (gated: CHUDWARE_WITH_OPENNURBS —
-  # formats.cpp compiles out its .3dm path when the define is absent.)
+  # openNURBS (.3dm): formats.cpp reaches openNURBS only through the C ABI of the
+  # chudware_3dm plugin (defined below), so the engine no longer links opennurbsStatic and
+  # never runs its static initialisation on load. The enabling define stays PRIVATE;
+  # UNICODE/_UNICODE keep the Win32 API surface chudware_doc's TUs have always compiled
+  # against. (gated: CHUDWARE_WITH_OPENNURBS — formats.cpp compiles out its .3dm path
+  # when the define is absent.)
   if(CHUDWARE_WITH_OPENNURBS)
-    target_include_directories(chudware_doc PRIVATE ${OPENNURBS_INCLUDE_DIR})
     target_compile_definitions(chudware_doc PRIVATE CHUDWARE_WITH_OPENNURBS UNICODE _UNICODE)
   endif()
   target_link_libraries(chudware_doc PUBLIC
@@ -1727,15 +1729,36 @@ if(CHUDWARE_WITH_OCCT)
     target_link_libraries(chudware_doc PUBLIC advapi32)
   endif()
   if(CHUDWARE_WITH_OPENNURBS)
+    # The .3dm plugin: opennurbsStatic behind the minimal C ABI of doc/formats_3dm_abi.h.
+    # formats.cpp loads it on first .3dm use from beside the module that holds it, so it
+    # is built into the same bin/ as libchudware and the test binaries, and every consumer
+    # of chudware_doc (the engine, tests) builds it.
+    add_library(chudware_3dm SHARED doc/formats_3dm_plugin.cpp)
+    target_include_directories(chudware_3dm PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR} ${OPENNURBS_INCLUDE_DIR})
+    # UNICODE/_UNICODE are required by opennurbs.h (its ON_wString APIs assume the wide CRT).
+    target_compile_definitions(chudware_3dm PRIVATE UNICODE _UNICODE)
     if(WIN32)
-      target_link_libraries(chudware_doc PUBLIC opennurbsStatic)
+      target_link_libraries(chudware_3dm PRIVATE opennurbsStatic)
     else()
       # opennurbsStatic (MY_ZCALLOC -> it provides zcalloc/zcfree) and its bundled `zlib`
       # archive (which CALLS zcfree but, built with MY_ZCALLOC, doesn't define it) form a
       # circular static-lib dependency. MSVC's linker rescans automatically; GNU ld needs
       # both archives inside one --start-group/--end-group, which $<LINK_GROUP:RESCAN> emits.
-      target_link_libraries(chudware_doc PUBLIC "$<LINK_GROUP:RESCAN,opennurbsStatic,zlib>")
+      target_link_libraries(chudware_3dm PRIVATE "$<LINK_GROUP:RESCAN,opennurbsStatic,zlib>")
+      if(NOT APPLE)
+        # Export only the chudware_3dm_* entry points, not the archives' symbols.
+        target_link_options(chudware_3dm PRIVATE "LINKER:--exclude-libs,ALL")
+      endif()
     endif()
+    set_target_properties(chudware_3dm PROPERTIES
+      OUTPUT_NAME libchudware_3dm   # libchudware_3dm.{dll,so,dylib}
+      PREFIX ""
+      CXX_VISIBILITY_PRESET hidden
+      VISIBILITY_INLINES_HIDDEN ON
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_dependencies(chudware_doc chudware_3dm)
   endif()
 
   if(UNIX)

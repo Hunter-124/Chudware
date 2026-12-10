@@ -322,7 +322,8 @@ Drains refuse independent newcomers by name: `stale_binary` (soft, above),
 ## Installer integration
 
 - **AppImage** (`packaging/linux/build_appimage.sh`): stages
-  `usr/bin/chudware-hostd`, the full-FEA `usr/lib/libchudware.so`, optional lib3mf,
+  `usr/bin/chudware-hostd`, the full-FEA `usr/lib/libchudware.so`, optional lib3mf and the openNURBS
+  `.3dm` plugin (`libchudware_3dm.so`),
   and the Polyhedral-FEA advisor package beside the supplied engine,
   plus its non-system dependency closure via an `ldd` walk filtered by the
   AppImage excludelist. The build script probes the staged engine's `dlopen`;
@@ -344,7 +345,7 @@ Drains refuse independent newcomers by name: `stale_binary` (soft, above),
   POSIX deployment keeps copy-to-temp plus atomic rename, never overwriting a live
   mapped engine library.
 - **Dev tree (Linux)**: `./build.sh stage` deploys `libchudware.so`, optional lib3mf/
-  advisor artifacts, and `chudware-hostd` from `core/build-occt-linux/bin` into
+  openNURBS-plugin/advisor artifacts, and `chudware-hostd` from `core/build-occt-linux/bin` into
   `services/dist/Chudware/`, the directory that `core_bridge` and
   `daemon_bridge.resolve_hostd_bin` try first. Each file uses copy-to-temp plus
   atomic rename. Always stage the pair together: the daemon instance key is

@@ -49,25 +49,18 @@
 #pragma comment(lib, "oleaut32.lib")
 #endif
 
-// openNURBS (Rhino .3dm read/write) — CONFINED to this TU, guarded by
-// CHUDWARE_WITH_OPENNURBS. opennurbs.h is the single umbrella header; it pulls in
-// <windows.h> itself on Win32. NOMINMAX (so its includes don't redefine
-// min/max) is set above when lib3mf is enabled; set it here too for an
-// openNURBS-only build. The static lib (opennurbsStatic) carries the bundled
-// zlib + Win32 system libs. We read the STORED ON_Mesh (m_V float32 / m_F
-// quad/tri) — the SAME data the rhino3dm wheel exposes — so extraction is
-// bit-identical to the Python oracle.
+// openNURBS (Rhino .3dm read/write) lives in the libchudware_3dm plugin
+// (doc/formats_3dm_plugin.cpp), loaded from beside this module on first .3dm use so the
+// engine never pays openNURBS's static initialisation (a full installed-font enumeration)
+// at load time. Guarded by CHUDWARE_WITH_OPENNURBS; only the plain-C ABI is seen here.
 #ifdef CHUDWARE_WITH_OPENNURBS
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
+#include "doc/formats_3dm_abi.h"
+#ifndef _WIN32
+#include <dlfcn.h>  // dlopen/dladdr: load the plugin beside this module
 #endif
-#ifndef WIN32_LEAN_AND_MEAN
-// opennurbs.h is fine with the lean Win32 surface; it does not use the codepage
-// helpers the lib3mf binding needs.
-#endif
-#endif
-#include "opennurbs.h"
+#include <memory>
+#include <mutex>
+#include <system_error>
 #endif
 
 #include "doc/formats.h"
@@ -1916,92 +1909,152 @@ struct OnNamedMesh {
     MeshData mesh;
 };
 
-// Triangulate one ON_Mesh EXACTLY as engine/doc/formats.py::_rhino_mesh_to_arrays:
-//   verts = float32 [(V.x, V.y, V.z) for each m_V]
-//   for each face: a,b,c = vi[0..2], d = vi[3]; emit (a,b,c); if d != c emit (a,c,d)
-// rhino3dm's Faces[fi] always yields a 4-tuple (vi[0..3]); a triangle has
-// vi[3]==vi[2], so the quad test reduces to vi[3] != vi[2] — IDENTICAL to the
-// oracle's `d != c`.
-MeshData on_mesh_to_arrays(const ON_Mesh& mesh) {
-    MeshData out;
-    const int nv = mesh.m_V.Count();
-    out.verts.reserve(static_cast<std::size_t>(nv) * 3);
-    for (int i = 0; i < nv; ++i) {
-        const ON_3fPoint& p = mesh.m_V[i];  // float32, exactly like rhino3dm's mesh.Vertices[i]
-        out.verts.push_back(static_cast<double>(p.x));
-        out.verts.push_back(static_cast<double>(p.y));
-        out.verts.push_back(static_cast<double>(p.z));
-    }
-    const int nf = mesh.m_F.Count();
-    out.tris.reserve(static_cast<std::size_t>(nf) * 6);
-    for (int fi = 0; fi < nf; ++fi) {
-        const ON_MeshFace& f = mesh.m_F[fi];
-        const uint32_t a = static_cast<uint32_t>(f.vi[0]);
-        const uint32_t b = static_cast<uint32_t>(f.vi[1]);
-        const uint32_t c = static_cast<uint32_t>(f.vi[2]);
-        const uint32_t d = static_cast<uint32_t>(f.vi[3]);
-        out.tris.push_back(a);
-        out.tris.push_back(b);
-        out.tris.push_back(c);
-        if (d != c) {  // a real quad → second triangle (a, c, d)
-            out.tris.push_back(a);
-            out.tris.push_back(c);
-            out.tris.push_back(d);
+// The openNURBS plugin's file name, per platform. It is looked up ONLY beside the module
+// that holds this code (libchudware, or a test binary linking chudware_doc statically):
+// a stale or foreign copy found on PATH must never answer a .3dm request.
+#if defined(_WIN32)
+constexpr const char* k3dmPluginName = "libchudware_3dm.dll";
+#elif defined(__APPLE__)
+constexpr const char* k3dmPluginName = "libchudware_3dm.dylib";
+#else
+constexpr const char* k3dmPluginName = "libchudware_3dm.so";
+#endif
+
+struct Rhino3dmPlugin {
+    chudware_3dm_read_fn read = nullptr;
+    chudware_3dm_write_fn write = nullptr;
+    chudware_3dm_free_fn free = nullptr;
+};
+
+// Directory of the module this function was linked into.
+std::filesystem::path this_module_dir() {
+#ifdef _WIN32
+    HMODULE self = nullptr;
+    if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(&this_module_dir), &self) ||
+        self == nullptr)
+        return {};
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = ::GetModuleFileNameW(self, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) return {};
+        if (n < buf.size()) {
+            buf.resize(n);
+            return std::filesystem::path(buf).parent_path();
         }
+        buf.resize(buf.size() * 2);  // truncated: long path
     }
-    return out;
+#else
+    Dl_info info;
+    if (dladdr(reinterpret_cast<void*>(&this_module_dir), &info) && info.dli_fname)
+        return std::filesystem::path(info.dli_fname).parent_path();
+    return {};
+#endif
 }
 
+// Load (once, thread-safely) the openNURBS plugin beside this module. A failed load is
+// not cached, so a plugin restored next to a running engine is picked up by the next
+// .3dm request. `code` is the OpError code of the calling lane (import_failed /
+// export_failed); `verb` names the operation in the message.
+const Rhino3dmPlugin& rhino3dm_plugin(const char* code, const char* verb,
+                                      const std::string& path) {
+    static std::mutex mu;
+    static Rhino3dmPlugin plugin;
+    static bool loaded = false;
+    std::lock_guard<std::mutex> lock(mu);
+    if (loaded) return plugin;
+
+    const std::filesystem::path dir = this_module_dir();
+    const std::filesystem::path file = dir.empty() ? std::filesystem::path(k3dmPluginName)
+                                                   : dir / k3dmPluginName;
+    const std::string file_s = file.string();
+    auto fail = [&](const std::string& why) -> OpError {
+        return OpError(code,
+                       std::string("3DM ") + verb + " needs the openNURBS plugin " +
+                           k3dmPluginName + " beside the engine (" + file_s + "): " + why +
+                           ". Reinstall Chudware, or rebuild core (target chudware_3dm) and "
+                           "restage it next to libchudware.",
+                       {{"format", "3dm"},
+                        {"path", path},
+                        {"plugin", file_s},
+                        {"reason", "openNURBS plugin unavailable"}});
+    };
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::is_regular_file(file, ec))
+        throw fail("file not found");
+
+#ifdef _WIN32
+    // LOAD_WITH_ALTERED_SEARCH_PATH: the plugin's own dependencies resolve from its folder
+    // first, like libchudware's do.
+    HMODULE h = ::LoadLibraryExW(file.wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (h == nullptr)
+        throw fail("LoadLibrary failed: " +
+                   std::system_category().message(static_cast<int>(::GetLastError())));
+    auto sym = [h](const char* name) {
+        return reinterpret_cast<void*>(::GetProcAddress(h, name));
+    };
+#else
+    void* h = dlopen(file_s.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (h == nullptr) {
+        const char* err = dlerror();
+        throw fail(std::string("dlopen failed: ") + (err != nullptr ? err : "unknown error"));
+    }
+    auto sym = [h](const char* name) { return dlsym(h, name); };
+#endif
+    // The handle is deliberately never released: results carry plugin-owned memory and
+    // the load cost should be paid once per process.
+    auto version = reinterpret_cast<chudware_3dm_abi_version_fn>(sym("chudware_3dm_abi_version"));
+    Rhino3dmPlugin p;
+    p.read = reinterpret_cast<chudware_3dm_read_fn>(sym("chudware_3dm_read"));
+    p.write = reinterpret_cast<chudware_3dm_write_fn>(sym("chudware_3dm_write"));
+    p.free = reinterpret_cast<chudware_3dm_free_fn>(sym("chudware_3dm_free"));
+    if (version == nullptr || p.read == nullptr || p.write == nullptr || p.free == nullptr)
+        throw fail("it does not export the chudware_3dm_* entry points");
+    const int32_t v = version();
+    if (v != CHUDWARE_3DM_ABI_VERSION)
+        throw fail("ABI version " + std::to_string(v) + ", this engine needs " +
+                   std::to_string(CHUDWARE_3DM_ABI_VERSION));
+    plugin = p;
+    loaded = true;
+    return plugin;
+}
+
+using Rhino3dmResultPtr = std::unique_ptr<chudware_3dm_result, chudware_3dm_free_fn>;
+
 // Read every mesh-bearing object out of a .3dm, BIT-IDENTICAL to
-// engine/doc/formats.py::_import_3dm. Iterates model objects in the SAME order
-// rhino3dm's `model.Objects` does — ONX_ModelComponentIterator over
-// ON_ModelComponent::Type::ModelGeometry (manifest order; RenderLights, which
-// follow in rhino3dm's order, carry no mesh and are skipped anyway). For each
-// object: if the geometry is an ON_Mesh, use it; if an ON_Extrusion, pull its
-// CACHED render mesh (ON::any_mesh — the same stored mesh GetMesh(MeshType.Any)
-// returns; NO meshing is performed); skip when there is no mesh / 0 verts / 0
-// faces. Name = the object attribute name, else "<stem>_<n>".
+// engine/doc/formats.py::_import_3dm. The plugin walks the model objects in rhino3dm's
+// `model.Objects` order, takes an ON_Mesh or an ON_Extrusion's CACHED render mesh (no
+// meshing), skips objects with no mesh / 0 verts / 0 faces, and splits quads as the
+// oracle's `d != c` does. Name = the object attribute name, else "<stem>_<n>".
 std::vector<OnNamedMesh> read_3dm_objects(const std::string& path) {
-    ONX_Model model;
-    if (!model.Read(path.c_str(), nullptr))
+    const Rhino3dmPlugin& on = rhino3dm_plugin("import_failed", "import", path);
+    Rhino3dmResultPtr res(on.read(path.c_str()), on.free);
+    if (!res)
+        throw OpError("import_failed", "3DM import: the openNURBS plugin returned no result",
+                      {{"path", path}, {"format", "3dm"}});
+    if (res->status == CHUDWARE_3DM_READ_FAILED)
         throw OpError("import_failed", "could not read Rhino file '" + path + "'",
+                      {{"path", path}, {"format", "3dm"}});
+    if (res->status != CHUDWARE_3DM_OK)
+        throw OpError("import_failed",
+                      std::string("3DM import failed inside the openNURBS plugin: ") +
+                          (res->error != nullptr ? res->error : "unknown error"),
                       {{"path", path}, {"format", "3dm"}});
 
     const std::string stem = std::filesystem::path(path).stem().string();
     std::vector<OnNamedMesh> out;
-    ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::ModelGeometry);
-    for (ON_ModelComponentReference cref = it.FirstComponentReference();
-         !cref.IsEmpty(); cref = it.NextComponentReference()) {
-        const ON_ModelGeometryComponent* gc =
-            ON_ModelGeometryComponent::Cast(cref.ModelComponent());
-        if (nullptr == gc) continue;
-        const ON_Geometry* g = gc->Geometry(nullptr);
-        if (nullptr == g) continue;
-
-        const ON_Mesh* mesh = ON_Mesh::Cast(g);
-        if (nullptr == mesh) {
-            const ON_Extrusion* ext = ON_Extrusion::Cast(g);
-            if (nullptr != ext)
-                mesh = ext->m_mesh_cache.Mesh(ON::any_mesh);  // cached render mesh; no generation
-        }
-        if (nullptr == mesh || mesh->m_V.Count() == 0 || mesh->m_F.Count() == 0)
-            continue;  // matches the oracle's skip (no mesh / 0 verts / 0 faces)
-
+    out.reserve(static_cast<std::size_t>(res->mesh_count));
+    for (uint64_t k = 0; k < res->mesh_count; ++k) {
+        const chudware_3dm_mesh& m = res->meshes[k];
         OnNamedMesh nm;
-        const ON_3dmObjectAttributes* attrs = gc->Attributes(nullptr);
-        std::string name;
-        if (nullptr != attrs && attrs->m_name.IsNotEmpty()) {
-            // ON_wString -> UTF-8, matching the Python str the oracle reads from
-            // obj.Attributes.Name. ON_String(const ON_wString&) does the UTF-16->UTF-8
-            // conversion.
-            ON_String s(attrs->m_name);
-            if (s.Array() != nullptr && s.Length() > 0)
-                name.assign(s.Array(), static_cast<std::size_t>(s.Length()));
-        }
-        if (name.empty())
-            name = stem + "_" + std::to_string(out.size() + 1);
-        nm.name = name;
-        nm.mesh = on_mesh_to_arrays(*mesh);
+        if (m.name_len > 0) nm.name.assign(m.name, static_cast<std::size_t>(m.name_len));
+        if (nm.name.empty())
+            nm.name = stem + "_" + std::to_string(out.size() + 1);
+        // float32 (ON_3fPoint m_V) widened to double: exact, so a float32 reconstruction on
+        // the gate side is bit-identical to the oracle's np.float32 verts.
+        nm.mesh.verts.assign(m.verts, m.verts + 3 * m.vertex_count);
+        nm.mesh.tris.assign(m.tris, m.tris + 3 * m.triangle_count);
         out.push_back(std::move(nm));
     }
 
@@ -2013,47 +2066,46 @@ std::vector<OnNamedMesh> read_3dm_objects(const std::string& path) {
     return out;
 }
 
-// Write named meshes to a .3dm, mirroring engine/doc/formats.py::_export_3dm:
-// one ON_Mesh per body (vertices via SetVertex(ON_3fPoint) == float32, faces via
-// SetTriangle), added with ON_3dmObjectAttributes(name) and written with
-// ONX_Model::Write(version=0). Skips empty meshes; the version-0 archive is the
-// same the rhino3dm File3dm.Write(path, 0) produces.
+// Write named meshes to a .3dm, mirroring engine/doc/formats.py::_export_3dm: one ON_Mesh
+// per non-empty body (vertices stored as float32, faces via SetTriangle), named by its
+// object attributes, written with ONX_Model::Write(version=0) — the same archive
+// rhino3dm's File3dm.Write(path, 0) produces.
 void write_3dm_meshes(const std::vector<OnNamedMesh>& meshes, const std::string& path) {
-    ONX_Model model;
-    int added = 0;
+    std::vector<std::vector<float>> verts;
+    std::vector<const OnNamedMesh*> kept;
     for (const OnNamedMesh& nm : meshes) {
-        const MeshData& m = nm.mesh;
-        if (m.triangle_count() == 0) continue;
-        ON_Mesh on_mesh;
-        const std::size_t nv = m.vertex_count();
-        for (std::size_t i = 0; i < nv; ++i) {
-            // float32 store, exactly like rhino3dm's Mesh.Vertices.Add(x,y,z)
-            // (which builds an ON_3fPoint(float,float,float)).
-            on_mesh.SetVertex(static_cast<int>(i),
-                              ON_3fPoint(static_cast<float>(m.verts[3 * i]),
-                                         static_cast<float>(m.verts[3 * i + 1]),
-                                         static_cast<float>(m.verts[3 * i + 2])));
-        }
-        const std::size_t nt = m.triangle_count();
-        for (std::size_t i = 0; i < nt; ++i) {
-            // SetTriangle(idx, a, b, c) is the ON-level equivalent of rhino3dm's
-            // Mesh.Faces.AddFace(a,b,c) -> SetQuad(idx,a,b,c,c): a tri with vi[3]==vi[2].
-            on_mesh.SetTriangle(static_cast<int>(i),
-                                static_cast<int>(m.tris[3 * i]),
-                                static_cast<int>(m.tris[3 * i + 1]),
-                                static_cast<int>(m.tris[3 * i + 2]));
-        }
-        ON_3dmObjectAttributes attr;
-        ON_wString wname(nm.name.c_str());  // UTF-8 (char) -> ON_wString
-        attr.m_name = wname;
-        model.AddModelGeometryComponent(&on_mesh, &attr);
-        ++added;
+        if (nm.mesh.triangle_count() == 0) continue;
+        std::vector<float> f(nm.mesh.verts.size());
+        for (std::size_t i = 0; i < f.size(); ++i) f[i] = static_cast<float>(nm.mesh.verts[i]);
+        verts.push_back(std::move(f));
+        kept.push_back(&nm);
     }
-    if (added == 0)
+    if (kept.empty())
         throw OpError("export_failed", "3DM export: no mesh geometry to write",
                       {{"format", "3dm"}, {"path", path}});
-    if (!model.Write(path.c_str(), 0))
+    std::vector<chudware_3dm_mesh> views(kept.size());
+    for (std::size_t k = 0; k < kept.size(); ++k) {
+        const OnNamedMesh& nm = *kept[k];
+        views[k].name = nm.name.data();
+        views[k].name_len = nm.name.size();
+        views[k].verts = verts[k].data();
+        views[k].vertex_count = nm.mesh.vertex_count();
+        views[k].tris = nm.mesh.tris.data();
+        views[k].triangle_count = nm.mesh.triangle_count();
+    }
+
+    const Rhino3dmPlugin& on = rhino3dm_plugin("export_failed", "export", path);
+    Rhino3dmResultPtr res(on.write(path.c_str(), views.data(), views.size()), on.free);
+    if (!res)
+        throw OpError("export_failed", "3DM export: the openNURBS plugin returned no result",
+                      {{"format", "3dm"}, {"path", path}});
+    if (res->status == CHUDWARE_3DM_WRITE_FAILED)
         throw OpError("export_failed", "openNURBS ONX_Model::Write returned failure",
+                      {{"format", "3dm"}, {"path", path}});
+    if (res->status != CHUDWARE_3DM_OK)
+        throw OpError("export_failed",
+                      std::string("3DM export failed inside the openNURBS plugin: ") +
+                          (res->error != nullptr ? res->error : "unknown error"),
                       {{"format", "3dm"}, {"path", path}});
 }
 #endif  // CHUDWARE_WITH_OPENNURBS

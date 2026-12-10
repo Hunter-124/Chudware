@@ -31,7 +31,7 @@
 #    ./build.sh wasm       Emscripten WASM host (full app); stages the bundle into
 #                          host/build-wasm/app/ (override with CHUDWARE_WEB_APP).
 #                          Requires emsdk (~/.emsdk). Linux-only (GNU sed / sha1sum).
-#    ./build.sh stage      Deploy libchudware, its optional lib3mf/advisor runtime,
+#    ./build.sh stage      Deploy libchudware, its optional lib3mf/openNURBS/advisor runtime,
 #                          chudware-hostd, its shape-build worker and (when built) polymesh from
 #                          core/build-occt-$PLATFORM_SUFFIX/bin (falls back to the slim
 #                          core/build-$PLATFORM_SUFFIX tree with a warning) into
@@ -599,6 +599,14 @@ stage_libchudware_next_to_host() {
         cp "$src" "$tmp"
         mv -f "$tmp" "$dst_dir/$LIBCHUDWARE"
         echo "[stage] $LIBCHUDWARE -> $dst_dir/ (host in-process engine)"
+        # The engine loads its .3dm plugin from beside itself, so it rides along when built.
+        local plugin="$(dirname "$src")/libchudware_3dm.$SHLIB_EXT"
+        if [ -f "$plugin" ]; then
+            tmp="$dst_dir/.libchudware_3dm.$SHLIB_EXT.staging.$$"
+            cp "$plugin" "$tmp"
+            mv -f "$tmp" "$dst_dir/libchudware_3dm.$SHLIB_EXT"
+            echo "[stage] libchudware_3dm.$SHLIB_EXT -> $dst_dir/"
+        fi
         # The GUI loads this copy in-process, so its advisor package has to be here too —
         # the engine resolves the package next to ITSELF, not next to the build tree it
         # came from.
@@ -647,8 +655,8 @@ stage_dist() {
     # is copied. Staging without one of them used to print a WARNING and return 0 —
     # the worst outcome available: dist/ ends up half-updated (a fresh engine next
     # to a four-day-old daemon) and the caller, a release script or a CI job, reads
-    # success. Missing either is a hard failure with nothing written. Optional lib3mf
-    # remains best-effort because a slim engine legitimately has none.
+    # success. Missing either is a hard failure with nothing written. Optional lib3mf and
+    # the openNURBS .3dm plugin remain best-effort because a slim engine legitimately has none.
     local staged=0 f tmp
     for f in "$LIBCHUDWARE" chudware-hostd; do
         if [ ! -e "$src/$f" ]; then
@@ -665,7 +673,8 @@ stage_dist() {
     fi
     # polymesh rides along when present: the MCP polymesh_cli lane resolves it beside
     # whichever chudware-hostd is served, and dist/ is first in that search order.
-    for f in "$SHAPE_BUILD_WORKER" "$LIBCHUDWARE" "lib3mf.$SHLIB_EXT" chudware-hostd polymesh; do
+    for f in "$SHAPE_BUILD_WORKER" "$LIBCHUDWARE" "lib3mf.$SHLIB_EXT" \
+             "libchudware_3dm.$SHLIB_EXT" chudware-hostd polymesh; do
         [ -e "$src/$f" ] || continue
         tmp="$dst/.$f.staging.$$"
         cp "$src/$f" "$tmp"

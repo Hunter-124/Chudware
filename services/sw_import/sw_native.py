@@ -105,6 +105,12 @@ def locate_features(rf: bytes, kw: list[C.KwNode]) -> list[FeatureRecord]:
         a.end = b.start
     if out:
         out[-1].end = len(rf)
+    # A sketch picture is archived inside its sketch, before the sketch's own geometry
+    for i, a in enumerate(out):
+        j = i + 1
+        while j < len(out) and out[j].kw.type == "Sketch Picture":
+            a.end = out[j].end
+            j += 1
     return out
 
 
@@ -248,13 +254,15 @@ def _entities(region: bytes) -> list[_Ent]:
         if e.kind == "point":
             e.kind = "skip"
     # Which segments SolidWorks lists: those in the profile (u16 +29 == 1) and construction
-    # geometry (flag 0x08). Flag 0x01, no id (-1), or end points outside the sketch's point
-    # list mark internal helpers: hidden copies of outside edges that relations use.
+    # geometry (flag 0x08, with 0x04: without it, a construction copy SolidWorks does not
+    # list, as behind a trimmed arc). Flag 0x01, no id (-1), or end points outside the sketch's
+    # point list mark internal helpers: hidden copies of outside edges that relations use.
     for e in out[first_seg:]:
         if e.kind not in ("line", "arc"):
             continue
         e.hidden = e.hidden or e.sw_id == 0xFFFFFFFF or any(i >= first_seg for i in e.ends) \
-            or not (struct.unpack_from("<H", region, e.off + 29)[0] == 1 or e.construction)
+            or not (struct.unpack_from("<H", region, e.off + 29)[0] == 1 or e.construction) \
+            or (e.construction and not region[e.off + 37] & 0x04)
     return out
 
 

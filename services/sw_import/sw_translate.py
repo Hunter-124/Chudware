@@ -76,7 +76,8 @@ def _relation_holds(typ: str, operands: list, ents: dict) -> Optional[bool]:
             a = math.radians(e["start" if field == "p1" else "end"])
             return [e["center"][0] + e["radius"] * math.cos(a),
                     e["center"][1] + e["radius"] * math.sin(a)]
-        return e.get(field or "p")
+        v = e.get(field or "p")
+        return v if isinstance(v, list) and len(v) == 2 else None
 
     def seg(r):
         return None if "." in r else ents.get(r)
@@ -578,6 +579,10 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                 params["flip"] = bool(f.params.get("reversed")) != (mode == "cut")
             if end == "through_all":
                 params["one_sided"] = True   # SolidWorks' Through All goes one way
+            if f.params.get("closed_open_profile"):
+                unsupported.append(SWUnsupported(
+                    src, "ProfileFeature", f"its open profile is closed around the side "
+                    f"{f.sw_name} removes (lines added past the part)", severity="degraded"))
             profile = [{"kind": "region", "sketch": f"${sketch_op_index[src]}", "centroid": c,
                         "hint_index": 0} for c in _region_points(part.by_name[src])]
             ops.append({"op": "add_feature",
@@ -741,6 +746,47 @@ def _translate_part_features(part: SWPart) -> tuple[list[dict], list[SWUnsupport
                     "params": params,
                     "refs": {"face": {"of": "face", "near": _T(entries[0]), "count": 1}}}})
             _record(f.sw_name, len(groups))
+
+        elif f.kind == "sweep":
+            prof, path = f.params.get("profile"), f.params.get("path")
+            if prof not in sketch_op_index or path not in sketch_op_index:
+                if prof and path:
+                    unsupported.append(SWUnsupported(
+                        f.sw_name, f.sw_type, "the sweep's profile or path sketch was not rebuilt"))
+                continue
+            profile = [{"kind": "region", "sketch": f"${sketch_op_index[prof]}", "centroid": c,
+                        "hint_index": 0} for c in _region_points(part.by_name[prof])]
+            ops.append({"op": "add_feature", "feature": {
+                "type": "sweep", "name": f.sw_name,
+                "params": {"mode": f.params["mode"], "orientation": "follow_path"},
+                "refs": {"profile": profile, "path": f"${sketch_op_index[path]}"}}})
+            _record(f.sw_name)
+
+        elif f.kind == "draft" and "walls" in f.params:
+            # One engine draft per wall: its faces slot takes a single face query. A positive
+            # angle turns the wall's outward normal toward the pull direction.
+            for k, w in enumerate(f.params["walls"]):
+                angle = f.params["angle_deg"] * (1.0 if w["toward_pull"] else -1.0)
+                ops.append({"op": "add_feature", "feature": {
+                    "type": "draft", "name": f.sw_name if k == 0 else f"{f.sw_name} ({k + 1})",
+                    "params": {"angle": {"value": angle, "expr": None},
+                               "pull_dir": _dir_T(f.params["pull"])},
+                    "refs": {"neutral": {"of": "face", "near": _T(f.params["neutral_point"]),
+                                         "count": 1},
+                             "faces": {"of": "face", "near": _T(w["point"]), "count": 1}}}})
+            _record(f.sw_name, len(f.params["walls"]))
+
+        elif f.kind == "imported":
+            # The body itself is filled in by the caller from the import it checks against
+            # (``sw_local_body`` names it); it is in SolidWorks' Y-up frame, so it is turned
+            # Z-up like everything else the tree builds.
+            ops.append({"op": "add_feature", "sw_local_body": f.params["local_body"],
+                        "sw_in_part": f.params["in_part"],
+                        "feature": {"type": "import", "name": f.sw_name, "params": {}}})
+            ops.append({"op": "add_feature", "feature": {
+                "type": "transform", "name": f"{f.sw_name} (Y-up to Z-up)",
+                "params": {"body": f"${len(ops) - 1}", "angle": 90.0, "axis": [1.0, 0.0, 0.0]}}})
+            _record(f.sw_name, 2)
 
         elif f.kind in ("plane", "axis"):
             # Datum planes used only as sketch supports are folded into sketch offsets; emit nothing.

@@ -1,14 +1,15 @@
 # Chudware
 
-Chudware is open-source parametric CAD that I build and use for my own engineering work.
-It's a native C++ app on the [OpenCASCADE](https://www.opencascade.com/) B-rep kernel:
-constrained sketches, a real feature history, assemblies, drawings, simulation and CAM, all
-in one native `.step+` document. It has an AI copilot built in, plus an MCP server so outside
-agents (Claude Code, Codex, opencode) can drive it. Agents work through the same sketches,
-relations and features you do, so whatever they build stays editable.
+Chudware is open-source parametric CAD. I built it for my own engineering work, and that's
+still what I use it for. It's a native C++ app on the
+[OpenCASCADE](https://www.opencascade.com/) B-rep kernel, with constrained sketches, a real
+feature history, assemblies, drawings, simulation and CAM, all saved in one native `.step+`
+document. An AI copilot is built in, and an MCP server lets outside agents (Claude Code,
+Codex, opencode) drive it too. Agents use the same sketches, relations and features you do, so
+anything they build stays editable.
 
 <p align="center">
-  <img src="docs/media/ui-rover.png" alt="The Aries Mk IV rover top assembly open in Chudware" width="900">
+  <img src="docs/media/ui-rover.png" alt="The Aries Mk IV rover's static model, 110 components, open in Chudware" width="900">
 </p>
 
 <p align="center">
@@ -20,21 +21,31 @@ relations and features you do, so whatever they build stays editable.
 
 ## Built with Chudware
 
-These are real projects, designed in Chudware and then built.
+These are real projects open in Chudware, not mockups. Each was designed in it and then built.
 
 <p align="center">
-  <img src="docs/media/rover-exploded.gif" alt="Exploded view animation of the rover top assembly" width="540">
-  <img src="docs/media/roboarm6-motion.gif" alt="Motion study of the six-axis robot arm" width="300">
+  <img src="docs/media/rover-exploded.gif" alt="Exploded view animation of the rover top assembly" width="700">
 </p>
 
 | | |
 |---|---|
-| <img src="docs/media/ui-trueshot.png" alt="TrueShot assembly in Chudware's exploded view"> | <img src="docs/media/ui-roboarm6.png" alt="RoboArm6 assembly open in Chudware"> |
-| **TrueShot**: a vision-assisted clay shooting rig, designed, printed and range-tested in 23 days. [Source CAD](https://github.com/Hunter-124/TrueShot/tree/HEAD/cad) | **RoboArm6**: a six-axis printed desktop arm with a gear-driven gripper. [Source CAD](https://github.com/Hunter-124/roboarm6/tree/HEAD/mechanical) |
+| <img src="docs/media/ui-trueshot.png" alt="TrueShot assembly open in Chudware, with its mates and components in the FeatureManager"> | <img src="docs/media/ui-frame.png" alt="The rover's front frame weldment open in Chudware, with its feature history in the FeatureManager"> |
+| **Assemblies and mates.** TrueShot, a vision-assisted clay shooting rig: 92 components held in place by mates, designed, printed and range-tested in 23 days. [Source CAD](https://github.com/Hunter-124/TrueShot/tree/HEAD/cad) | **Parametric part history.** The rover's front frame: tube members, gussets and every hole as editable features in one part's history, rebuilt from that history whenever a dimension changes. |
 
-The rover at the top is the **Aries Mk IV**, a two-rider NASA HERC rover carried from first
+The rover at the top is the **Aries Mk IV**, a two-rider NASA HERC rover taken from first
 sketch to final report: welded frame, fold-and-stow hinge, drivetrain, brakes, drawings, FEA
-and a topology-optimized bulkhead. The [gallery](https://chudware.com/gallery) has more.
+and a topology-optimized bulkhead. There's more in the [gallery](https://chudware.com/gallery).
+
+## Simulation
+
+Studies are saved in the part next to its features, so after a design change you re-run the
+same fixtures and loads. This is the rover's rear upright: its saved static study in A36 steel,
+solved on [Polyhedral-FEA](https://github.com/Hunter-124/Polyhedral-FEA) over 104k elements,
+with von Mises stress on the deformed shape (exaggerated 318×). Minimum factor of safety: 3.9.
+
+<p align="center">
+  <img src="docs/media/ui-fea.png" alt="Static stress study of the rover's rear upright in Chudware, showing von Mises stress on the deformed part" width="900">
+</p>
 
 ## What's in it
 
@@ -50,49 +61,12 @@ and a topology-optimized bulkhead. The [gallery](https://chudware.com/gallery) h
 
 ## How it fits together
 
-```mermaid
-flowchart TB
-    subgraph clients["You and your agents"]
-        direction LR
-        GUI["Chudware app<br/>ImGui + OpenGL"]
-        WEB["Browser app<br/>WebAssembly"]
-        EXT["External agents<br/>Claude Code, Codex, opencode"]
-    end
-
-    subgraph hostd["chudware-hostd (shared engine daemon)"]
-        direction LR
-        CORE["libchudware<br/>sketch solver, features,<br/>assemblies, drawings, CAM"]
-        OCCT["OpenCASCADE<br/>B-rep kernel"]
-        PFEA["Polyhedral-FEA<br/>meshing + adaptive FEA"]
-        SOLVE["Eigen, Spectra, CHOLMOD<br/>linear and modal solvers"]
-    end
-
-    subgraph services["Python services"]
-        direction LR
-        MCP["MCP server"]
-        WORKER["Services worker"]
-        OMP["Oh My Pi<br/>Copilot runtime"]
-    end
-
-    TOOLS["External programs<br/>CalculiX, OpenFOAM, KiCad 10,<br/>PrusaSlicer, Renode / QEMU"]
-
-    GUI -- "local IPC" --> CORE
-    WEB -- "WebSocket" --> CORE
-    EXT -- "MCP" --> MCP
-    MCP --> CORE
-    CORE --> OCCT
-    CORE --> PFEA
-    PFEA --> OCCT
-    PFEA --> SOLVE
-    CORE <--> WORKER
-    WORKER --> OMP
-    OMP -. "CAD tools" .-> CORE
-    CORE --> TOOLS
-    WORKER --> TOOLS
-```
+<p align="center">
+  <img src="docs/media/architecture.svg" alt="Architecture: the Chudware app, browser app and external agents talk to chudware-hostd (libchudware on OpenCASCADE, Polyhedral-FEA and the Eigen, Spectra and CHOLMOD solvers) and to the Python services (MCP server, services worker, Oh My Pi Copilot runtime); external programs run as separate processes" width="900">
+</p>
 
 The app is a thin client over `chudware-hostd`, which hosts the C++ engine. Copyleft tools
-like CalculiX, OpenFOAM and KiCad only ever run as separate processes.
+such as CalculiX, OpenFOAM and KiCad only ever run as separate processes.
 [ARCHITECTURE.md](ARCHITECTURE.md) goes deeper.
 
 ## Get it

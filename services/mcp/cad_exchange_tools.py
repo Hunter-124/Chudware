@@ -87,6 +87,10 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
     if not vol:
         return None, "could not measure the exact body to check the rebuilt feature tree"
     ops, degraded = plan["ops"], list(plan["degraded"])
+    if any("sw_local_body" in op for op in ops):
+        ops, why = _fill_imported(ops, ref_doc, prov)
+        if why:
+            return None, why
     for attempt in range(2):
         d = cb.call("doc_new", {"name": plan["name"]}).get("doc_id")
         failed: list = []
@@ -112,6 +116,47 @@ def _resolve_native_tree(payload: dict, ref_doc: str, path: str) -> tuple[Option
     return {**payload, "doc_id": d, "ref_doc_id": ref_doc, "feature_resolved": True,
             "feature_source": "solidworks_tree", "feature_count": plan["feature_count"],
             "degraded": degraded, "volume_mm3": vol}, ""
+
+
+def _fill_imported(ops: list, ref_doc: str, prov) -> tuple[list, str]:
+    """The bodies of a tree's Imported features (ops marked ``sw_local_body``): one still whole
+    in the part is the exact import itself; one a later feature used up is imported from its own
+    STEP, which the body provenance keeps. Returns (ops, "") or ([], why not)."""
+    from services.sw_import.sw_native import load_provenance  # noqa: PLC0415
+    local = (load_provenance(prov) or {}).get("local_bodies") or []
+    out = []
+    for op in ops:
+        if "sw_local_body" not in op:
+            out.append(op)
+            continue
+        op = copy.deepcopy(op)
+        k, whole = op.pop("sw_local_body"), op.pop("sw_in_part")
+        src, tmp = ref_doc, None
+        if not whole:
+            step = local[k].get("step") if k < len(local) else None
+            if not step:
+                return [], f"the imported body {op['feature']['name']} has no geometry of its own"
+            fd, tmp = tempfile.mkstemp(suffix=".step")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+                fh.write(step)
+        try:
+            if tmp:
+                src = cb.call("import_file", {"path": tmp}).get("doc_id")
+            feats = (cb.call("doc_tree", {"doc_id": src}).get("tree") or {}).get("features") or []
+        except CoreError as e:
+            return [], f"the imported body {op['feature']['name']} could not be read: {e}"
+        finally:
+            if tmp:
+                if src != ref_doc:
+                    cb.call("doc_close", {"doc_id": src})
+                os.unlink(tmp)
+        bodies = [f for f in feats if f.get("type") == "import"]
+        if len(bodies) != 1 or len(feats) != 1:
+            return [], f"the imported body {op['feature']['name']} is not one plain import"
+        op["feature"]["params"] = {**bodies[0].get("params", {}),
+                                   "original_name": op["feature"]["name"]}
+        out.append(op)
+    return out, ""
 
 
 def _feature_edge_points(doc_id: str):

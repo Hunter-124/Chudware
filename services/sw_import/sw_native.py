@@ -531,13 +531,19 @@ _KW_KIND = {
     ("Feature", "Mirror"): ("MirrorPattern", "mirror"),
     ("Feature", "Loft"): ("Blend", "loft"),
     ("HoleWizard", ""): ("HoleWzd", "hole"),
+    ("Feature", "Draft"): ("Draft", "draft"),
+    ("Feature", "Sweep"): ("Sweep", "sweep"),
+    ("Feature", "Cut-Sweep"): ("SweepCut", "sweep"),
 }
 
 
 # FeatureManager folders (user folders, a template's Planes/Axes/... groups, attribute definitions)
-_FOLDER_TYPES = {"Folder", "Planes", "Axes", "Sketches", "Curves", "Attribute-Definition"}
+_FOLDER_TYPES = {"Folder", "Planes", "Axes", "Sketches", "Curves", "Attribute-Definition",
+                 "Cut list", "Cut-List-Item"}
 # Features that change only how the part looks
 _COSMETIC_TYPES = {"Hole Thread", "Cosmetic Thread", "Sketch Picture", "Decal"}
+# Reference geometry no solid feature is built from here (a sketch on one fails on its own)
+_REFERENCE_TYPES = {"Point", "Coordinate System"}
 
 
 # Features whose result shows as faces of the body (their FACE_ID records).
@@ -556,6 +562,8 @@ def _kind_of(k: C.KwNode) -> tuple[str, Optional[str]]:
         return ("ICE", "cut")
     if k.tag == "HoleWizard":
         return ("HoleWzd", "hole")
+    if (k.type or k.tag) == "Imported":
+        return ("Imported", "imported")
     return (k.type or k.tag, None)
 
 
@@ -584,7 +592,16 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
                 k.name, k.type, f"{k.type} is cosmetic and is not carried over",
                 severity="degraded"))
             continue
+        if k.type in _REFERENCE_TYPES:
+            part.unsupported.append(SWUnsupported(
+                k.name, k.type, f"reference {k.type.lower()} is not carried over",
+                severity="degraded"))
+            continue
         sw_type, kind = _kind_of(k)
+        cls = re.search(rb"mo([A-Za-z0-9]+)_c..$", rf[max(0, rec.start - 64):rec.start], re.S)
+        if cls and cls.group(1).decode() in _DERIVED_CLASSES:
+            # A mirror/inserted part's body: kept only in the finished body, like an Imported one.
+            sw_type, kind = cls.group(1).decode(), "imported"
         region = rf[rec.start:rec.end]
         if kind is None:
             part.unsupported.append(SWUnsupported(
@@ -602,9 +619,27 @@ def extract_part_native(path: str, provenance=None) -> SWPart:
             part.unsupported.append(SWUnsupported(k.name, sw_type, f"native read error: {exc}"))
             continue
         if f is not None:
+            f.kw_id = k.id
             part.features.append(f)
             part.by_name[f.sw_name] = f
+    _check_imported(part)
     return part
+
+
+# ResolvedFeatures record classes of a body taken from another part (Mirror Part, Insert Part)
+_DERIVED_CLASSES = {"MirrorStock", "Stock", "XformStock"}
+
+
+def _check_imported(part: SWPart) -> None:
+    """An Imported body still whole in the finished part is taken from the exact body, which
+    holds only it when no other feature makes geometry."""
+    whole = [f for f in part.features if f.kind == "imported" and f.params.get("in_part")]
+    others = [f for f in part.features if f.kind not in ("imported", "sketch", "plane", "axis")]
+    if whole and (others or len(whole) > 1):
+        for f in whole:
+            part.unsupported.append(SWUnsupported(
+                f.sw_name, f.sw_type, "an imported body alongside other features is not "
+                                      "rebuilt yet (its own body is not stored apart)"))
 
 
 def _dims(params: dict) -> list[SWDim]:
@@ -624,6 +659,18 @@ def _extract(kind, sw_type, rec, region, part, prov: Optional["Geometry"],
         for msg in problems:
             part.unsupported.append(SWUnsupported(name, sw_type, msg))
         return f
+    if kind == "sweep":
+        f = SWFeature(name, sw_type, kind, dims=_dims(params))
+        problem = _sweep(f, region, part)
+        if problem:
+            part.unsupported.append(SWUnsupported(name, sw_type, problem))
+        return f
+    if kind == "draft":
+        f = SWFeature(name, sw_type, kind, dims=_dims(params))
+        problem = _draft(f, params, prov, part)
+        if problem:
+            part.unsupported.append(SWUnsupported(name, sw_type, problem))
+        return f
     reader = _FEATURE_READERS.get(kind)
     if reader is None:
         part.unsupported.append(SWUnsupported(
@@ -635,6 +682,22 @@ def _extract(kind, sw_type, rec, region, part, prov: Optional["Geometry"],
     if problem:
         part.unsupported.append(SWUnsupported(name, sw_type, problem))
     return f
+
+
+def _imported(f, rec, params, geo, sketch) -> Optional[str]:
+    """An Imported (dumb) body: the file keeps it in LocalBodies, in feature order. The rebuild
+    takes it from there (one a later feature used up) or from the exact body (one still whole)."""
+    if f.sw_type in _DERIVED_CLASSES:
+        f.params.update(local_body=None, in_part=True)
+        return None
+    if geo is None:
+        return "an imported body needs the part's body provenance"
+    k = geo.imported_seen
+    geo.imported_seen += 1
+    if k >= len(geo.local_bodies):
+        return "the imported body was not found in the file's LocalBodies"
+    f.params.update(local_body=k, in_part=bool(geo.local_bodies[k].get("in_part")))
+    return None
 
 
 def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
@@ -661,6 +724,10 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
     sense = -1.0 if f.kind == "cut" else 1.0
     n = [sense * rot[2], sense * rot[5], sense * rot[8]]
     problem = None
+    if f.kind == "cut" and _open_chain(sketch):
+        if not _close_open_cut(sketch, geo, rec.kw.id):
+            return "open-profile cut: could not tell which side of the profile it removes"
+        f.params["closed_open_profile"] = True
     caps = geo.cap_offsets(rec.kw.id, origin, n)
     tol = 1e-3
     if depth and 0 in caps and 1 in caps and abs(abs(caps[0]) - depth / 2) < tol             and abs(abs(caps[1]) - depth / 2) < tol and caps[0] * caps[1] < 0:
@@ -691,6 +758,160 @@ def _extrude(f, rec, params, geo, sketch) -> Optional[str]:
         # faces turn toward the extrusion direction, or a cut's (seen from the part) away.
         f.params["draft_outward"] = narrows == (f.kind == "cut")
     return problem
+
+
+def _referenced(region: bytes, part: SWPart) -> list:
+    """The features a record selects, in its order: each reference is the marker a0 41 00 00
+    and then the FeatureManager id, matched against the features read so far."""
+    by_id = {getattr(x, "kw_id", None): x for x in part.features}
+    out = []
+    for m in re.finditer(rb"\xa0\x41\x00\x00(....)", region, re.S):
+        x = by_id.get(struct.unpack("<I", m.group(1))[0])
+        if x is not None and x not in out:
+            out.append(x)
+    return out
+
+
+def _sweep(f, region, part) -> Optional[str]:
+    """A sweep of a profile sketch along a path sketch, which its record selects in that order."""
+    f.params["mode"] = "cut" if f.sw_type == "SweepCut" else "boss"
+    refs = _referenced(region, part)
+    if len(refs) < 2:
+        return ("sweep profile or path is not a sketch read here (a circular profile, or a "
+                "path curve or helix, is not rebuilt yet)")
+    profile, path = refs[0], refs[1]
+    if profile.kind != "sketch":
+        return f"sweep profile {profile.sw_name} is not a sketch"
+    if path.kind != "sketch":
+        return f"sweep path {path.sw_name} is a {path.sw_type}, not a sketch (not rebuilt yet)"
+    f.params.update(profile=profile.sw_name, path=path.sw_name)
+    return None
+
+
+def _draft(f, params, geo, part) -> Optional[str]:
+    """A neutral-plane draft of extruded walls. The record names its faces by reference, so
+    they are found in the body instead: plane faces of an earlier undrafted extrude that lean
+    from its direction by the draft angle. Each one pivots where it meets the wall its sketch
+    line swept (the hinge); the neutral plane is the body's cap face at that height."""
+    a = params.get("D1")
+    if not isinstance(a, float) or not 1e-9 < abs(a) < math.pi / 2:
+        return "could not read the draft angle"
+    f.params["angle_deg"] = round(math.degrees(a), 6)
+    if geo is None:
+        return "draft faces need the part's body provenance"
+    walls, heights, pulls = [], set(), set()
+    for face in geo.faces.values():
+        sf, recs = face["surface"], face.get("records") or []
+        if sf.get("type") != "plane" or not recs or not face.get("normal"):
+            continue
+        e = part.by_name.get(geo.names.get(recs[0]["feature"]))
+        if e is None or e.kind not in ("extrude", "cut") or "draft_deg" in e.params:
+            continue
+        sk = next((x for x in reversed(part.features[:part.features.index(e)])
+                   if x.kind == "sketch"), None)
+        if sk is None or not sk.plane:
+            continue
+        rot, tr = sk.plane["rot"], sk.plane["trans_mm"]
+        o = [-sum(tr[j] * rot[3 * i + j] for j in range(3)) for i in range(3)]
+        sx, sy, n = ([rot[j], rot[3 + j], rot[6 + j]] for j in range(3))
+        m = _unit(face["normal"])
+        if abs(abs(_dot(m, n)) - math.sin(abs(a))) > 1e-6:
+            continue
+        # The sketch line this wall was swept from: parallel to the face's hinge
+        hinge = None
+        for ent in sk.entities:
+            if ent.type != "line" or ent.construction:
+                continue
+            p1, p2 = ([o[i] + q[0] * sx[i] + q[1] * sy[i] for i in range(3)]
+                      for q in (ent.data["p1"], ent.data["p2"]))
+            t1, t2 = (_dot(m, _sub(sf["origin"], p)) / _dot(m, n) for p in (p1, p2))
+            if abs(t1 - t2) < 1e-6 and (hinge is None or abs(t1) < abs(hinge[0])):
+                mid = [(x + y) / 2 for x, y in zip(p1, p2)]
+                hinge = (t1, [mid[i] + t1 * n[i] for i in range(3)])
+        if hinge is None:
+            continue
+        # Picked on the undrafted wall at the face's own height, clear of the neutral cap
+        up = _dot(_sub(face["sample_mm"], hinge[1]), n)
+        walls.append({"point": [hinge[1][i] + up * n[i] for i in range(3)], "normal": m})
+        heights.add(round(_dot(hinge[1], n), 6))
+        pulls.add(tuple(round(c, 9) for c in n))
+    if not walls:
+        return "found no drafted wall of an extrude in the body"
+    if len(pulls) != 1:
+        return "the drafted walls come from extrusions in different directions"
+    pull = list(pulls.pop())
+    if len(heights) != 1:
+        return f"the drafted walls pivot at {len(heights)} different heights"
+    h = heights.pop()
+    neutral = next((x for x in geo.faces.values() if x["surface"].get("type") == "plane"
+                    and x.get("normal") and x.get("sample_mm")
+                    and abs(abs(_dot(_unit(x["normal"]), pull)) - 1) < 1e-9
+                    and abs(_dot(x["sample_mm"], pull) - h) < 1e-6), None)
+    if neutral is None:
+        return "the draft's neutral plane is not a face of the body (a datum neutral plane)"
+    # Turning a wall's outward normal toward the pull direction narrows the body along it.
+    f.params.update(pull=pull, neutral_point=neutral["sample_mm"], walls=[
+        {"point": [round(c, 6) for c in w["point"]],
+         "toward_pull": _dot(w["normal"], pull) > 0} for w in walls])
+    return None
+
+
+def _open_chain(sketch) -> Optional[list]:
+    """The points of a sketch whose profile is one open chain of lines, in order; else None."""
+    ents = [e for e in sketch.entities if not e.construction]
+    if not ents or any(e.type != "line" for e in ents):
+        return None
+    key = lambda p: (round(p[0], 6), round(p[1], 6))  # noqa: E731
+    links: dict = {}
+    for e in ents:
+        a, b = key(e.data["p1"]), key(e.data["p2"])
+        links.setdefault(a, []).append(b)
+        links.setdefault(b, []).append(a)
+    ends = [p for p, nb in links.items() if len(nb) == 1]
+    if len(ends) != 2 or any(len(nb) > 2 for nb in links.values()):
+        return None
+    chain, prev = [ends[0]], None
+    while len(chain) <= len(ents):
+        nxt = [p for p in links[chain[-1]] if p != prev]
+        if not nxt:
+            break
+        prev = chain[-1]
+        chain.append(nxt[0])
+    return chain if len(chain) == len(ents) + 1 else None
+
+
+def _close_open_cut(sketch, geo, feature_id) -> bool:
+    """Close an open-profile cut's chain around the side it removes: its ends run on far past
+    the body and a far line joins them on that side. The side is where the cut's walls face
+    (their outward normals point into the removed material)."""
+    chain = _open_chain(sketch)
+    rot = sketch.plane["rot"]
+    sx, sy, n = ([rot[j], rot[3 + j], rot[6 + j]] for j in range(3))
+    c = [chain[-1][0] - chain[0][0], chain[-1][1] - chain[0][1]]
+    perp = [-c[1], c[0]]
+    vote = 0.0
+    for face in geo.faces.values():
+        recs = face.get("records") or []
+        if (face["surface"].get("type") == "plane" and recs and recs[0]["feature"] == feature_id
+                and abs(_dot(face["normal"], n)) < 1e-6):
+            vote += _dot(face["normal"], sx) * perp[0] + _dot(face["normal"], sy) * perp[1]
+    if abs(vote) < 1e-9:
+        return False
+    pts = [x["sample_mm"] for x in geo.faces.values() if x.get("sample_mm")]
+    size = max(max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3))
+    far = 20.0 * (size + max(abs(v) for p in chain for v in p)) + 100.0
+
+    def away(p, q, d):  # p moved d along the unit direction q -> p
+        u = [p[0] - q[0], p[1] - q[1]]
+        k = d / math.hypot(*u)
+        return [p[0] + u[0] * k, p[1] + u[1] * k]
+    a, b = away(chain[0], chain[1], far), away(chain[-1], chain[-2], far)
+    k = (1.0 if vote > 0 else -1.0) * far / math.hypot(*perp)
+    a2, b2 = [a[0] + perp[0] * k, a[1] + perp[1] * k], [b[0] + perp[0] * k, b[1] + perp[1] * k]
+    for i, (p, q) in enumerate([(list(chain[0]), a), (list(chain[-1]), b), (b, b2), (b2, a2),
+                                (a2, a)]):
+        sketch.entities.append(SWEntity(f"close{i}", "line", False, {"p1": p, "p2": q}))
+    return True
 
 
 def _revolve(f, rec, params, geo, sketch) -> Optional[str]:
@@ -828,6 +1049,7 @@ _FEATURE_READERS = {
     "extrude": _extrude, "cut": _extrude, "revolve": _revolve, "fillet": _fillet,
     "chamfer": _chamfer, "shell": _shell, "linear_pattern": _linear_pattern,
     "circular_pattern": _circular_pattern, "mirror": _mirror, "hole": _hole_wizard,
+    "imported": _imported,
 }
 
 
@@ -941,6 +1163,8 @@ class Geometry:
 
     def __init__(self, prov: dict, names: dict[int, str]):
         self.names = names
+        self.local_bodies = prov.get("local_bodies") or []
+        self.imported_seen = 0
         self.faces = {f["id"]: f for f in prov.get("faces", [])}
         self.edges_of: dict[int, list[dict]] = {}
         for e in prov.get("edges", []):

@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="530" viewBox="0 0 960 530" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#1f2328">
+  <title>How Chudware fits together</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+    <style>
+      .panel { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.2; }
+      .box { fill: #ffffff; stroke: #8c959f; stroke-width: 1.2; }
+      .core { fill: #fff4e8; stroke: #e8740c; stroke-width: 1.6; }
+      .ext { fill: #ffffff; stroke: #8c959f; stroke-width: 1.2; stroke-dasharray: 5 4; }
+      .ptitle { font-weight: 600; font-size: 13px; fill: #57606a; }
+      .name { font-weight: 600; text-anchor: middle; }
+      .sub { fill: #57606a; font-size: 12px; text-anchor: middle; }
+      .edge { stroke: #57606a; stroke-width: 1.4; fill: none; marker-end: url(#a); }
+      .both { marker-start: url(#a); }
+      .dash { stroke-dasharray: 5 4; }
+      .lbl { fill: #57606a; font-size: 12px; }
+    </style>
+  </defs>
+  <rect width="960" height="530" rx="10" fill="#ffffff"/>
+
+  <!-- clients -->
+  <rect class="panel" x="20" y="16" width="920" height="92" rx="8"/>
+  <text class="ptitle" x="36" y="38">You and your agents</text>
+  <rect class="box" x="250" y="48" width="150" height="48" rx="6"/>
+  <text class="name" x="325" y="68">Chudware app</text>
+  <text class="sub" x="325" y="86">ImGui + OpenGL</text>
+  <rect class="box" x="420" y="48" width="150" height="48" rx="6"/>
+  <text class="name" x="495" y="68">Browser app</text>
+  <text class="sub" x="495" y="86">WebAssembly</text>
+  <rect class="box" x="705" y="48" width="220" height="48" rx="6"/>
+  <text class="name" x="815" y="68">External agents</text>
+  <text class="sub" x="815" y="86">Claude Code, Codex, opencode</text>
+
+  <!-- hostd -->
+  <rect class="panel" x="20" y="150" width="580" height="256" rx="8"/>
+  <text class="ptitle" x="36" y="172">chudware-hostd</text>
+  <text class="lbl" x="36" y="190">shared engine daemon</text>
+  <rect class="core" x="255" y="190" width="310" height="100" rx="6"/>
+  <text class="name" x="410" y="222">libchudware</text>
+  <text class="sub" x="410" y="242">sketch solver, features, assemblies,</text>
+  <text class="sub" x="410" y="259">drawings, CAM</text>
+  <rect class="box" x="36" y="322" width="168" height="52" rx="6"/>
+  <text class="name" x="120" y="344">OpenCASCADE</text>
+  <text class="sub" x="120" y="362">B-rep kernel</text>
+  <rect class="box" x="226" y="322" width="168" height="52" rx="6"/>
+  <text class="name" x="310" y="344">Polyhedral-FEA</text>
+  <text class="sub" x="310" y="362">meshing + adaptive FEA</text>
+  <rect class="box" x="416" y="322" width="168" height="52" rx="6"/>
+  <text class="name" x="500" y="344">Eigen, Spectra, CHOLMOD</text>
+  <text class="sub" x="500" y="362">linear and modal solvers</text>
+
+  <!-- python services -->
+  <rect class="panel" x="640" y="150" width="300" height="256" rx="8"/>
+  <text class="ptitle" x="656" y="172">Python services</text>
+  <rect class="box" x="720" y="186" width="190" height="38" rx="6"/>
+  <text class="name" x="815" y="210">MCP server</text>
+  <rect class="box" x="720" y="238" width="190" height="38" rx="6"/>
+  <text class="name" x="815" y="262">Services worker</text>
+  <rect class="box" x="720" y="318" width="190" height="52" rx="6"/>
+  <text class="name" x="815" y="340">Oh My Pi</text>
+  <text class="sub" x="815" y="358">Copilot runtime</text>
+
+  <!-- external programs -->
+  <rect class="ext" x="20" y="446" width="920" height="64" rx="8"/>
+  <text class="name" x="480" y="472">External programs, always run as separate processes</text>
+  <text class="sub" x="480" y="492">CalculiX · OpenFOAM · KiCad 10 · PrusaSlicer · Renode / QEMU</text>
+
+  <!-- edges: clients -->
+  <path class="edge" d="M325,96 V188"/>
+  <text class="lbl" x="333" y="132">local IPC</text>
+  <path class="edge" d="M495,96 V188"/>
+  <text class="lbl" x="503" y="132">WebSocket</text>
+  <path class="edge" d="M815,96 V184"/>
+  <text class="lbl" x="823" y="132">MCP</text>
+
+  <!-- edges: services to engine -->
+  <path class="edge" d="M720,205 H567"/>
+  <path class="edge both" d="M720,257 H567"/>
+  <path class="edge dash" d="M720,344 H620 V278 H567"/>
+  <text class="lbl" x="684" y="334" text-anchor="middle">CAD tools</text>
+  <path class="edge" d="M815,276 V316"/>
+
+  <!-- edges: inside the engine -->
+  <path class="edge" d="M330,290 L150,320"/>
+  <path class="edge" d="M380,290 L325,320"/>
+  <path class="edge" d="M226,348 H206"/>
+  <path class="edge" d="M394,348 H414"/>
+
+  <!-- edges: to external programs -->
+  <path class="edge" d="M310,406 V444"/>
+  <path class="edge" d="M815,406 V444"/>
+</svg>

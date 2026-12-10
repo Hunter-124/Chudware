@@ -1046,3 +1046,17 @@ Amends the SolidWorks / Parasolid import lanes above for `.sldprt` on the native
 - `plane_point: [x,y,z]` + `plane_normal: [x,y,z]` (mm, model axes) may stand in for
   `refs.plane`: the mirror plane through that point with that normal (any plane, such as one
   offset from a principal plane). With both given, `refs.plane` is optional.
+
+## SolidWorks imported bodies (append-only, 2026-12-09)
+
+Amends the native feature provenance above:
+
+- The sidecar also carries `local_bodies`: the solid bodies of the part's Imported features
+  (`Config-N-FeatureBodies/LocalBodies`), in file order, as `{in_part, step}`. `in_part` is
+  false for a body a later feature used up (its `BODY_IN_LIGHTWEIGHT_PERM` is 0); such a body
+  carries its own exact geometry as AP214 STEP text (mm, SolidWorks model space) in `step`,
+  `null` otherwise.
+- A rebuilt SolidWorks tree turns an Imported, Mirror Part, Insert Part or derived-part body
+  into an `import` feature (`embedded_brep` of that body) and a `transform` of 90° about +X
+  (SolidWorks Y-up to engine Z-up). A body still whole in the part is taken from the exact
+  import only when no other feature builds geometry.

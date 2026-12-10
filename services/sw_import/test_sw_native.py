@@ -117,3 +117,81 @@ def test_relations_the_coordinates_violate_are_dropped_and_point_on_curve_is_poi
         ("horizontal", ["e0"]), ("point_on", ["e1.p1", "e0"])]
     assert any("2 relation(s) dropped" in u.reason and u.severity == "degraded"
                for u in unsupported)
+
+
+def test_imported_bodies_become_an_import_turned_z_up():
+    from services.sw_import.sw_feature_import import SWFeature, SWPart
+    part = SWPart(name="p", path="p.sldprt", is_assembly=False)
+    part.features = [SWFeature("Imported1", "Imported", "imported",
+                               params={"local_body": 0, "in_part": False})]
+    ops = translate(part)["ops"]
+    assert ops[0]["sw_local_body"] == 0 and ops[0]["sw_in_part"] is False
+    assert ops[0]["feature"]["type"] == "import"
+    assert ops[1]["feature"]["type"] == "transform"
+    assert ops[1]["feature"]["params"] == {"body": "$0", "angle": 90.0, "axis": [1.0, 0.0, 0.0]}
+
+
+def test_a_whole_imported_body_beside_other_features_is_blocking():
+    from services.sw_import.sw_feature_import import SWFeature, SWPart
+    part = SWPart(name="p", path="p.sldprt", is_assembly=False)
+    part.features = [SWFeature("Imported1", "Imported", "imported",
+                               params={"local_body": 0, "in_part": True}),
+                     SWFeature("Cut-Extrude1", "ICE", "cut")]
+    sw_native._check_imported(part)
+    assert [(u.sw_name, u.severity) for u in part.unsupported] == [("Imported1", "blocking")]
+    part.features.pop()
+    part.unsupported.clear()
+    sw_native._check_imported(part)
+    assert not part.unsupported
+
+
+def test_an_open_profile_cut_is_closed_around_the_side_its_walls_face():
+    from types import SimpleNamespace
+    from services.sw_import.sw_feature_import import SWEntity, SWFeature
+    sk = SWFeature("Sketch2", "ProfileFeature", "sketch")
+    sk.plane = {"rot": [1, 0, 0, 0, 1, 0, 0, 0, 1], "trans_mm": [0, 0, 0]}   # the XY plane
+    sk.entities = [SWEntity("e0", "line", False, {"p1": [-10.0, 0.0], "p2": [0.0, 0.0]}),
+                   SWEntity("e1", "line", False, {"p1": [0.0, 0.0], "p2": [10.0, 2.0]})]
+    assert sw_native._open_chain(sk) == [(-10.0, 0.0), (0.0, 0.0), (10.0, 2.0)]
+    # The cut's wall faces -Y: the material below the chain is what it removes.
+    wall = {"surface": {"type": "plane"}, "records": [{"feature": 9}], "normal": [0, -1, 0],
+            "sample_mm": [0, 0, 0]}
+    geo = SimpleNamespace(faces={1: wall, 2: {**wall, "records": [], "sample_mm": [5, 5, 5]}})
+    assert sw_native._close_open_cut(sk, geo, 9)
+    assert sw_native._open_chain(sk) is None       # closed now
+    far_line = sk.entities[-2].data
+    assert far_line["p1"][1] < -100 and far_line["p2"][1] < -100
+
+
+def test_a_draft_becomes_one_engine_draft_per_wall():
+    from services.sw_import.sw_feature_import import SWFeature, SWPart
+    part = SWPart(name="p", path="p.sldprt", is_assembly=False)
+    part.features = [SWFeature("Draft1", "Draft", "draft", params={
+        "angle_deg": 15.0, "pull": [0.0, 0.0, 1.0], "neutral_point": [1.0, 2.0, 3.0],
+        "walls": [{"point": [0.0, 5.0, 3.0], "toward_pull": True},
+                  {"point": [0.0, -5.0, 3.0], "toward_pull": False}]})]
+    ops = translate(part)["ops"]
+    assert [o["feature"]["params"]["angle"]["value"] for o in ops] == [15.0, -15.0]
+    assert ops[0]["feature"]["params"]["pull_dir"] == [0.0, -1.0, 0.0]      # Y-up -> Z-up
+    assert ops[0]["feature"]["refs"]["neutral"]["near"] == [1.0, -3.0, 2.0]
+
+
+def test_a_sweep_reads_its_profile_then_path_from_the_record():
+    import struct
+    from services.sw_import.sw_feature_import import SWEntity, SWFeature, SWPart
+    part = SWPart(name="p", path="p.sldprt", is_assembly=False)
+    for kid, name in ((13, "Sketch1"), (17, "Sketch2")):
+        sk = SWFeature(name, "ProfileFeature", "sketch")
+        sk.plane = {"principal": "top", "rot": [1, 0, 0, 0, 0, 1, 0, -1, 0], "trans_mm": [0, 0, 0]}
+        sk.entities = [SWEntity("e0", "circle", False, {"center": [0.0, 0.0], "radius": 1.0})]
+        sk.kw_id = kid
+        part.features.append(sk)
+    ref = lambda i: b"\0" * 8 + b"\xa0\x41\0\0" + struct.pack("<I", i) + b"\x3a\xee\xa3\x40"  # noqa: E731
+    f = SWFeature("Sweep1", "SweepCut", "sweep")
+    assert sw_native._sweep(f, b"junk" + ref(17) + ref(13), part) is None
+    assert f.params == {"mode": "cut", "profile": "Sketch2", "path": "Sketch1"}
+    part.features.append(f)
+    part.by_name = {x.sw_name: x for x in part.features}
+    ops = translate(part)["ops"]
+    assert ops[-1]["feature"]["type"] == "sweep"
+    assert ops[-1]["feature"]["refs"]["path"] == "$0"

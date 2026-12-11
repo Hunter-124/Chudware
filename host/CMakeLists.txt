@@ -643,6 +643,9 @@ if(WIN32)
   # speed bump against casual patching, not an anti-tamper claim.
   if(MSVC)
     target_link_options(Chudware PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
+    # In-process engine calls (CHUDWARE_ENGINE_DAEMON=0) run compile_document on the main thread,
+    # past Windows' 1 MB default. 8 MB matches Linux.
+    target_link_options(Chudware PRIVATE /STACK:8388608)
     # The real-UI scenarios instantiate enough JSON code to exceed COFF's section limit.
     set_source_files_properties(src/ui/scenarios.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
     # MSVC 14.51 (VS 2026): UCRT <cmath> is missing C99 float math declarations in the

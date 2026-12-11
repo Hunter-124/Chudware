@@ -3,7 +3,7 @@
 Simulates no-GPU, no-binary, and no-webcam environments via monkeypatching
 _gpu_available, _webcam_available, and _artifact_available in reveng_provision.
 Also asserts that contracts/license_debt.md contains the required RE-26 entries
-(OpenMVS AGPL-3.0 and CAD-Recode CC-BY-NC).
+(OpenMVS AGPL-3.0).
 """
 from __future__ import annotations
 
@@ -223,15 +223,6 @@ def test_license_debt_has_openmvs_agpl():
     text = _license_debt_text()
     assert "OpenMVS" in text, "license_debt.md must have an OpenMVS entry"
     assert "AGPL" in text, "license_debt.md must mention AGPL-3.0 for OpenMVS"
-
-
-def test_license_debt_has_cad_recode_cc_nc():
-    text = _license_debt_text()
-    assert "CAD-Recode" in text, "license_debt.md must have a CAD-Recode entry"
-    # Accept either form: CC-BY-NC or CC-NC
-    assert "CC-BY-NC" in text or "CC-NC" in text, (
-        "license_debt.md must record CAD-Recode's CC-BY-NC license"
-    )
 
 
 def test_license_debt_has_vggt_entry():

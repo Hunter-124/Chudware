@@ -33,7 +33,7 @@ def clean_env(monkeypatch, tmp_path):
     """Isolate env, Python-package, managed-tool, and PATH discovery from the host."""
     for var in ("COLMAP_BIN", "OPENMVS_BIN", "BRUSH_BIN", "MESHROOM_BIN",
                 "TRIPOSR_WEIGHTS", "TRELLIS_WEIGHTS", "VGGT_WEIGHTS",
-                "CAD_RECODE_WEIGHTS", "CHUDWARE_TEST_CAMERA", "CUDA_VISIBLE_DEVICES"):
+                "CHUDWARE_TEST_CAMERA", "CUDA_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising=False)
     # Hide host tools while still allowing absolute executable overrides to resolve.
     monkeypatch.setenv("PATH", "")

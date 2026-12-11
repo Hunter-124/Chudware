@@ -46,9 +46,8 @@ from .reveng_common import (
 def _extract_match_pct(payload):
     """Dig the boolean-compare score out of a parametric-build payload.
 
-    ``reverse_engineer`` reports ``match_pct`` at the top level; the ML lane nests its
-    reverse_engineer result and cad_recode may report its own ``compare`` block, so probe
-    all three rather than silently persisting ``None`` for a build that WAS scored.
+    ``reverse_engineer`` reports ``match_pct`` at the top level or in a nested ``compare``
+    block, so probe all of them rather than persisting ``None`` for a scored build.
     Returns ``None`` only when no lane produced a number (degraded compare).
     """
     if not isinstance(payload, dict):
@@ -646,7 +645,6 @@ def register_reveng_build_tools(mcp: FastMCP) -> None:
 
         strategy:
           - ``deterministic`` (default) — reverse_engineer with fit hints
-          - ``ml`` — CAD-Recode build_parametric (services.vision.cad_recode)
           - ``override_approximate`` — allow parametric on approximate surfaces
             (honesty gate only; rebuild strategy stays deterministic)
 
@@ -667,15 +665,13 @@ def register_reveng_build_tools(mcp: FastMCP) -> None:
                     "strategy='override_approximate' to build from it."
                 ),
             })
-        # Map honesty override to deterministic rebuild; ml is explicit.
-        rebuild_strategy = "deterministic" if strat_in in (
-            "override_approximate", "deterministic", "",
-        ) else strat_in
-        if rebuild_strategy not in ("deterministic", "ml"):
+        # override_approximate is an honesty gate, not a rebuild strategy.
+        rebuild_strategy = "deterministic"
+        if strat_in not in ("override_approximate", "deterministic"):
             return _dumps({
                 "ok": False,
                 "reason": f"unknown strategy {strategy!r}",
-                "hint": "use strategy='deterministic' or strategy='ml'",
+                "hint": "use strategy='deterministic'",
             })
 
         # Prefer a direct agent_fn call for the parametric node so strategy is
@@ -712,9 +708,7 @@ def register_reveng_build_tools(mcp: FastMCP) -> None:
 
         # Direct n_parametric via the real agent_fn
         try:
-            agent_fn = _make_pipeline_agent_fn(
-                session_id, strategy=rebuild_strategy,
-            )
+            agent_fn = _make_pipeline_agent_fn(session_id)
             res = agent_fn(
                 "build parametric",
                 {"node_id": "n_parametric", "session_id": session_id},

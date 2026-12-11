@@ -111,13 +111,9 @@ issues privately through [SECURITY.md](SECURITY.md).
 
 ## License
 
-My code is [MIT](LICENSE), with two exceptions:
-
-- The CAD-Recode model classes in [`services/vision/cad_recode.py`](services/vision/cad_recode.py)
-  and their optional weights are CC-BY-NC-4.0, so non-commercial use only.
-- SuiteSparse CHOLMOD, which is enabled when found, links GPL-2.0-or-later code, so a binary
-  distributed with it carries GPL obligations. Build with `-DCHUDWARE_WITH_CHOLMOD=OFF` to
-  leave it out.
+My code is [MIT](LICENSE). SuiteSparse CHOLMOD, which is enabled when found, links
+GPL-2.0-or-later code, so a binary distributed with it carries GPL obligations. Build with
+`-DCHUDWARE_WITH_CHOLMOD=OFF` to leave it out.
 
 Details are in the [third-party notices](THIRD_PARTY_NOTICES.md) and the
 [license ledger](contracts/licenses.md).

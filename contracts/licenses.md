@@ -133,7 +133,7 @@ at run time are listed in the next table.
 | CoolProp | MIT | full-range thermophysical properties for the piping solver | in-process when installed; otherwise a cited built-in model is used |
 | open3d | MIT | mesh cleanup after photogrammetry | in-process when installed |
 | docling | MIT | datasheet table and layout extraction for reverse engineering | in-process when installed (descriptor in `services/vision/reveng_provision.py`) |
-| torch / transformers / huggingface_hub / pytorch3d | BSD-3-Clause / Apache-2.0 / Apache-2.0 / BSD-3-Clause (per upstream) | runtimes for the optional ML reverse-engineering backends (`services/vision/cad_recode.py`, `services/vision/ffwd_sfm.py`) | in-process when the user installs them; never bundled |
+| torch / transformers / huggingface_hub / pytorch3d | BSD-3-Clause / Apache-2.0 / Apache-2.0 / BSD-3-Clause (per upstream) | runtimes for the optional ML reverse-engineering backends (`services/vision/ffwd_sfm.py`) | in-process when the user installs them; never bundled |
 | vggt / mapanything Python packages | not verified | optional feed-forward structure-from-motion backends (`services/vision/ffwd_sfm.py`) | user-provisioned; see `license_debt.md` |
 | openEMS / CSXCAD Python modules | GPL-3.0-or-later (per upstream) | full-wave EM solver backend (`services/sim/em/`) | **exception**: imported in the simulation worker process when the user has installed them; never bundled. Tracked in `license_debt.md`. |
 
@@ -206,7 +206,6 @@ The licenses below are those published by each upstream project.
 | Qwen3-4B GGUF (`Qwen/Qwen3-4B-GGUF`) | Apache-2.0 | default local model for fan-out roles (`services/agent/model_manager.py`) | user-provisioned: downloaded on request, never bundled |
 | Gemma 3 4B QAT GGUF, Gemma 4 E4B GGUF | Gemma Terms of Use | local grammar-constrained worker model and comparison model | user-provisioned; tracked in `license_debt.md` |
 | TripoSR, TRELLIS image-large | MIT | single-photo mesh reconstruction (`services/vision/reveng_provision.py`) | user-provisioned; tracked in `license_debt.md` until their SHA-256 values are pinned |
-| CAD-Recode v1.5 (`filapro/cad-recode-v1.5`, base Qwen2-1.5B) | CC-BY-NC-4.0 (weights and upstream code) | ML parametric rebuild backend (`services/vision/cad_recode.py`) | **accepted exception** to the excluded posture: the ported model classes keep their CC-BY-NC-4.0 license (SPDX header in the file, listed in `THIRD_PARTY_NOTICES.md`); `license_debt.md` item 19 |
 | VGGT, MapAnything weights | not verified | feed-forward multi-view geometry | user-supplied paths only (`VGGT_WEIGHTS`, `MAPANYTHING_WEIGHTS_DIR`); tracked in `license_debt.md` |
 | Polyhedral-FEA mesh advisor (`model.onnx` and sidecars) | BSD-3-Clause | learned mesh-size advice | in-process data, shipped beside the engine (see the Polyhedral-FEA row) |
 | Hosted model APIs (Anthropic, OpenAI, OpenRouter, and others) | provider terms of service | cloud inference with the user's own API key | external service; only the SDKs listed above are incorporated |

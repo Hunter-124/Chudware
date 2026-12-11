@@ -1030,7 +1030,6 @@ def _autosolve_scale(session_id: str) -> dict:
 def _make_pipeline_agent_fn(
     session_id: str,
     *,
-    strategy: str = "deterministic",
     quality: str = "normal",
     backend: Optional[str] = None,
     progress: Optional[Any] = None,
@@ -1044,10 +1043,6 @@ def _make_pipeline_agent_fn(
     backend module or its provisioning is absent. It never re-invokes the reveng
     MCP launch tools (that would recurse).
 
-    strategy:
-        ``deterministic`` (default) — reverse_engineer with fit hints.
-        ``ml`` — lazy-import services.vision.cad_recode.build_parametric.
-
     progress:
         Optional ``(stage, pct, msg, artifact=None)`` callback from
         make_reveng_stage_emitter(), used by ``n_dense`` to emit the ``dense`` /
@@ -1060,11 +1055,6 @@ def _make_pipeline_agent_fn(
             self.stop_reason = "confirmed" if ok else "failed"
             self.final_code = None
             self.result = data or {"detail": reason}
-
-    strat = (strategy or "deterministic").strip().lower()
-    if strat in ("override_approximate",):
-        # override is a honesty gate on the MCP tool, not a rebuild strategy
-        strat = "deterministic"
 
     def _noop_progress(stage: str, pct: int, msg: str, artifact: Any = None) -> None:
         return None
@@ -1556,108 +1546,6 @@ def _make_pipeline_agent_fn(
             # Never resurrect a detached or stale fits.json from disk.
             hints = _load_current_fits(s)
 
-            # The mesh is already in metric coordinates; CAD-Recode computes its own
-            # normalization and inverse, not the reconstruction similarity transform.
-            scale_transform = None
-
-            if strat == "ml":
-                try:
-                    from services.vision.cad_recode import (  # noqa: PLC0415
-                        build_parametric,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    return _Result(
-                        False,
-                        "backend_not_provisioned: cad_recode",
-                        {"hint": f"cad_recode import failed: {exc}"},
-                    )
-                try:
-                    ml = build_parametric(
-                        mesh_path,
-                        str(_session_path(session_id)),
-                        scale_transform,
-                    ) or {}
-                except TypeError:
-                    # tolerate keyword-only signature variants
-                    try:
-                        ml = build_parametric(
-                            mesh_path,
-                            str(_session_path(session_id)),
-                            scale_transform=scale_transform,
-                        ) or {}
-                    except Exception as exc:  # noqa: BLE001
-                        return _Result(False, f"build_parametric error: {exc}")
-                except Exception as exc:  # noqa: BLE001
-                    return _Result(False, f"build_parametric error: {exc}")
-                if not ml.get("ok") and ml.get("error"):
-                    return _Result(
-                        False,
-                        ml.get("error") or "ml parametric failed",
-                        ml,
-                    )
-                # A generated STEP or source text is not itself an editable rebuild.
-                doc_id = ml.get("doc_id")
-                step_path = ml.get("step_path")
-                re_res = None
-                if not doc_id and step_path and _Path(str(step_path)).is_file():
-                    re_res = _call_reverse_engineer(
-                        str(step_path), name=s.get("name"),
-                        hints=hints if isinstance(hints, dict) else None)
-                    if (re_res.get("ok") and re_res.get("doc_id")
-                            and re_res.get("features")):
-                        doc_id = re_res["doc_id"]
-                        ml = {**ml, "reverse_engineer": re_res}
-                elif doc_id:
-                    try:
-                        from services.mcp import core_bridge as cb
-                        bodies = cb.call("asm_world_bodies", {"doc_id": doc_id, "explode": False}).get("bodies")
-                        tree = cb.call("doc_tree", {"doc_id": doc_id}).get("tree") or {}
-                        if not bodies or not tree.get("features"):
-                            doc_id = None
-                    except Exception as exc:
-                        ml.update(ok=False, reason="build_verification_failed", hint=str(exc))
-                        from .reveng_build_tools import _persist_build_result
-                        _persist_build_result(session_id, strategy="ml", state="failed",
-                                              payload=ml, reason=ml["reason"])
-                        return _Result(False, ml["reason"], ml)
-                if not doc_id:
-                    detail = re_res if isinstance(re_res, dict) else {}
-                    reason = detail.get("reason") or detail.get("error") or "no_features_rebuilt"
-                    ml = {**ml, "ok": False, "reason": reason, "match_pct": None,
-                          "summary": detail.get("summary") or "no features rebuilt",
-                          "recognition": detail.get("recognition"), "reverse_engineer": detail}
-                    from .reveng_build_tools import _persist_build_result
-                    _persist_build_result(session_id, strategy="ml", state="failed",
-                                          payload=ml, reason=reason)
-                    return _Result(False, reason, ml)
-                ml["doc_id"] = doc_id
-                s = _load_session(session_id, merge_gaussian=False) or s
-                s.setdefault("artifacts", {})
-                if doc_id:
-                    s["artifacts"]["doc_id"] = doc_id
-                if step_path:
-                    s["artifacts"]["step_path"] = step_path
-                if ml.get("cadquery_src"):
-                    cq_path = _session_path(session_id) / "cad_recode.py"
-                    try:
-                        cq_path.write_text(str(ml["cadquery_src"]), encoding="utf-8")
-                        s["artifacts"]["cadquery_path"] = str(cq_path)
-                    except Exception:  # noqa: BLE001
-                        pass
-                s["stages"]["model"] = "done"
-                s["provenance"].append({
-                    "step": "n_parametric",
-                    "strategy": "ml",
-                    "surface_approximate": bool((s.get("honesty") or {}).get("approximate")),
-                    "ts": _now_iso(),
-                })
-                _save_session(s)
-                ml["surface_approximate"] = bool((s.get("honesty") or {}).get("approximate"))
-                from .reveng_build_tools import _persist_build_result
-                _persist_build_result(session_id, strategy="ml", state="built", payload=ml)
-                return _Result(True, "ml parametric complete", ml)
-
-            # Default: deterministic reverse_engineer with fit hints
             re_res = _call_reverse_engineer(
                 mesh_path,
                 name=s.get("name"),
@@ -2026,7 +1914,7 @@ def _launch_reveng_mission(
     emit = make_reveng_emit(run_id, session_id, stage_map)
     progress = make_reveng_stage_emitter(run_id, session_id)
     agent_fn = _make_pipeline_agent_fn(
-        session_id, strategy=strategy, quality=quality, backend=backend, progress=progress,
+        session_id, quality=quality, backend=backend, progress=progress,
     )
 
     def _invoke() -> dict:
@@ -2154,7 +2042,6 @@ def _resume_reveng_mission(
     emit = make_reveng_emit(run_id, session_id, stage_map)
     agent_fn = _make_pipeline_agent_fn(
         session_id,
-        strategy=strategy,
         quality=rec.get("quality") or "normal",
         backend=rec.get("backend"),
         progress=make_reveng_stage_emitter(run_id, session_id),

@@ -15,13 +15,11 @@ stage controls and show fix-it hints; agents call the same probe as the
 {ok, capabilities: {sparse, dense, splat, single_photo, webcam, gpu},
  provisioning: {colmap, openmvs, brush, triposr, vggt, docling},
  provisioning_detail: {<key>: {available, mode, license, env_var, sha256, note}},
- cad_recode: {available, model, env_var, license},
  banners: [str], missing: [str]}
 ```
 
-`capabilities` and `provisioning` keys are the frozen §8.1 set. `cad_recode` is an
-additive discovery block (not a frozen provisioning key), like TRELLIS, which folds
-into `single_photo`. `missing` lists the provisioning keys whose artifact is absent.
+`capabilities` and `provisioning` keys are the frozen §8.1 set. TRELLIS is not a
+provisioning key; it folds into `single_photo`. `missing` lists the provisioning keys whose artifact is absent.
 
 ## Provisioning keys
 
@@ -34,10 +32,7 @@ into `single_photo`. `missing` lists the provisioning keys whose artifact is abs
 | `vggt` | weights (`env`) | `VGGT_WEIGHTS` names an existing path or a command on `PATH`, else `vggt` on `PATH` |
 | `docling` | Python (`pip`) | `docling` imports |
 
-Not provisioning keys: `trellis` (`TRELLIS_WEIGHTS`, same rule as `triposr`) and
-`cad_recode` (`CAD_RECODE_WEIGHTS` path, or one of
-`~/.cache/huggingface/hub/models--filapro--cad-recode-v1.5`, `~/.cache/cad_recode`,
-`/opt/models/cad-recode-v1.5` exists).
+Not a provisioning key: `trellis` (`TRELLIS_WEIGHTS`, same rule as `triposr`).
 
 ## Capability keys
 
@@ -60,7 +55,6 @@ Emitted verbatim by `reveng_status()`:
 | `openmvs` absent | `Dense mesh (OpenMVS) not installed: use reveng_install_tools (or add its tools to PATH / set OPENMVS_BIN).` |
 | `splat` false | `3D Gaussian Splatting needs pycolmap and Brush: use reveng_install_tools.` |
 | `single_photo` false | `Single-photo tier unavailable: TripoSR/TRELLIS weights not provisioned.` |
-| `cad_recode` absent | `ML parametric (CAD-Recode) unavailable: set CAD_RECODE_WEIGHTS or snapshot_download('filapro/cad-recode-v1.5') (~4GB VRAM bf16).` |
 
 There is no banner for `gpu`, `webcam`, `vggt` or `docling`; read the flags and
 `missing` for those.
@@ -103,7 +97,6 @@ agent provider layer.
 | TRELLIS | MIT | as TripoSR |
 | VGGT | **UNVERIFIED** (possible CC-BY-NC) | discovery-only (`VGGT_WEIGHTS`) until the license is confirmed |
 | docling | MIT | Python dependency |
-| CAD-Recode v1.5 | **CC-BY-NC-4.0** | `strategy="ml"` rebuild backend (`services/vision/cad_recode.py`); open compliance item 19 in `contracts/license_debt.md`; weights are download-on-demand / user-provisioned, never bundled |
 
 These are descriptor and ledger summaries, not a new licensing determination.
 `contracts/licenses.md` and `contracts/license_debt.md` remain the authorities;
@@ -115,7 +108,7 @@ To add a new capability:
 1. Add a descriptor to `REVENG_DESCRIPTORS` in `reveng_provision.py`.
 2. Add the key to `_CAPABILITY_KEYS` and (if a provisioning artifact) `_PROVISIONING_KEYS`
    — both are the frozen §8.1 set, so a contract change comes first; otherwise surface it
-   additively like `cad_recode`.
+   as an additive block.
 3. Update the `capabilities` dict in `reveng_status()`.
 4. Add a banner for the missing case.
 5. Add a row to `contracts/license_debt.md` if the license is non-permissive.

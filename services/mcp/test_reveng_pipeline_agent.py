@@ -72,10 +72,9 @@ def _install_backend(
     registered: int = 3,
     dense: str | None = "openmvs",
     fit_ok: bool = True,
-    ml_ok: bool = True,
 ) -> dict:
     """Patch callable boundaries on real modules; pytest restores each attribute."""
-    calls = {key: [] for key in ("sparse", "ffwd", "openmvs", "cleanup", "fit", "re", "ml")}
+    calls = {key: [] for key in ("sparse", "ffwd", "openmvs", "cleanup", "fit", "re")}
 
     def run_sparse(image_dir, out_dir, **kw):
         calls["sparse"].append({"image_dir": image_dir, "out_dir": out_dir, **kw})
@@ -137,17 +136,6 @@ def _install_backend(
             "sections": [],
         }
 
-    def build_parametric(mesh_path, session_dir, scale_transform=None, device=None):
-        calls["ml"].append({"mesh_path": mesh_path, "session_dir": session_dir,
-                            "scale_transform": scale_transform, "device": device})
-        if not ml_ok:
-            return {"ok": False, "error": "backend_not_provisioned",
-                    "cadquery_src": None, "step_path": None}
-        step = Path(session_dir) / "cad_recode.step"
-        step.write_text("ISO-10303-21;\n")
-        return {"ok": True, "step_path": str(step), "error": None,
-                "provenance": {"method": "ml_cad_recode"}}
-
     def reverse_engineer(source, *, name=None, hints=None):
         calls["re"].append({"source": source, "name": name, "hints": hints})
         return {"ok": True, "doc_id": "doc_rebuilt_1", "ref_doc_id": "doc_ref_1",
@@ -163,7 +151,6 @@ def _install_backend(
         ("services.vision.dense_backends.run_openmvs", run_openmvs),
         ("services.vision.mesh_cleanup.cleanup_mesh", cleanup_mesh),
         ("services.vision.segment_fit.segment_fit", segment_fit),
-        ("services.vision.cad_recode.build_parametric", build_parametric),
     ):
         monkeypatch.setattr(target, fn)
     monkeypatch.setattr(rc, "_call_reverse_engineer", reverse_engineer)
@@ -307,7 +294,7 @@ class TestParametricNode:
         s["artifacts"]["fits_path"] = str(root / "fits.json")
         rt._save_session(s)
 
-        fn = rt._make_pipeline_agent_fn(sid, strategy="deterministic")
+        fn = rt._make_pipeline_agent_fn(sid)
         res = fn("parametric", {"node_id": "n_parametric"})
         assert res.success is True, res.result
 
@@ -332,32 +319,6 @@ class TestParametricNode:
         assert not saved["result"]["scored"] and saved["result"]["match_pct"] is None
         assert saved["result"]["summary"] == "nothing rebuilt"
         assert not saved["artifacts"].get("doc_id")
-
-
-    def test_ml_step_with_empty_rebuild_is_not_built(self, session_env, monkeypatch):
-        sid, _, _ = session_env
-        _install_backend(monkeypatch)
-        monkeypatch.setattr(rc, "_call_reverse_engineer", lambda *args, **kwargs: {
-            "ok": False, "reason": "no_features_rebuilt", "features": [],
-            "summary": "nothing rebuilt", "recognition": {"unclaimed_count": 7}})
-        result = rt._make_pipeline_agent_fn(sid, strategy="ml")("", {"node_id": "n_parametric"})
-        assert not result.success and result.result["reason"] == "no_features_rebuilt"
-        assert result.result["recognition"]["unclaimed_count"] == 7
-        saved = rt._load_session(sid)
-        assert saved["result"]["state"] == "failed" and not saved["result"]["scored"]
-        assert not saved["artifacts"].get("doc_id")
-        assert not saved["artifacts"].get("step_path")
-
-
-    def test_unavailable_ml_does_not_publish_a_document(self, session_env, monkeypatch):
-        sid, _root, _mesh = session_env
-        _install_backend(monkeypatch, ml_ok=False)
-
-        fn = rt._make_pipeline_agent_fn(sid, strategy="ml")
-        res = fn("parametric", {"node_id": "n_parametric"})
-        assert res.success is False
-        assert res.result["error"] == "backend_not_provisioned"
-        assert not rt._load_session(sid)["artifacts"].get("doc_id")
 
 
 class TestMcpToolUnstubs:

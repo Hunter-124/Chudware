@@ -209,14 +209,6 @@ the notices below, which the originals require. The full texts are in
 | GaussianSplats3D KSplat format algorithms (Mark Kellogg), https://github.com/mkkellogg/GaussianSplats3D | MIT | `services/formats/_splat_ksplat.py` |
 | Niantic SPZ (`affd0ecea7fbb4c265ee119475af7ee5b2997482`), https://github.com/nianticlabs/spz | MIT | `services/formats/_splat_spz.py` |
 
-### Code under a non-MIT license
-
-One first-party file contains code that is **not** covered by Chudware's MIT License:
-
-| Origin | License (SPDX) | Where | Terms |
-|---|---|---|---|
-| `FourierPointEncoder` and `CADRecode` model classes from [filaPro/cad-recode](https://github.com/filaPro/cad-recode) (`demo.ipynb`) | CC-BY-NC-4.0 | `services/vision/cad_recode.py` (file header: `MIT AND CC-BY-NC-4.0`) | The ported classes remain under [CC-BY-NC-4.0](https://creativecommons.org/licenses/by-nc/4.0/legalcode) (attribution required, non-commercial use only); the rest of the file is MIT. They are used only by the optional `strategy="ml"` reverse-engineering backend, which also needs the CC-BY-NC-4.0 weights listed in section 8. Anyone redistributing or using that backend commercially must remove it or obtain permission from the upstream authors. Documented exception: `license_debt.md` item 19. |
-
 ## 7. Subprocess-only optional tools
 
 Chudware drives the following separate programs through files, command-line arguments,
@@ -273,7 +265,6 @@ bound by them when they download the weights.
 | Gemma 3 4B QAT GGUF (`bartowski/google_gemma-3-4b-it-qat-GGUF`), Gemma 4 E4B GGUF (`unsloth/gemma-4-E4B-it-GGUF`) | Gemma Terms of Use | downloaded on demand by `services/agent/model_manager.py` | Use-restricted, not an open-source license; redistribution passes the terms on (`license_debt.md` item 2) |
 | TripoSR (`stabilityai/TripoSR`) | MIT | download descriptor in `services/vision/reveng_provision.py` | Download refused until a SHA-256 is pinned (`license_debt.md` item 13) |
 | TRELLIS image-large (`microsoft/TRELLIS-image-large`) | MIT | download descriptor in `services/vision/reveng_provision.py` | As for TripoSR |
-| CAD-Recode v1.5 (`filapro/cad-recode-v1.5`, base Qwen2-1.5B; upstream [filaPro/cad-recode](https://github.com/filaPro/cad-recode)) | CC-BY-NC-4.0 | downloaded on demand through `huggingface_hub`, or `CAD_RECODE_WEIGHTS` | Non-commercial use only; not covered by Chudware's MIT License; see `license_debt.md` item 19 |
 | VGGT, MapAnything | not verified | user-supplied paths only (`VGGT_WEIGHTS`, `MAPANYTHING_WEIGHTS_DIR`) | License unverified; see `license_debt.md` item 12 |
 
 Hosted model APIs (Anthropic, OpenAI, OpenRouter and others) are used with the user's own API key

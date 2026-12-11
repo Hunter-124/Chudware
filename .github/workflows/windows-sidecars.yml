@@ -148,16 +148,52 @@ jobs:
           Get-Item "$env:PAYLOAD\chudware-worker.exe", "$env:PAYLOAD\chudware-mcp.exe" | Format-Table Name, Length, LastWriteTime
           python packaging/smoke_sidecars.py --payload $env:PAYLOAD
 
-      - name: Uninstall the release
+      - name: Restore the released sidecars
         if: always() && env.PAYLOAD != ''
-        timeout-minutes: 10
-        continue-on-error: true
         run: |
           foreach ($name in 'chudware-worker.exe', 'chudware-mcp.exe') {
             if (Test-Path -LiteralPath "$env:PAYLOAD\..\$name") {
               Move-Item -LiteralPath "$env:PAYLOAD\..\$name" -Destination "$env:PAYLOAD\$name" -Force
             }
           }
-          $run = Start-Process "$env:PAYLOAD\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          "uninstaller exit code $($run.ExitCode)"
+
+      # The helper that the uninstaller runs, built from this commit: it must recognise the
+      # installation and remove every file the signed manifest lists.
+      - name: Check the uninstall helper
+        if: always() && env.PAYLOAD != ''
+        timeout-minutes: 10
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+          $build = Join-Path $env:RUNNER_TEMP 'smoke-helper'
+          if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
+          New-Item -ItemType Directory -Path $build | Out-Null
+          $pin = [regex]::Match((Get-Content -Raw host/CMakeLists.txt), 'nlohmann/json\.git\s+([0-9a-f]{40})').Groups[1].Value
+          if (-not $pin) { throw 'no nlohmann/json pin in host/CMakeLists.txt' }
+          New-Item -ItemType Directory -Path "$build\nlohmann" | Out-Null
+          curl.exe -fsSL --retry 3 -o "$build\nlohmann\json.hpp" "https://raw.githubusercontent.com/nlohmann/json/$pin/single_include/nlohmann/json.hpp"
+          cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Icore "/I$build" "/Fo$build\" `
+            host/src/update/windows_uninstall_helper.cpp core/security/integrity.cpp core/util/randombytes.cpp core/util/tweetnacl.c `
+            "/Fe$build\helper.exe" /link bcrypt.lib crypt32.lib advapi32.lib
+          $PSNativeCommandUseErrorActionPreference = $false
+          Copy-Item -LiteralPath "$env:PAYLOAD\chudware-uninstall-helper.exe" -Destination "$build\released.exe"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B9E2E6B-6B7B-4B7B-9B7B-AICADSETUP01}_is1'
+          "registered: $((Get-ItemProperty -LiteralPath $key).InstallLocation)"
+          "app:        $env:PAYLOAD"
+          & "$build\released.exe" --uninstall $env:PAYLOAD
+          "the released helper exited with $LASTEXITCODE"
+          if ($LASTEXITCODE -eq 0) { return }
+          & "$build\helper.exe" --uninstall $env:PAYLOAD
+          "this commit's helper exited with $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'the uninstall helper refused the installation' }
+
+      - name: Remove the installation
+        if: always() && env.PAYLOAD != ''
+        run: |
+          Get-ChildItem -LiteralPath $env:PAYLOAD -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty Name
           Remove-Item -LiteralPath (Split-Path $env:PAYLOAD) -Recurse -Force
+          $keys = 'Microsoft\Windows\CurrentVersion\Uninstall\{6B9E2E6B-6B7B-4B7B-9B7B-AICADSETUP01}_is1', 'Classes\Chudware.stepplus', 'Classes\Chudware.document'
+          foreach ($key in $keys) { Remove-Item -LiteralPath "HKCU:\Software\$key" -Recurse -Force -ErrorAction SilentlyContinue }

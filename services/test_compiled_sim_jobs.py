@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from services import reentry
+from services.reentry import module_argv
 from services.sim import jobs as J
 
 REPO = Path(__file__).resolve().parents[1]
@@ -87,3 +90,36 @@ def test_unknown_module_is_refused_without_import(tmp_path, module):
     assert child.returncode == 2
     assert not marker.exists()
     assert not (tmp_path / "sim_jobs" / "sim-anything").exists()
+
+
+def test_module_argv_runs_a_module_from_source():
+    assert module_argv("services.sim.job_worker") == [sys.executable, "-m", "services.sim.job_worker"]
+
+
+def test_module_argv_re_enters_the_running_sidecar(monkeypatch):
+    monkeypatch.setitem(reentry.__dict__, "__compiled__", True)
+    monkeypatch.setattr(sys, "executable", "/unpacked/python")  # Nuitka names no real file
+    program, *rest = module_argv("services.sim.job_worker")
+    assert Path(program).samefile(sys._base_executable)
+    assert rest == ["--module", "services.sim.job_worker"]
+
+
+def test_every_re_entered_module_is_one_the_sidecar_accepts():
+    entry = (REPO / "services/compiled_entry.py").read_text(encoding="utf-8")
+    called = {name for path in (REPO / "services").rglob("*.py") if not path.name.startswith("test_")
+              for name in re.findall(r'(?:module_argv|_module_command)\("([\w.]+)"\)',
+                                     path.read_text(encoding="utf-8"))}
+    assert len(called) >= 5
+    assert [name for name in sorted(called) if f'"{name}"' not in entry] == []
+
+
+def test_compiled_dialect_searches_files(tmp_path):
+    frames = [{"pattern": "needle", "ignore_case": False, "cap": 5, "output_cap": 32768,
+               "file_cap": 1024, "line_columns": 200},
+              {"file": "a.txt", "bytes": 7}]
+    data = b"".join(json.dumps(f).encode() + b"\n" for f in frames) + b"needle\n"
+    data += json.dumps({"end": True}).encode() + b"\n"
+    child = subprocess.run([sys.executable, "-m", "services.compiled_entry", "--module",
+                            "services.mcp.fs_grep_worker"], cwd=REPO, input=data,
+                           env=_isolated_env(tmp_path), capture_output=True, timeout=60, check=False)
+    assert json.loads(child.stdout)["matches"] == [{"file": "a.txt", "line": 1, "text": "needle"}]

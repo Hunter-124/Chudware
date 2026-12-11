@@ -74,6 +74,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from services.agent import request_context as _rc
+from services.reentry import module_argv as _module_command
 from services.sim import mesh_remedy as _mesh_remedy
 
 # ---------------------------------------------------------------- states
@@ -935,14 +936,6 @@ def _prune(conn: sqlite3.Connection) -> None:
     for r in rows:
         shutil.rmtree(_directory(r), ignore_errors=True)
         conn.execute("DELETE FROM jobs WHERE job_id=?", (r["job_id"],))
-
-
-def _module_command(module: str) -> list[str]:
-    """Re-enter a Python module: ``-m`` under an interpreter, the compiled sidecar's own
-    ``--module`` dispatcher (services/compiled_entry.py) when frozen. A compiled sidecar
-    is not a Python interpreter, so it is never handed ``-m``."""
-    flag = "--module" if "__compiled__" in globals() or getattr(sys, "frozen", False) else "-m"
-    return [sys.executable, flag, module]
 
 
 def start(kind: str, stage: str, payload: dict, meta: Optional[dict] = None) -> dict:

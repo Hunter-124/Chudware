@@ -42,6 +42,8 @@ from pathlib import Path
 
 import numpy as np
 
+from services.reentry import module_argv
+
 MAX_GAUSSIANS = 8_000_000
 MAX_VIEWS = 400
 MAX_REGISTERED_VIEWS = 4096
@@ -354,7 +356,7 @@ def _render_all(means, cov6, opacity, views, work, deadline):
             path = work / f"job_{n}.json"
             path.write_text(json.dumps({"root": str(work), "views": views_of_job}), encoding="utf-8")
             processes.append(subprocess.Popen(
-                [sys.executable, "-m", "services.vision.splat_depth", str(path)],
+                [*module_argv("services.vision.splat_depth"), str(path)],
                 cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 start_new_session=True))
         while any(proc.poll() is None for proc in processes):

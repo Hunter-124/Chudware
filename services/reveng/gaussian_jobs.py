@@ -26,6 +26,7 @@ import time
 import uuid
 
 from services.agent import request_context as _rc
+from services.reentry import module_argv as _module_command
 
 TERMINAL = {"done", "cancelled", "failed", "interrupted"}
 _CHILDREN: dict[str, tuple[Path, subprocess.Popen]] = {}
@@ -37,12 +38,6 @@ def worker_activity() -> dict:
     children = [child for key, (_, child) in list(_CHILDREN.items())
                 if _rc.owns_registry_key(key) and child.poll() is None]
     return {"by_kind": {"gaussian_jobs": len(children)}, "processes": children}
-
-
-def _module_command(module: str) -> list[str]:
-    # A compiled sidecar is not a Python interpreter: re-enter its explicit dispatcher.
-    flag = "--module" if "__compiled__" in globals() or getattr(sys, "frozen", False) else "-m"
-    return [sys.executable, flag, module]
 
 
 def _read(path: Path) -> dict:

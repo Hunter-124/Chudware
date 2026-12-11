@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import Any, Optional
 from services.agent.request_context import in_cell, root_value, sandbox_argv
 from services.mcp._envelopes import reason_err
+from services.reentry import module_argv
 
 # --------------------------------------------------------------------------- scoping
 
@@ -1279,9 +1280,11 @@ def register_fs_tools(mcp) -> None:
         cap = min(max_matches if max_matches > 0 else MAX_GREP_MATCHES, MAX_GREP_MATCHES)
         deadline = time.monotonic() + GREP_SEARCH_DEADLINE_S
         try:
-            argv = sandbox_argv(
-                [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("fs_grep_worker.py"))],
-                "ro")
+            # Source runs start the stdlib-only worker file isolated; a release has no
+            # interpreter and re-enters its own sidecar.
+            worker = (module_argv("services.mcp.fs_grep_worker") if "__compiled__" in globals() else
+                      [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("fs_grep_worker.py"))])
+            argv = sandbox_argv(worker, "ro")
             env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
             if os.name == "nt" and "SYSTEMROOT" in os.environ:
                 env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]

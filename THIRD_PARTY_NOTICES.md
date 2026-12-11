@@ -43,7 +43,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 |---|---|---|---|---|
 | Open CASCADE Technology (OCCT) | 7.9.3 | LGPL-2.1-only WITH OCCT-exception-1.0 | system library (Linux, macOS); prebuilt, fetched at build (Windows); dynamically linked | https://github.com/Open-Cascade-SAS/OCCT |
 | FreeImage (OCCT Windows third-party pack) | as shipped in OCCT 7.9.3 `3rdparty-vc14-64` | FreeImage (FreeImage Public License 1.0, elected from GPL-2.0-only OR GPL-3.0-only OR FreeImage) | prebuilt, fetched at build; Windows only | https://freeimage.sourceforge.io/ |
-| FFmpeg (OCCT Windows third-party pack) | as shipped in OCCT 7.9.3 `3rdparty-vc14-64` | LGPL-2.1-or-later (build configuration not verified; see `license_debt.md` item 24) | prebuilt, fetched at build; Windows only | https://ffmpeg.org/ |
+| FFmpeg (OCCT Windows third-party pack) | as shipped in OCCT 7.9.3 `3rdparty-vc14-64` | LGPL-2.1-or-later (built without `--enable-gpl`) | prebuilt, fetched at build; Windows only | https://ffmpeg.org/ |
 | oneTBB (OCCT Windows third-party pack) | as shipped in OCCT 7.9.3 `3rdparty-vc14-64` | Apache-2.0 | prebuilt, fetched at build; Windows only | https://github.com/uxlfoundation/oneTBB |
 | FreeType (OCCT Windows third-party pack) | as shipped in OCCT 7.9.3 `3rdparty-vc14-64` | FTL (elected from FTL OR GPL-2.0-or-later) | prebuilt, fetched at build; Windows only | https://freetype.org/ |
 | jemalloc (OCCT Windows third-party pack) | as shipped in OCCT 7.9.3 `3rdparty-vc14-64` | BSD-2-Clause | prebuilt, fetched at build; Windows only | https://github.com/jemalloc/jemalloc |

@@ -531,6 +531,12 @@ struct Updater::Impl {
     std::unordered_set<std::string> reported;
 
     std::filesystem::path updateDir() const { return dataDir / "updates"; }
+    // Written by the installer too (packaging/windows/chudware.iss).
+    std::filesystem::path checksOffPath() const { return dataDir / "update-checks-off"; }
+    bool automaticChecks() const {
+        std::error_code ec;
+        return !std::filesystem::exists(checksOffPath(), ec) && !Updater::automaticChecksLockedOff();
+    }
     std::filesystem::path reportsPath() const { return updateDir() / "reported-rejections.txt"; }
     std::filesystem::path stagedMetadata() const { return updateDir() / "staged.json"; }
 
@@ -914,8 +920,11 @@ struct Updater::Impl {
         auto backoff = std::chrono::duration_cast<std::chrono::seconds>(kInitialBackoff);
         while (true) {
             {
-                std::lock_guard<std::mutex> lock(mutex);
+                std::unique_lock<std::mutex> lock(mutex);
+                if (!forceCheck && !automaticChecks())
+                    wake.wait(lock, [&] { return stopping || forceCheck; });
                 if (stopping) break;
+                forceCheck = false;
                 status.state = State::Checking;
                 status.message = "Checking for updates";
             }
@@ -929,7 +938,6 @@ struct Updater::Impl {
                       std::chrono::duration_cast<std::chrono::seconds>(kMaxBackoff));
             std::unique_lock<std::mutex> lock(mutex);
             wake.wait_for(lock, delay, [&] { return stopping || forceCheck; });
-            forceCheck = false;
             if (stopping) break;
         }
         std::lock_guard<std::mutex> lock(mutex);
@@ -1065,6 +1073,37 @@ void Updater::requestCheckNow() {
     if (!impl_->running) return;
     impl_->forceCheck = true;
     impl_->wake.notify_all();
+}
+
+bool Updater::automaticChecks() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->automaticChecks();
+}
+
+void Updater::setAutomaticChecks(bool enabled) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->configured) return;
+        std::error_code ec;
+        if (enabled) std::filesystem::remove(impl_->checksOffPath(), ec);
+        else std::ofstream(impl_->checksOffPath()).put('\n');
+    }
+    if (enabled) requestCheckNow();
+}
+
+bool Updater::automaticChecksLockedOff() {
+#if defined(_WIN32)
+    DWORD value = 0, size = sizeof value;
+    return RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Chudware\\Installer", L"NoUpdateCheck",
+                        RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value != 0;
+#else
+    return false;
+#endif
+}
+
+bool Updater::running() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->running;
 }
 
 Snapshot Updater::snapshot() const {

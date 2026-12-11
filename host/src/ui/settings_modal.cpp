@@ -9854,14 +9854,22 @@ void drawSettingsModal(AppState& st, bool busy) {
             }
             // Manual re-check. The worker polls on a long interval, so this is the
             // only way to pick up a release published since launch without a
-            // restart. Idle means no worker is running (headless capture, or the
-            // updater was never configured), so there is nothing to wake.
-            if (update.state != chudware::update::State::Idle) {
+            // restart. With no worker running (headless capture, or the updater was
+            // never configured) there is nothing to wake.
+            auto& updater = chudware::update::globalUpdater();
+            if (updater.running() || update.state != chudware::update::State::Idle) {
                 const bool inFlight = update.state == chudware::update::State::Checking ||
                                       update.state == chudware::update::State::Downloading;
                 ImGui::BeginDisabled(inFlight);
                 if (ImGui::SmallButton("Check now##desktop_update_check"))
-                    chudware::update::globalUpdater().requestCheckNow();
+                    updater.requestCheckNow();
+                ImGui::EndDisabled();
+                static const bool lockedOff =
+                    chudware::update::Updater::automaticChecksLockedOff();
+                bool automatic = updater.automaticChecks();
+                ImGui::BeginDisabled(lockedOff);
+                if (ImGui::Checkbox("Check for updates automatically", &automatic))
+                    updater.setAutomaticChecks(automatic);
                 ImGui::EndDisabled();
             }
         }

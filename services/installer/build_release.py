@@ -66,6 +66,8 @@ FORBIDDEN_RUNTIME_SUFFIXES = {
     ".map",
     ".pdb",
 }
+# CEF's optional WebGPU shader compiler, whose dxil.dll is not open source, and a developer tool.
+EXCLUDED_RUNTIME_FILES = {"dxcompiler.dll", "dxil.dll", "profile_viewport.exe"}
 FORBIDDEN_RUNTIME_DIRS = {
     ".git",
     ".github",
@@ -123,6 +125,7 @@ def _runtime_file_allowed(relative: Path) -> bool:
     name = relative.name.lower()
     return (
         relative.suffix.lower() not in FORBIDDEN_RUNTIME_SUFFIXES
+        and name not in EXCLUDED_RUNTIME_FILES
         and not name.startswith("test_")
         and not re.search(r"_test\.[^.]+$", name)
     )

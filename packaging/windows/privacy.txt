@@ -1,0 +1,13 @@
+PRIVACY
+
+Chudware needs no account and sends no telemetry. Your documents stay on this computer.
+
+It connects to the internet only for:
+
+- Update checks. Once a day Chudware asks GitHub whether a new version is available and downloads it if so. You can turn this off on the next page, or later in Chudware under Help > About.
+
+- AI providers you set up. When you use the Copilot, your prompt and the project details it needs go to the provider you chose.
+
+- Sites and downloads you ask for, such as vendor parts, web lookups and optional components.
+
+Full privacy policy: https://chudware.com/legal/privacy/

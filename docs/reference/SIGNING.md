@@ -69,7 +69,53 @@ and publish a security advisory directing users to a verified replacement.
 Already-installed clients cannot have their compiled trust keys remotely revoked.
 Updates remain optional; there is no minimum-version lockout.
 
-## Windows code signing (optional)
+## Windows code signing through SignPath Foundation
+
+Chudware has applied to the [SignPath Foundation](https://signpath.org) program, which signs
+open-source releases for free. `release.yml` is ready for it and stays unsigned until the
+repository variable exists. After acceptance:
+
+1. Install the SignPath GitHub App on the repository.
+2. On signpath.io, create the project `chudware`, a signing policy `release-signing` whose approver
+   is the maintainer, and the two artifact configurations below.
+3. Store the submitter's API token as the secret `SIGNPATH_API_TOKEN`, and the organization id as
+   the repository *variable* `SIGNPATH_ORGANIZATION_ID`.
+
+Setting the variable moves the Windows jobs to GitHub-hosted runners, which SignPath requires, and
+builds without LTO so they fit the six-hour limit. Each release then waits for two approvals on
+signpath.io, 90 minutes each: first Chudware's own programs, then the installer and the MSI made
+from them. Third-party DLLs are packaged as their authors built them.
+
+Configuration `programs`:
+
+```xml
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file-set product-name="Chudware">
+      <include path="*.exe" max-matches="unbounded" />
+      <include path="*.dll" max-matches="unbounded" />
+      <for-each><authenticode-sign /></for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>
+```
+
+Configuration `installers`:
+
+```xml
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="Chudware-Setup-*.exe" product-name="Chudware"><authenticode-sign /></pe-file>
+    <msi-file path="Chudware-*.msi"><authenticode-sign /></msi-file>
+  </zip-file>
+</artifact-configuration>
+```
+
+Every program carries the product name `Chudware` and the release version:
+`chudware_version_resource()` in CMake, Nuitka's version flags in `build_sidecars.ps1`, and
+`VersionInfo*` in `chudware.iss`.
+
+## Windows code signing with a certificate (optional)
 
 Without a certificate the release ships unsigned installers, the build prints
 `WARNING: unsigned build — SmartScreen/Gatekeeper will warn users`, and the

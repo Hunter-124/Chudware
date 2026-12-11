@@ -23,7 +23,9 @@ param(
     [string]$CompileOnly = "",
     # Directory holding chudware-worker.exe and chudware-mcp.exe from -CompileOnly runs of
     # this same source tree; they are staged instead of being compiled again.
-    [string]$PrebuiltDir = ""
+    [string]$PrebuiltDir = "",
+    # Release version stamped into the executables, for example 0.3.0 or 0.3.0-rc.1.
+    [string]$Version = "0.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -171,12 +173,17 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
     # bytecode (packaging/nuitka_bytecode_flags.py), which is most of the closure.
     $bytecode = @(& $Python -I (Join-Path $Root "packaging/nuitka_bytecode_flags.py") (Join-Path $work "metadata"))
     if ($LASTEXITCODE -ne 0 -or $bytecode.Count -eq 0) { throw "could not list third-party packages for bytecode mode" }
+    $productVersion = ($Version -split "-")[0] + ".0"
     $arguments = @(
         "-m", "nuitka", "--mode=onefile", "--remove-output",
         "--assume-yes-for-downloads",
         "--onefile-tempdir-spec={CACHE_DIR}/Chudware/sidecars/$Name/$BuildStamp",
         "--output-dir=$work", "--output-filename=$Name.exe",
-        "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*"
+        "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*",
+        "--product-name=Chudware", "--company-name=Chudware contributors",
+        "--file-description=Chudware $Name", "--product-version=$productVersion",
+        "--file-version=$productVersion",
+        "--copyright=Copyright (c) 2026 Hunter Edmonds and Chudware contributors"
     ) + $includes + $bytecode + @($isolatedEntry)
     Push-Location $Root
     try {

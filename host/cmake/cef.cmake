@@ -138,6 +138,7 @@ else()
   target_sources(chudware_cef_helper PRIVATE src/ui/widgets/cef/cef_platform_linux.cpp)
 endif()
 set_executable_target_properties(chudware_cef_helper)
+chudware_version_resource(chudware_cef_helper chudware_cef_helper.exe "Chudware web view")
 target_compile_definitions(chudware_cef_helper PRIVATE CHUDWARE_ENABLE_CEF=1)
 target_include_directories(chudware_cef_helper PRIVATE
   "${CEF_ROOT}" ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../core)

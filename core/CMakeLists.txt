@@ -1758,6 +1758,7 @@ if(CHUDWARE_WITH_OCCT)
       VISIBILITY_INLINES_HIDDEN ON
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
       LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_version_resource(chudware_3dm libchudware_3dm.dll "Chudware Rhino file support")
     add_dependencies(chudware_doc chudware_3dm)
   endif()
 
@@ -2359,6 +2360,7 @@ if(CHUDWARE_WITH_OCCT)
   target_include_directories(chudware PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(chudware PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
   add_dependencies(chudware chudware_version_info)
+  chudware_version_resource(chudware libchudware.dll "Chudware engine")
   if(TARGET chudware-shape-build-worker)
     add_dependencies(chudware chudware-shape-build-worker)
   endif()
@@ -2471,6 +2473,7 @@ if(CHUDWARE_WITH_OCCT)
     # notification-area icon (Shell_NotifyIconW) and its message window + menu;
     # hostd.rc embeds the icon it shows. Disable at runtime with CHUDWARE_HOSTD_TRAY=0.
     target_sources(chudware-hostd PRIVATE hostd/hostd.rc)
+    chudware_version_resource(chudware-hostd chudware-hostd.exe "Chudware engine service")
     target_link_libraries(chudware-hostd PRIVATE advapi32 shell32 user32)
   else()
     if(UNIX)

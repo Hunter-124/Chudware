@@ -109,6 +109,16 @@ anyway and fix things as I hit them. If something breaks for you, open an issue.
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and report security
 issues privately through [SECURITY.md](SECURITY.md).
 
+## Code signing policy
+
+Chudware has applied to sign its Windows releases through the SignPath Foundation; until then
+they are unsigned. Once approved: free code signing provided by
+[SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+The [code signing policy](https://chudware.com/legal/code-signing/) lists what is signed and who
+approves it, the [privacy policy](https://chudware.com/legal/privacy/) lists every network
+connection the app makes, and the [Windows guide](https://chudware.com/docs/install-windows/)
+covers uninstalling.
+
 ## License
 
 My code is [MIT](LICENSE). SuiteSparse CHOLMOD, which is enabled when found, links

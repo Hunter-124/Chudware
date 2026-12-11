@@ -29,6 +29,9 @@
 #       include path and `#include "api/chudware_version.h"` resolves exactly the
 #       way `#include "api/libchudware.h"` already does from the core source root.
 #
+#   chudware_version_resource(<target> <file name> <description>)
+#       Embeds the product name and version into a Windows program or DLL.
+#
 #   -DCHUDWARE_VERSION_OVERRIDE=<major>.<minor>.<patch>[-prerelease]
 #       Names the version explicitly instead of deriving it from git. The nightly
 #       release pipeline needs this: it publishes <base>-beta.<run number> long
@@ -150,4 +153,22 @@ function(chudware_version_header out_dir)
   # reconfigure on the same commit costs no recompiles.
   configure_file("${_CHUDWARE_VERSION_MODULE_DIR}/../api/chudware_version.h.in"
                  "${out_dir}/api/chudware_version.h" @ONLY)
+endfunction()
+
+# Stamps a Windows program or DLL with the product name and version. Every Chudware binary
+# carries the same pair, which code signing requires. No-op on other platforms.
+function(chudware_version_resource _cw_target _cw_filename _cw_description)
+  if(NOT WIN32)
+    return()
+  endif()
+  set(_cw_version "${CHUDWARE_VERSION_MAJOR}.${CHUDWARE_VERSION_MINOR}.${CHUDWARE_VERSION_PATCH}.0")
+  get_target_property(_cw_type ${_cw_target} TYPE)
+  if(_cw_type STREQUAL "SHARED_LIBRARY")
+    set(_cw_filetype VFT_DLL)
+  else()
+    set(_cw_filetype VFT_APP)
+  endif()
+  set(_cw_rc "${CMAKE_CURRENT_BINARY_DIR}/version_rc/${_cw_target}.rc")
+  configure_file("${_CHUDWARE_VERSION_MODULE_DIR}/../api/chudware_version.rc.in" "${_cw_rc}" @ONLY)
+  target_sources(${_cw_target} PRIVATE "${_cw_rc}")
 endfunction()

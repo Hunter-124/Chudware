@@ -465,6 +465,7 @@ endif()
 if(NOT EMSCRIPTEN)
   if(WIN32)
     target_sources(Chudware PRIVATE app.rc)
+    chudware_version_resource(Chudware chudware.exe "Chudware")
     # GUI subsystem: Explorer/taskbar/Start launches open no console window. main()
     # stays the entry point, and main.cpp re-attaches the launching shell's console for
     # CLI output when stdio is not already redirected.
@@ -490,6 +491,7 @@ if(NOT EMSCRIPTEN)
     set_target_properties(chudware-update-helper PROPERTIES
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_version_resource(chudware-update-helper chudware-update-helper.exe "Chudware update helper")
     add_dependencies(Chudware chudware-update-helper)
   endif()
 
@@ -674,6 +676,7 @@ if(WIN32)
   set_target_properties(chudware-uninstall-helper PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  chudware_version_resource(chudware-uninstall-helper chudware-uninstall-helper.exe "Chudware uninstall helper")
 endif()
 
 set_target_properties(Chudware PROPERTIES

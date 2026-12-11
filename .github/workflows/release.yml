@@ -14,9 +14,10 @@
 # key; the in-app updater fetches it from the latest release and verifies it
 # against core/security/release_keys.h before installing anything.
 #
-# Windows and macOS platform code signing is optional: it runs only when the
-# certificate secrets are configured, and the release notes state which
-# platforms shipped unsigned. See docs/reference/RELEASING.md and docs/reference/SIGNING.md.
+# Windows and macOS platform code signing is optional: Windows is signed by the
+# SignPath Foundation once vars.SIGNPATH_ORGANIZATION_ID is set (or with a
+# certificate from the repository secrets), macOS when its certificate secrets are
+# configured, and the release notes state which platforms shipped unsigned. See docs/reference/RELEASING.md and docs/reference/SIGNING.md.
 name: release
 
 on:
@@ -337,7 +338,9 @@ jobs:
   windows-sidecars:
     name: Windows sidecar (${{ matrix.sidecar }})
     needs: plan
-    runs-on: [self-hosted, chudware-windows]
+    # SignPath signs only what GitHub-hosted runners built, so setting its organization id
+    # moves the Windows jobs there.
+    runs-on: ${{ fromJSON(vars.SIGNPATH_ORGANIZATION_ID != '' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 350
     strategy:
       fail-fast: true
@@ -384,7 +387,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
-            -OutputDir (Join-Path $env:RUNNER_TEMP 'sidecar') -CompileOnly '${{ matrix.sidecar }}'
+            -OutputDir (Join-Path $env:RUNNER_TEMP 'sidecar') -CompileOnly '${{ matrix.sidecar }}' `
+            -Version '${{ needs.plan.outputs.version }}'
 
       - name: Upload the sidecar
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -397,13 +401,20 @@ jobs:
   windows:
     name: Windows x86_64
     needs: [plan, windows-sidecars]
-    runs-on: [self-hosted, chudware-windows]
+    # SignPath signs only what GitHub-hosted runners built, so setting its organization id
+    # moves the Windows jobs there.
+    runs-on: ${{ fromJSON(vars.SIGNPATH_ORGANIZATION_ID != '' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 600
     outputs:
-      signed: ${{ steps.signing.outputs.signed }}
+      signed: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || steps.signing.outputs.signed }}
+    permissions:
+      actions: read
+      contents: read
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
+      # The LTO link alone takes most of a hosted runner's six hours.
+      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && 'ON' || 'OFF' }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
@@ -431,7 +442,7 @@ jobs:
         # A self-hosted runner keeps its temp directory between jobs, and the packaging
         # steps refuse to overwrite earlier outputs. Toolchain caches there stay.
         run: |
-          foreach ($name in 'dist', 'installer', 'sidecars', 'prebuilt-sidecars', 'payload.sig', 'test-results') {
+          foreach ($name in 'dist', 'installer', 'sidecars', 'prebuilt-sidecars', 'unsigned-programs', 'payload.sig', 'test-results') {
             Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $name) -Recurse -Force -ErrorAction SilentlyContinue
           }
 
@@ -517,7 +528,7 @@ jobs:
           & $env:CHUDWARE_RELEASE_PYTHON packaging\embed_protected_assets.py --source-root . --output-dir $protected
           $releaseFlags = @(
             '-DCHUDWARE_DEVELOPER_BUILD=OFF',
-            '-DCHUDWARE_LTO=ON',
+            "-DCHUDWARE_LTO=$env:WINDOWS_LTO",
             "-DCHUDWARE_VERSION_OVERRIDE=$env:RELEASE_VERSION"
           )
           cmake --preset $env:CORE_PRESET @releaseFlags
@@ -539,6 +550,9 @@ jobs:
           $redist = Join-Path $env:VCToolsRedistDir 'x64'
           Get-ChildItem -Path "$redist\Microsoft.VC*.CRT\*.dll", "$redist\Microsoft.VC*.OpenMP\vcomp140.dll" |
             Copy-Item -Destination "$env:HOST_BUILD_DIR/bin" -Force
+          & $env:CHUDWARE_RELEASE_PYTHON packaging\collect_licenses.py `
+            --build-dir "build/$env:CORE_PRESET" --host-build-dir $env:HOST_BUILD_DIR `
+            --cef-dir $cefRoot --out "$env:HOST_BUILD_DIR/bin/licenses"
 
           $header = Get-Content -Raw "$env:HOST_BUILD_DIR/generated/api/chudware_version.h"
           if (-not $header.Contains("`"$env:RELEASE_VERSION`"")) { throw "generated version header does not contain $env:RELEASE_VERSION" }
@@ -556,6 +570,69 @@ jobs:
           path: ${{ runner.temp }}/prebuilt-sidecars
           merge-multiple: true
 
+      - name: Stage the sidecars
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
+          $hostBin = "$env:HOST_BUILD_DIR/bin/chudware.exe"
+          $hostdBin = "build/$env:CORE_PRESET/bin/chudware-hostd.exe"
+          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
+            -OutputDir $sidecars -HostBinary $hostBin -HostdBinary $hostdBin `
+            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" `
+            -PrebuiltDir (Join-Path $env:RUNNER_TEMP 'prebuilt-sidecars')
+
+      - name: Collect the programs for signing
+        # Only Chudware's own. Third-party DLLs ship as their authors built them.
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: |
+          $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
+          $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned-programs'
+          New-Item -ItemType Directory -Force -Path $unsigned | Out-Null
+          foreach ($name in 'chudware.exe', 'chudware-hostd.exe', 'chudware_cef_helper.exe',
+                            'chudware-update-helper.exe', 'chudware-uninstall-helper.exe',
+                            'libchudware.dll', 'libchudware_3dm.dll') {
+            Copy-Item -LiteralPath "$env:HOST_BUILD_DIR/bin/$name" -Destination $unsigned
+          }
+          Copy-Item -Path "$sidecars/*.exe" -Destination $unsigned
+
+      - name: Upload the programs for signing
+        id: unsigned-programs
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-programs
+          path: ${{ runner.temp }}/unsigned-programs
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Sign the programs
+        # Waits for the approver to release the request on signpath.io.
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: chudware
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: programs
+          github-artifact-id: ${{ steps.unsigned-programs.outputs.artifact-id }}
+          output-artifact-directory: ${{ runner.temp }}/signed-programs
+          wait-for-completion-timeout-in-seconds: 5400
+
+      - name: Put the signed programs back
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: |
+          $signed = Join-Path $env:RUNNER_TEMP 'signed-programs'
+          foreach ($file in Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'unsigned-programs') -File) {
+            $replacement = Join-Path $signed $file.Name
+            $status = (Get-AuthenticodeSignature -LiteralPath $replacement).Status
+            if ($status -ne 'Valid') { throw "$($file.Name): signature is $status" }
+            $target = if ($file.Name -in 'chudware-worker.exe', 'chudware-mcp.exe') {
+              Join-Path $env:RUNNER_TEMP 'sidecars'
+            } else { "$env:HOST_BUILD_DIR/bin" }
+            Copy-Item -LiteralPath $replacement -Destination $target -Force
+          }
+
       - name: Build the signed payload, installer and MSI
         env:
           CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
@@ -565,12 +642,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'installer'
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $hostBin = "$env:HOST_BUILD_DIR/bin/chudware.exe"
-          $hostdBin = "build/$env:CORE_PRESET/bin/chudware-hostd.exe"
-          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
-            -OutputDir $sidecars -HostBinary $hostBin -HostdBinary $hostdBin `
-            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" `
-            -PrebuiltDir (Join-Path $env:RUNNER_TEMP 'prebuilt-sidecars')
-
+          $hostdBin = "$env:HOST_BUILD_DIR/bin/chudware-hostd.exe"
           & $python -m services.installer.build_release --prepare-signing --payload-only `
             --key-id $env:CHUDWARE_RELEASE_KEY_ID --version $env:RELEASE_VERSION --out $out `
             --host-bin $hostBin --hostd-bin $hostdBin `
@@ -597,6 +669,43 @@ jobs:
             throw 'WiX did not produce the MSI'
           }
           Get-ChildItem -LiteralPath $dist -Filter 'Chudware*' | Format-Table Name, Length
+
+      - name: Upload the installers for signing
+        id: unsigned-installers
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-installers
+          path: |
+            ${{ runner.temp }}/dist/Chudware-Setup-*.exe
+            ${{ runner.temp }}/dist/Chudware-*.msi
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Sign the installers
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: chudware
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installers
+          github-artifact-id: ${{ steps.unsigned-installers.outputs.artifact-id }}
+          output-artifact-directory: ${{ runner.temp }}/signed-installers
+          wait-for-completion-timeout-in-seconds: 5400
+
+      - name: Put the signed installers back
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          $expected = Get-ChildItem -LiteralPath $dist -File | Where-Object Extension -in '.exe', '.msi'
+          foreach ($file in $expected) {
+            $replacement = Join-Path $env:RUNNER_TEMP "signed-installers/$($file.Name)"
+            $status = (Get-AuthenticodeSignature -LiteralPath $replacement).Status
+            if ($status -ne 'Valid') { throw "$($file.Name): signature is $status" }
+            Copy-Item -LiteralPath $replacement -Destination $dist -Force
+          }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -883,7 +992,7 @@ jobs:
           set -euo pipefail
           v="${RELEASE_VERSION}"
           if [ "${WINDOWS_SIGNED}" = true ]; then
-            windows_note='Authenticode-signed.'
+            windows_note='Authenticode-signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).'
           else
             windows_note='**Not code-signed.** Windows SmartScreen may warn on first launch; choose "More info", then "Run anyway".'
           fi
@@ -915,6 +1024,8 @@ jobs:
           - **Windows:** ${windows_note}
           - **macOS:** ${macos_note}
           - **Linux:** packages are not GPG-signed; verify them with \`SHA256SUMS\`.
+
+          See the [code signing policy](https://chudware.com/legal/code-signing/) and the [privacy policy](https://chudware.com/legal/privacy/).
 
           Every application payload carries a manifest signed with the Chudware Ed25519 release key
           (\`release-ci-v1\`). The \`update-*.json\` files are the signed manifests the in-app updater

@@ -17,4 +17,14 @@ The build is 64-bit and needs a GPU driver with hardware-accelerated 3D. Without
 
 ## Updates
 
-The desktop app verifies each update before installing it. Prereleases are never offered as updates.
+The desktop app checks GitHub for a new version once a day and verifies each update before installing it. Prereleases are never offered as updates.
+
+From version 0.3.1 you can turn the daily check off: tick **Do not check GitHub for new versions automatically** in the setup program, or untick **Check for updates automatically** under **Help > About**. For the `.msi`, install with `msiexec /i Chudware-<version>-x86_64.msi NOUPDATECHECK=1`.
+
+## What the installer changes
+
+Setup installs for your Windows account only, in `%LOCALAPPDATA%\Programs\Chudware`, and adds Start menu shortcuts. The `.msi` installs for everyone, in `C:\Program Files\Chudware`, with Start menu and desktop shortcuts. Your settings are kept in `%APPDATA%\Chudware`.
+
+## Uninstall
+
+Open **Settings > Apps > Installed apps**, find Chudware, and choose **Uninstall**. Your documents and the `%APPDATA%\Chudware` settings folder stay; delete that folder to remove everything.

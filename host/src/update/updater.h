@@ -74,6 +74,14 @@ public:
     // Wakes the polling worker so a manual "Check now" does not have to wait out
     // the remaining poll interval. No-op when no worker is running.
     void requestCheckNow();
+    // Whether the app looks for new versions by itself. Off only when the user (or the
+    // installer, on the user's choice) says so; "Check now" keeps working.
+    bool automaticChecks() const;
+    void setAutomaticChecks(bool enabled);
+    // True when an administrator installed the MSI with NOUPDATECHECK=1.
+    static bool automaticChecksLockedOff();
+    // Whether the worker is running, so a manual check can be served.
+    bool running() const;
     Snapshot snapshot() const;
 
     // The download is streamed into the update directory, then size, SHA-256 and

@@ -198,6 +198,25 @@ void stagedLifecycleTests(const fs::path& root) {
             "committed transaction must never reapply");
 }
 
+// With automatic checks off, the worker starts but contacts nothing.
+void automaticChecksOffTest(const fs::path& root) {
+    fs::remove_all(root);
+    chudware::update::Updater updater;
+    updater.configure("1.0.0", root, root / "chudware");
+    require(updater.automaticChecks(), "checks must be automatic by default");
+    updater.setAutomaticChecks(false);
+    require(!updater.automaticChecks() && fs::exists(root / "update-checks-off"),
+            "turning checks off must persist");
+    updater.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    require(updater.running() &&
+                updater.snapshot().state == chudware::update::State::Idle,
+            "no check may run while automatic checks are off");
+    updater.stop();
+    fs::remove(root / "update-checks-off");
+    require(updater.automaticChecks(), "removing the marker must restore checks");
+}
+
 void localSecurityTests(const fs::path& root) {
     fs::remove_all(root);
     fs::create_directories(root);
@@ -596,6 +615,7 @@ int main(int argc, char** argv) {
     manifestUrlTests();
     releaseKeyringTests();
     stagedLifecycleTests(fs::temp_directory_path() / "chudware-updater-state-test");
+    automaticChecksOffTest(fs::temp_directory_path() / "chudware-updater-off-test");
     if (argc == 5 && std::string(argv[1]) == "--served") {
         servedSecurityTest(argv[2], argv[3], argv[4]);
     } else if (argc == 4 && std::string(argv[1]) == "--check-once") {

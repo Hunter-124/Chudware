@@ -65,6 +65,13 @@
   #define AdvisorExcludes ""
 #endif
 
+; Version resources take four numbers, without a prerelease suffix.
+#if Pos("-", AppVersion) > 0
+  #define NumericVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1) + ".0"
+#else
+  #define NumericVersion AppVersion + ".0"
+#endif
+
 [Setup]
 AppId={{6B9E2E6B-6B7B-4B7B-9B7B-AICADSETUP01}
 AppName=Chudware
@@ -87,7 +94,19 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+VersionInfoVersion={#NumericVersion}
+VersionInfoProductVersion={#NumericVersion}
+VersionInfoProductTextVersion={#NumericVersion}
+VersionInfoTextVersion={#NumericVersion}
+VersionInfoProductName=Chudware
+VersionInfoCompany=Chudware contributors
+VersionInfoDescription=Chudware Setup
+VersionInfoCopyright=Copyright (c) 2026 Hunter Edmonds and Chudware contributors
 LicenseFile=..\..\LICENSE
+; Shown before installation starts, with the update-check choice on the next page.
+InfoBeforeFile=privacy.txt
+; Never replayed on an upgrade: the app's own setting is newer.
+UsePreviousTasks=no
 WizardStyle=modern
 ; Ask Windows Restart Manager to close apps holding files under {app} before uninstall.
 ; Release staging rejects PDBs/source, and the protected sidecars below are explicit so ISCC
@@ -122,7 +141,23 @@ Source: "{#PayloadDir}\{#AdvisorPackage}\ood.json"; DestDir: "{app}\{#AdvisorPac
 #endif
 
 
+[Tasks]
+Name: noupdatecheck; Description: "Do not check GitHub for new versions automatically"; Flags: unchecked
+
 [Code]
+// Chudware reads this marker; Help > About > "Check for updates automatically" changes it.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  DataDir: String;
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('noupdatecheck') then
+  begin
+    DataDir := ExpandConstant('{userappdata}\Chudware');
+    if not (ForceDirectories(DataDir) and SaveStringToFile(DataDir + '\update-checks-off', '', False)) then
+      MsgBox('Automatic update checks could not be turned off. Turn them off in Chudware under Help > About.', mbError, MB_OK);
+  end;
+end;
+
 function InitializeUninstall(): Boolean;
 var
   ResultCode: Integer;

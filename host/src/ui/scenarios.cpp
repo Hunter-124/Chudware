@@ -7655,6 +7655,17 @@ void uxRegressionDone(const char* name, int next) {
     }
 }
 
+// Resize so the client area is exactly w x h. The Windows title bar absorbs the OS frame into the
+// client area, which GLFW still adds on top of the size it is asked for.
+void uxSetWindowSize(GLFWwindow* win, int w, int h) {
+    glfwSetWindowSize(win, w, h);
+#ifdef _WIN32
+    int cw = 0, ch = 0;
+    glfwGetWindowSize(win, &cw, &ch);
+    if (cw != w || ch != h) glfwSetWindowSize(win, 2 * w - cw, 2 * h - ch);
+#endif
+}
+
 bool uxNewBox(AppState& st, const char* name) {
     std::string error;
     const bool created = st.docMirror.newPart(st.worker, error);
@@ -9039,7 +9050,7 @@ void uxQualityTick(AppState& st) {
         s.baseline["window_width"] = width;
         s.baseline["window_height"] = height;
         s.baseline["narrow_width"] = narrow;
-        glfwSetWindowSize(st.win, narrow, height);
+        uxSetWindowSize(st.win, narrow, height);
         uxNext(2040, 12); return;
     }
     case 2040: {
@@ -9099,7 +9110,7 @@ void uxQualityTick(AppState& st) {
     case 2047:
         if (!uxCheck("overflow_popup_escape_closes", !uxRibbonPopupRow("sk_line", "##ovrow"), {}))
             return;
-        glfwSetWindowSize(st.win, s.baseline["window_width"].get<int>(),
+        uxSetWindowSize(st.win, s.baseline["window_width"].get<int>(),
                           s.baseline["window_height"].get<int>());
         uxNext(2048, 12); return;
     case 2048: {

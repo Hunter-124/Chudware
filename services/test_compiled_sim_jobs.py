@@ -123,3 +123,16 @@ def test_compiled_dialect_searches_files(tmp_path):
                             "services.mcp.fs_grep_worker"], cwd=REPO, input=data,
                            env=_isolated_env(tmp_path), capture_output=True, timeout=60, check=False)
     assert json.loads(child.stdout)["matches"] == [{"file": "a.txt", "line": 1, "text": "needle"}]
+
+
+def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
+    from services.mcp import server
+
+    for name in ("CHUDWARE_NO_FAST_MALLOC", "_CHUDWARE_MALLOC_REEXEC", "LD_PRELOAD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(server, "_MALLOC_CHECKED", False)
+    monkeypatch.setitem(server.__dict__, "__compiled__", True)
+    calls = []
+    monkeypatch.setattr(server.os, "execve", lambda *args: calls.append(args))
+    server._reexec_with_fast_malloc()
+    assert calls == []

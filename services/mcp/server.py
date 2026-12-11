@@ -47,6 +47,8 @@ def _reexec_with_fast_malloc() -> None:
     _MALLOC_CHECKED = True
     if os.name == "nt":
         return
+    if "__compiled__" in globals():
+        return  # no interpreter to re-exec; the sidecar rejects its own path as an argument
     if os.environ.get("CHUDWARE_NO_FAST_MALLOC") or os.environ.get("_CHUDWARE_MALLOC_REEXEC"):
         return
     pre = os.environ.get("LD_PRELOAD", "")

@@ -70,6 +70,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | Chromium Embedded Framework (CEF) | 149.0.6+g0d0eeb6 | BSD-3-Clause | prebuilt, fetched at build; native desktop builds only | https://bitbucket.org/chromiumembedded/cef |
 | Chromium (inside CEF) | 149.0.7827.201 | BSD-3-Clause, plus the licenses listed in the CEF distribution's `CREDITS.html` | prebuilt, fetched at build with CEF | https://www.chromium.org/ |
 | coi-serviceworker | 0.1.7 | MIT | vendored (`host/wasm/coi-serviceworker.js`) | https://github.com/gzuidhof/coi-serviceworker |
+| Microsoft Visual C++ runtime | release toolchain version | LicenseRef-Microsoft-Visual-Studio-Redistributable | unmodified redistributable DLLs beside the application; Windows packages only | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |
 | libcurl | build-host version | curl | system library | https://curl.se/ |
 | libzstd | system version | BSD-3-Clause | optional system shared library, loaded through Python ctypes for SPZ v4 | https://github.com/facebook/zstd |
 | Linux runtime libraries (libstdc++, libgcc, libgomp, X11/Wayland client libraries, zlib, and the rest of the dependency closure) | build-host versions | per distribution package (libstdc++, libgcc, libgomp: GPL-3.0-or-later WITH GCC-exception-3.1) | system libraries bundled in the Linux AppImage | the build host's distribution |

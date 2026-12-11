@@ -84,6 +84,13 @@ REQUIRED_WINDOWS_RUNTIME = (
     "resources.pak",
     "chrome_100_percent.pak",
     "chrome_200_percent.pak",
+    # The Visual C++ runtime; a clean Windows does not have it.
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "vcomp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
 )
 HOSTD_EXE_CANDIDATES = (
     REPO / "build" / "windows-occt" / "bin" / "chudware-hostd.exe",

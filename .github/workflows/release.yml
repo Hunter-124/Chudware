@@ -535,6 +535,11 @@ jobs:
             Where-Object { $_.Extension -eq '.dll' -or $_.Name -eq 'chudware-hostd.exe' } |
             Copy-Item -Destination "$env:HOST_BUILD_DIR/bin" -Force
 
+          # A clean Windows has no Visual C++ runtime, so it installs beside the programs.
+          $redist = Join-Path $env:VCToolsRedistDir 'x64'
+          Get-ChildItem -Path "$redist\Microsoft.VC*.CRT\*.dll", "$redist\Microsoft.VC*.OpenMP\vcomp140.dll" |
+            Copy-Item -Destination "$env:HOST_BUILD_DIR/bin" -Force
+
           $header = Get-Content -Raw "$env:HOST_BUILD_DIR/generated/api/chudware_version.h"
           if (-not $header.Contains("`"$env:RELEASE_VERSION`"")) { throw "generated version header does not contain $env:RELEASE_VERSION" }
 

@@ -486,7 +486,9 @@ if(NOT EMSCRIPTEN)
     target_compile_definitions(chudware-update-helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(chudware-update-helper PRIVATE
       nlohmann_json::nlohmann_json shell32 ole32 bcrypt crypt32)
+    # Runs from a copy in a temporary directory, away from the installed C++ runtime.
     set_target_properties(chudware-update-helper PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_dependencies(Chudware chudware-update-helper)
   endif()
@@ -668,7 +670,9 @@ if(WIN32)
   target_compile_definitions(chudware-uninstall-helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_libraries(chudware-uninstall-helper PRIVATE
     nlohmann_json::nlohmann_json bcrypt crypt32)
+  # Runs from a copy in a temporary directory, away from the installed C++ runtime.
   set_target_properties(chudware-uninstall-helper PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()
 

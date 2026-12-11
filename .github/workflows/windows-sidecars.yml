@@ -15,19 +15,25 @@ on:
         required: true
         default: compile
         type: string
+      runner:
+        description: The owner's Windows build machine, or a clean GitHub one
+        required: true
+        default: yakub-pc
+        type: choice
+        options: [yakub-pc, windows-2025]
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: windows-sidecars
+  group: windows-sidecars-${{ inputs.runner }}
 
 jobs:
   compile:
     name: Compile
     if: inputs.sidecars == 'compile'
-    runs-on: [self-hosted, chudware-windows]
+    runs-on: ${{ fromJSON(inputs.runner == 'windows-2025' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 350
     defaults:
       run:
@@ -83,7 +89,7 @@ jobs:
     name: Run
     needs: compile
     if: ${{ !cancelled() && needs.compile.result != 'failure' }}
-    runs-on: [self-hosted, chudware-windows]
+    runs-on: ${{ fromJSON(inputs.runner == 'windows-2025' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 60
     defaults:
       run:
@@ -97,7 +103,9 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Unpack the released payload
+      # The runner's account may not use the Windows Installer service, so this is the
+      # per-user installer rather than the MSI.
+      - name: Install the release
         env:
           TAG: ${{ inputs.payload }}
         run: |
@@ -106,18 +114,17 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'smoke-payload'
           if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
           New-Item -ItemType Directory -Path $work | Out-Null
-          $name = "Chudware-$($env:TAG.Substring(1))-x86_64.msi"
+          $name = "Chudware-Setup-$($env:TAG.Substring(1))-x86_64.exe"
           $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG"
           curl.exe -fsSL --retry 3 -o "$work\SHA256SUMS" "$base/SHA256SUMS"
           curl.exe -fsSL --retry 3 -o "$work\$name" "$base/$name"
           $line = Select-String -LiteralPath "$work\SHA256SUMS" -SimpleMatch $name | Select-Object -First 1
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$work\$name").Hash
           if (-not $line -or $line.Line -notmatch "(?i)^$hash\b") { throw "$name does not match SHA256SUMS" }
-          $msi = Start-Process msiexec -Wait -PassThru -ArgumentList '/a', "`"$work\$name`"", '/qn', "TARGETDIR=`"$work\files`""
-          if ($msi.ExitCode -ne 0) { throw "msiexec failed with $($msi.ExitCode)" }
-          $engine = Get-ChildItem -LiteralPath "$work\files" -Recurse -Filter libchudware.dll | Select-Object -First 1
-          if (-not $engine) { throw 'the payload holds no libchudware.dll' }
-          "PAYLOAD=$($engine.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $setup = Start-Process "$work\$name" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NOICONS', "/LOG=`"$work\setup.log`"", "/DIR=`"$work\files`""
+          if ($setup.ExitCode -ne 0) { Get-Content "$work\setup.log" -Tail 30; throw "the installer failed with $($setup.ExitCode)" }
+          if (-not (Test-Path -LiteralPath "$work\files\libchudware.dll")) { throw 'the payload holds no libchudware.dll' }
+          "PAYLOAD=$work\files" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.sidecars != 'released'
@@ -133,7 +140,24 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:FRESH -eq 'true') {
+            foreach ($name in 'chudware-worker.exe', 'chudware-mcp.exe') {
+              Move-Item -LiteralPath "$env:PAYLOAD\$name" -Destination "$env:PAYLOAD\..\$name" -Force
+            }
             Copy-Item -Path (Join-Path $env:RUNNER_TEMP 'smoke-download\*.exe') -Destination $env:PAYLOAD -Force
           }
           Get-Item "$env:PAYLOAD\chudware-worker.exe", "$env:PAYLOAD\chudware-mcp.exe" | Format-Table Name, Length, LastWriteTime
           python packaging/smoke_sidecars.py --payload $env:PAYLOAD
+
+      - name: Uninstall the release
+        if: always() && env.PAYLOAD != ''
+        timeout-minutes: 10
+        continue-on-error: true
+        run: |
+          foreach ($name in 'chudware-worker.exe', 'chudware-mcp.exe') {
+            if (Test-Path -LiteralPath "$env:PAYLOAD\..\$name") {
+              Move-Item -LiteralPath "$env:PAYLOAD\..\$name" -Destination "$env:PAYLOAD\$name" -Force
+            }
+          }
+          $run = Start-Process "$env:PAYLOAD\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          "uninstaller exit code $($run.ExitCode)"
+          Remove-Item -LiteralPath (Split-Path $env:PAYLOAD) -Recurse -Force

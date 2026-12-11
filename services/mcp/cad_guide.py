@@ -2,7 +2,8 @@
 Consumed by the cad_guide tool (cad_doc_tools), tools/manual_gen.py, and re-exported
 through the cad_tools facade."""
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from services.agent import protected_assets
 from .cad_common import cb  # noqa: F401
 import os
 from inspect import cleandoc
@@ -31,6 +32,8 @@ def _source_prompts_dir() -> Path:
 def _read_prompt(rel: str) -> str:
     # A staged dist copy can predate a sheet added in the source tree; fall back to the
     # source prompts so a new topic is reachable before the next stage.
+    if protected_assets.packaged():  # release sidecars compile the prompts in; no files ship
+        return protected_assets.prompt(rel) or protected_assets.cheatsheet(rel) or ""
     for base in (_prompts_dir(), _source_prompts_dir()):
         try:
             return (base / rel).read_text(encoding="utf-8")
@@ -40,7 +43,8 @@ def _read_prompt(rel: str) -> str:
 
 
 def _cheatsheet_names() -> list:
-    names = set()
+    names = {p.stem for p in map(PurePosixPath, protected_assets.cheatsheet_names())
+             if p.parent.name == "cheatsheets"}
     for base in (_prompts_dir(), _source_prompts_dir()):
         names.update(p.stem for p in (base / "shared" / "cheatsheets").glob("*.md"))
     return sorted(names)

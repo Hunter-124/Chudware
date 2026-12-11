@@ -55,5 +55,9 @@ def prompt_names() -> tuple[str, ...]:
     return tuple(sorted(_PROMPTS))
 
 
+def cheatsheet_names() -> tuple[str, ...]:
+    return tuple(sorted(_CHEATSHEETS))
+
+
 def role_names() -> tuple[str, ...]:
     return tuple(sorted(_ROLES))

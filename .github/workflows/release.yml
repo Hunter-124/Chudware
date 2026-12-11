@@ -1015,7 +1015,7 @@ jobs:
           |---|---|
           | Windows 10/11 (x86_64) | \`Chudware-Setup-${v}-x86_64.exe\` (installer), \`Chudware-${v}-x86_64.msi\` |
           | macOS (Apple silicon) | ${macos_files} |
-          | Linux (x86_64) | \`Chudware-${v}-linux-x86_64.AppImage\`, \`.deb\`, \`.rpm\` |
+          | Linux (x86_64) | \`Chudware-${v}-linux-x86_64.AppImage\`, \`Chudware.amd64.deb\`, \`Chudware.x86_64.rpm\` |
 
           On Linux, \`install.sh\` downloads and verifies the right package for your distribution:
           \`curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | sh\`

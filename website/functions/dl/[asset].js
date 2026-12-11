@@ -8,7 +8,7 @@
  *   /dl/linux-appimage   portable AppImage
  *   /dl/latest.json      version, release page and each file's name, size and link
  *
- * Release file names carry the version, so a static page cannot link to them directly.
+ * Most release file names carry the version, so a static page cannot link to them directly.
  * This reads GitHub's "latest release" (stable releases only; prereleases are never
  * latest), caches it at the edge for ten minutes, and redirects to the file on GitHub's
  * download CDN. GitHub's API limits anonymous callers per IP, and Cloudflare shares its
@@ -23,11 +23,13 @@ const API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const CACHE_SECONDS = 600;
 
 // One entry per stable link: each release file's name for a version (packaging/ names them).
+// Releases up to 0.3.0 put the version in the .deb and .rpm names.
+const versionedPackages = (v) => /^0\.([0-2]\.|3\.0(-|$))/.test(v);
 const ASSETS = {
   windows: { label: 'Windows installer', name: (v) => `Chudware-Setup-${v}-x86_64.exe` },
   'windows-msi': { label: 'Windows MSI', name: (v) => `Chudware-${v}-x86_64.msi` },
-  'linux-deb': { label: 'Linux .deb', name: (v) => `chudware_${v}_amd64.deb` },
-  'linux-rpm': { label: 'Linux .rpm', name: (v) => `chudware-${v}-1.x86_64.rpm` },
+  'linux-deb': { label: 'Linux .deb', name: (v) => versionedPackages(v) ? `chudware_${v}_amd64.deb` : 'Chudware.amd64.deb' },
+  'linux-rpm': { label: 'Linux .rpm', name: (v) => versionedPackages(v) ? `chudware-${v}-1.x86_64.rpm` : 'Chudware.x86_64.rpm' },
   'linux-appimage': { label: 'Linux AppImage', name: (v) => `Chudware-${v}-linux-x86_64.AppImage` },
 };
 const FALLBACK_CACHE_SECONDS = 60;

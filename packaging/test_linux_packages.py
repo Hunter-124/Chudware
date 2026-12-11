@@ -411,11 +411,11 @@ def test_shipped_desktop_entry_drops_appimage_and_developer_lines(deb: Path) -> 
 @pytest.mark.parametrize(
     ("version", "fmt", "expected"),
     [
-        (RELEASE, "deb", "chudware_0.1.1_amd64.deb"),
-        (RELEASE, "rpm", "chudware-0.1.1-1.x86_64.rpm"),
+        (RELEASE, "deb", "Chudware.amd64.deb"),
+        (RELEASE, "rpm", "Chudware.x86_64.rpm"),
         (RELEASE, "tar", "Chudware-0.1.1-linux-x86_64.tar.zst"),
-        (PRERELEASE, "deb", "chudware_0.1.0~beta.21_amd64.deb"),
-        (PRERELEASE, "rpm", "chudware-0.1.0-0.beta.21.x86_64.rpm"),
+        (PRERELEASE, "deb", "Chudware.amd64.deb"),
+        (PRERELEASE, "rpm", "Chudware.x86_64.rpm"),
         (PRERELEASE, "tar", "Chudware-0.1.0-beta.21-linux-x86_64.tar.zst"),
     ],
 )

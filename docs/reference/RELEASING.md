@@ -158,12 +158,12 @@ run again.
 
 | Job | Runner | Assets |
 |---|---|---|
-| `linux` | `hunter-pc` (self-hosted, `chudware-linux`), `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `chudware_<v>_amd64.deb`, `chudware-<v>-1.x86_64.rpm` |
+| `linux` | `hunter-pc` (self-hosted, `chudware-linux`), `fedora:44` container | `Chudware-<v>-linux-x86_64.AppImage`, `Chudware.amd64.deb`, `Chudware.x86_64.rpm` |
 | `windows` | `yakub-pc` (self-hosted, `chudware-windows`), or `windows-2025` once [SignPath signing](SIGNING.md) is on | `Chudware-Setup-<v>-x86_64.exe` (Inno Setup), `Chudware-<v>-x86_64.msi` (WiX) |
 | `macos` (skipped unless the repository variable `CHUDWARE_RELEASE_MACOS` is `true`; the macOS build is untested) | `macos-15` (Apple silicon) | `Chudware-<v>-macos-arm64.zip` |
 | `publish` | `ubuntu-24.04` | `update-linux-x86_64.json`, `update-windows-x86_64.json`, `update-macos-arm64.json` (when the macOS job succeeded), `install.sh` (copied from `packaging/linux/install.sh`), `SHA256SUMS` |
 
-Package names for prereleases follow each format's rules; `packaging/artifact_names.py`
+Package versions for prereleases follow each format's rules; `packaging/artifact_names.py`
 is the single source of those names. Each platform job:
 
 1. builds the core and host with `CHUDWARE_DEVELOPER_BUILD=OFF`, link-time

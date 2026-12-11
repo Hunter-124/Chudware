@@ -20,6 +20,10 @@ Release instead of writing '~' into Version because rpmvercmp only understands
 '~' from rpm 4.10 onward, while ``0.<prerelease>`` is the Fedora packaging
 guideline and orders correctly everywhere.
 
+The .deb and .rpm FILE names carry no version: KDE Discover titles a downloaded package
+with its file name up to the first dot, so ``chudware-0.3.0-1.x86_64.rpm`` showed up as
+"chudware-0". The release tag in the download URL still says which version it is.
+
 AppImage and tarball names keep the RAW version, prerelease suffix and all:
 nothing parses them as a package version, and rewriting them would make the
 filename disagree with the release version it is published under.
@@ -88,10 +92,9 @@ def canonical_artifact(
         if fmt == "msi":
             raise ValueError("msi is a Windows package format")
         if fmt == "deb":
-            return f"chudware_{deb_version(version)}_amd64.deb"
+            return "Chudware.amd64.deb"
         if fmt == "rpm":
-            rpm_version, rpm_release = rpm_version_release(version)
-            return f"chudware-{rpm_version}-{rpm_release}.x86_64.rpm"
+            return "Chudware.x86_64.rpm"
         if fmt == "tar":
             return f"Chudware-{version}-linux-x86_64.tar.zst"
         return f"Chudware-{version}-linux-x86_64.AppImage"

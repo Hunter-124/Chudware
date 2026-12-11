@@ -353,9 +353,10 @@ case "$WANT_FORMAT" in
         step "Fetching SHA256SUMS"
         SUMS="$(http_body "$ASSETS/SHA256SUMS")" ||
             die "could not fetch $ASSETS/SHA256SUMS; the .$WANT_FORMAT package cannot be verified"
+        # Releases up to 0.3.0 put the version in these names.
         case "$WANT_FORMAT" in
-            deb) PATTERN='chudware_.*_amd64\.deb' ;;
-            *) PATTERN='chudware-.*\.x86_64\.rpm' ;;
+            deb) PATTERN='(Chudware\.|chudware_.*_)amd64\.deb' ;;
+            *) PATTERN='(Chudware|chudware-.*)\.x86_64\.rpm' ;;
         esac
         ENTRY="$(printf '%s\n' "$SUMS" | grep -E "^[0-9a-f]{64}  $PATTERN\$" || true)"
         if [ -z "$ENTRY" ]; then

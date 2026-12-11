@@ -1071,7 +1071,7 @@ build_rpm() {
     rpmbuild -bb "$spec" \
         --define "_topdir $top" \
         --define "_rpmdir $top/RPMS" \
-        --define "_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm" \
+        --define "_rpmfilename $name" \
         > "$WORK/rpmbuild.log" 2>&1 || {
             echo "error: rpmbuild failed" >&2
             tail -n 40 "$WORK/rpmbuild.log" >&2

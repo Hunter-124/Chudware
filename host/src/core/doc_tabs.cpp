@@ -890,7 +890,7 @@ void AppState::switchToTab(int idx) {
     // 7) Contextual ribbon (Wave 2 2D): Assembly docs want the Assembly tab forward (mirrors New
     //    Assembly). A Part has no Assembly/PCB context, so coming from either (e.g. switching from a
     //    Schematic/PCB tab, or an assembly) snaps the ribbon back to Features.
-    if (dst.isAssembly) { showRibbon = true; ribbonTab = RT_Features; }
+    if (dst.isAssembly) { showRibbon = true; ribbonTab = RT_Assembly; }
     else if (ribbonTab == RT_Assembly || ribbonTab == RT_PCB ||
              ribbonTab == RT_Schematic) ribbonTab = RT_Features;
 
@@ -1043,7 +1043,7 @@ void AppState::activateTabDocAsync(const std::string& docId, int tabIdx, uint64_
                      d.session->selItems.clear();
                      hover = d.session->hover;
                      pickStatus = std::move(d.session->pickStatus);
-                     if (d.isAssembly) { showRibbon = true; ribbonTab = RT_Features; }
+                     if (d.isAssembly) { showRibbon = true; ribbonTab = RT_Assembly; }
                      else if (ribbonTab == RT_Assembly || ribbonTab == RT_PCB ||
                               ribbonTab == RT_Schematic)
                          ribbonTab = RT_Features;

@@ -9,6 +9,7 @@
 #include "anim.h"
 #include "doc_tabs.h"         // createNewDoc
 #include "feature_tree.h"     // featureTreeOpenProgress
+#include "layout.h"           // overlayColumnEdge
 #include "property_manager.h"
 #include "sketch3d_mode.h"
 #include "sketch_mode.h"
@@ -65,6 +66,9 @@ void drawWorkspaceHomeOverlay(AppState& st, ImVec2 vr0, ImVec2 vr1, ImVec2 cr0, 
         ui::adaptivePanel(ui::panelId("vp_workspace_home"), ImRect(vr0, vr1), ui::GlassGroup::Hud);
     ui::glassPanel(dl, ImRect(vr0, vr1), ui::GlassLevel::Regular, 0.0f, scrim, blend);
 
+    // Centre between the side columns that are up this frame, not under them.
+    if (const float e = overlayColumnEdge(0); e > cr0.x) cr0.x = e;
+    if (const float e = overlayColumnEdge(1); e > cr0.x && e < cr1.x) cr1.x = e;
     const float freeW = cr1.x - cr0.x;
     if (freeW < 160.0f * S) return;
     const float cardW = std::min(440.0f * S, freeW - 32.0f * S);

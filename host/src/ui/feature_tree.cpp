@@ -3153,7 +3153,7 @@ static void drawAssemblyTree(AppState& st, const nlohmann::json& tree,
         if (mates == tree.end() || !mates->is_array() || mates->empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text,
                 ImVec4(pal.textDim[0], pal.textDim[1], pal.textDim[2], 0.8f));
-            ImGui::TextUnformatted("No mates yet \xE2\x80\x94 add one from the Assembly tab.");
+            ImGui::TextWrapped("No mates yet. Add one from the Assembly tab.");
             ImGui::PopStyleColor();
             return;
         }
@@ -4336,7 +4336,7 @@ static void drawFeatureManagerTopStrip(AppState& st) {
             st.addLog("[doc] new assembly  rev=" + std::to_string(st.docMirror.revision()));
             st.clearViewportForNewDoc();   // C34
             st.addDocTab(/*isAssembly=*/true);
-            st.showRibbon = true; st.ribbonTab = AppState::RT_Features;
+            st.showRibbon = true; st.ribbonTab = AppState::RT_Assembly;
         } else st.addLog("[err] new assembly: " + err);
     }
     if (toolBtn("fm_open", "open", "Open...", canNavigate) && canNavigate)
@@ -4380,6 +4380,31 @@ static void drawFeatureManagerTopStrip(AppState& st) {
     // title/filter stack on light glass. Spacing alone separates filter from the tree body.
 }
 
+// Full-width section action ("Insert Component..."): the kit's button with a leading glyph, its
+// label elided to fit a narrow pane.
+static bool fmActionButton(const char* id, const char* icon, const char* label, bool enabled,
+                           const char* disabledReason = nullptr) {
+    const float w = ImGui::GetContentRegionAvail().x;
+    const float iconSz = ImGui::GetFontSize(), inset = 8.0f * ui::uiScale;
+    const float textX = inset + iconSz + inset;
+    const std::string shown = ui::kit::elide(label, w - textX - inset);
+    ImGui::PushID(id);
+    const bool clicked = ui::kit::secondaryButton("##action", enabled, disabledReason,
+                                                  ImVec2(w, 0.0f));
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImU32 ink = ui::Palette::toU32(enabled ? ui::palette.text : ui::palette.textDisabled);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // Centred, but pushed right of the glyph when the pane is too narrow for both.
+    const ImVec2 ts = ImGui::CalcTextSize(shown.c_str());
+    dl->AddText(ImVec2(mn.x + std::max(textX, (w - ts.x) * 0.5f), (mn.y + mx.y - ts.y) * 0.5f),
+                ink, shown.c_str());
+    // Raster glyphs carry their own colours; only line glyphs take the text ink.
+    ui::drawIconFitted(dl, icon, ImVec2(mn.x + inset + iconSz * 0.5f, (mn.y + mx.y) * 0.5f), iconSz,
+                       enabled && !ui::hasIconSdf(icon) ? IM_COL32_WHITE : ink);
+    ImGui::PopID();
+    return clicked;
+}
+
 static void drawMeshReferenceGroup(AppState& st) {
     const auto& view = ui::meshReferenceView();
     const bool part = st.isActiveMirrorDoc() && st.activeTab >= 0 &&
@@ -4393,21 +4418,20 @@ static void drawMeshReferenceGroup(AppState& st) {
     static bool approximate = true;
     bool openImport = false, openRename = false, openPlacement = false;
 
-    if (!editable) ImGui::BeginDisabled();
-    if (ImGui::SmallButton("Insert scan reference...")) {
+    const char* whyNot = !part ? "Open a part first."
+                       : !st.workerStarted ? "The engine is still starting."
+                                           : "Wait for the current reference edit to finish.";
+    if (fmActionButton("scan_ref", "file_mesh", "Insert Scan Reference...", editable, whyNot)) {
         importDoc = st.docMirror.docId();
         importPath[0] = '\0';
         mmPerUnit = 1.0;
         approximate = true;
         openImport = true;
     }
-    if (ImGui::SmallButton("Insert RE session result...")) {
+    if (fmActionButton("re_result", "box_feature", "Insert RE Session Result...", editable, whyNot)) {
         ui::reveng::S().stage = ui::reveng::Stage::Deliver;
         st.activeWorkspace = AppState::Workspace::ReverseEng;
     }
-    if (!editable) ImGui::EndDisabled();
-    if (!part && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Select an open part first.");
 
     const auto& refs = view.refs;
     if (view.loading) ImGui::TextDisabled("Loading scan references...");
@@ -5722,6 +5746,10 @@ void drawFeatureTreeBody(AppState& st,
             std::string& selectedFeatureId = st.selectedFeatureId;
 
             if (asmDoc) {
+                if (fmActionButton("insert_component", "insert_component", "Insert Component...",
+                                   st.workerStarted, "The engine is still starting.") &&
+                    st.ribbonDispatch)
+                    st.ribbonDispatch("asm_insert");
                 drawAssemblyTree(st, tree, statusArr, AsmSection::Components);
             } else
             if (tree.is_object()) {

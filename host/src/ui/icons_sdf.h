@@ -17,6 +17,8 @@ namespace icons_sdf {
 // `ui::Cell` in icons.cpp: {u0,v0,u1,v1} in [0,1] atlas-normalized coordinates.
 struct CellUV {
     float u0, v0, u1, v1;
+    // Bounds of the opaque artwork inside the cell (icons.cpp loadIcons); the whole cell if blank.
+    float artU0 = 0, artV0 = 0, artU1 = 0, artV1 = 0;
 };
 
 // Builds SDF glyphs for every atlas cell that qualifies as monochrome-safe line art (chroma

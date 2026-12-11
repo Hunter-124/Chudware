@@ -490,7 +490,7 @@ void drawPartDetails(AppState& st) {
             if (job.id != op->second.jobId || job.candidates.empty()) continue;
             if (!job.askUser.empty()) ImGui::TextWrapped("%s", job.askUser.c_str());
             ImGui::BeginDisabled(job.importing);
-            if (ImGui::BeginCombo("##model_choice", job.importing ? "Selecting…" : "Choose a model")) {
+            if (ui::beginCombo("##model_choice", job.importing ? "Selecting…" : "Choose a model")) {
                 if (ImGui::Selectable("Do not download")) dismissQueuedChoice(job.id);
                 for (const auto& member : job.candidates) {
                     const auto label = job.candidateLabels.find(member);
@@ -503,7 +503,7 @@ void drawPartDetails(AppState& st) {
                         ImGui::SetTooltip("The original search result is unavailable.");
                     ImGui::PopID();
                 }
-                ImGui::EndCombo();
+                ui::endCombo();
             }
             ImGui::EndDisabled();
             break;

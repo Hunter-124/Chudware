@@ -329,6 +329,10 @@ void popGlassTooltipStyle();
 void pushContextMenuStyle();
 void popContextMenuStyle();
 
+// ImGui::BeginCombo / EndCombo whose rows highlight edge to edge, like the menus above.
+bool beginCombo(const char* label, const char* preview, int flags = 0);
+void endCombo();
+
 // Push/pop WindowBg=glassBg around a floating ImGui::Begin() window (translucent glass panel).
 // Pair the calls immediately around Begin()/End().
 void pushGlassWindowStyle();

@@ -1110,13 +1110,13 @@ void drawAISettingsBody(AppState& st, bool busy) {
         const int cur = (*sel >= 0 && *sel < n) ? *sel : 0;
         ImGui::SetNextItemWidth(w);
         ui::kit::constrainNextComboPopup(ImGui::GetCursorScreenPos().x, w, n);
-        if (ImGui::BeginCombo(id, items[cur])) {
+        if (ui::beginCombo(id, items[cur])) {
             for (int i = 0; i < n; ++i)
                 if (ImGui::Selectable(items[i], i == cur) && i != cur) {
                     *sel = i;
                     changed = true;
                 }
-            ImGui::EndCombo();
+            ui::endCombo();
         }
         if (tip && ImGui::IsItemHovered()) ui::kit::tooltip(tip);
         return changed;

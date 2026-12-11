@@ -733,7 +733,7 @@ def _persist_motion_study(doc_id: str, mates: list, drivers: list, steps: int,
     if not study_id:
         raise RuntimeError("the engine stored the study but returned no study id")
     return {"doc_id": doc_id, "study_id": study_id, "name": name,
-            "view": (f"Features > Assembly > Motion Study (or Simulate workspace > "
+            "view": (f"Assembly > Motion > Motion Study (or Simulate workspace > "
                      f"{name}) > Run motion")}
 
 

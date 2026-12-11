@@ -4961,7 +4961,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       st.wantAsm && std::getenv("CHUDWARE_MATEFORM") != nullptr;
   if (st.wantAsm) {
     st.showRibbon = true;
-    st.ribbonTab = AppState::RT_Features; // Assembly tools live on Features tab
+    st.ribbonTab = AppState::RT_Assembly;
     if (wantMateForm) {
       st.wantAsm = false; // suppress the scripted scenario; just show the form
       asmPanels.handleCommand(
@@ -5005,7 +5005,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       else if (t == "simulation")
         idx = AppState::RT_Simulation;
       else if (t == "assembly")
-        idx = AppState::RT_Features; // Assembly tab retired -> Features
+        idx = AppState::RT_Assembly;
       else if (t == "sheetmetal")
         idx = AppState::RT_SheetMetal;
       else if (t == "weldments")
@@ -7590,6 +7590,28 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // and Settings modal — deliberately ANY run, not just the viewed one.
     bool busy = st.anyRunActive();
 
+#ifndef __EMSCRIPTEN__
+    // Dragging the window to a monitor with another DPI (or changing the display scale) re-bakes
+    // the fonts and metrics, so the ribbon and panels keep their physical size. Only safe here,
+    // between frames: every ImFont is replaced.
+    if (!shot && !std::getenv("CHUDWARE_SCALE")) {
+      float nx = 1.0f, ny = 1.0f;
+      glfwGetWindowContentScale(win, &nx, &ny);
+      const float now = std::max(nx, ny);
+      if (now >= 0.5f && now <= 4.0f && std::fabs(now - scale) > 0.01f) {
+        scale = now;
+        st.scale = scale;
+        hitLayout.resizeBorder = (int)(6 * scale);
+        ui::applyTheme(ui::activeTheme, scale);
+        ImGui_ImplOpenGL3_DestroyFontsTexture();
+        io.Fonts->Clear();
+        fonts = ui::loadFonts(assets, scale);
+        st.fonts = fonts;
+        ImGui_ImplOpenGL3_CreateFontsTexture();
+      }
+    }
+#endif
+
     core::framestats::Scope newFrameTiming("imgui_new_frame");
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -9116,7 +9138,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         static const char *kPreset[4] = {"Coarse (fast, small file)",
                                          "Standard",
                                          "Fine (smooth, large file)", "Custom"};
-        if (ImGui::BeginCombo(
+        if (ui::beginCombo(
                 "##tesspreset",
                 kPreset[d.preset < 0 || d.preset > 3 ? 1 : d.preset])) {
           for (int i = 0; i < 4; ++i)
@@ -9125,7 +9147,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
               if (i != 3)
                 applyPreset(i);
             }
-          ImGui::EndCombo();
+          ui::endCombo();
         }
 
         ImGui::Spacing();

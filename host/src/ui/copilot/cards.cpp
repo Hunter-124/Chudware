@@ -1263,12 +1263,12 @@ static void drawAskInput(AppState& st, AskQuestion& q, const ui::AdaptiveSurface
             const ImVec4 popBg(pal.popupBg[0], pal.popupBg[1], pal.popupBg[2], pal.popupBg[3]);
             ImGui::PushStyleColor(ImGuiCol_PopupBg, popBg);
             const ImGuiID unitId = ImGui::GetID("##unit");
-            if (ImGui::BeginCombo("##unit", q.unit.c_str())) {
+            if (ui::beginCombo("##unit", q.unit.c_str())) {
                 ImGui::PushStyleColor(ImGuiCol_Text, ui::maxContrastTextOn(popBg));
                 for (const auto& u : units)
                     if (ImGui::Selectable(u.c_str(), u == q.unit)) q.unit = u;
                 ImGui::PopStyleColor();
-                ImGui::EndCombo();
+                ui::endCombo();
             }
             ImGui::PopStyleColor();
             ImGuiContext& g = *GImGui;

@@ -2890,93 +2890,14 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
     ImGui::PopStyleColor();
     ImGui::EndGroup();
     if (ImGui::IsItemHovered()) {
-        // Answer the question the meter exists for: how much context this session already holds,
-        // and what continuing it costs. Every line is OMITTED when its input is unknown rather
-        // than printed as a zero. The catalog lookup and the cost math run ONLY here, on hover —
-        // the per-frame path never pays for either.
-        //
-        // Provenance is resolved in the SAME precedence contextMeterWindow() uses, so the tooltip
-        // can never claim a provenance the number does not have.
-        const char* srcTxt = nullptr;
-        if (st.settings.contextWindow > 0) {
-            srcTxt = "your explicit override in AI settings";
-        } else if (st.lastContextWindow > 0 && ctxWindowSourceTrusted(st)) {
-            srcTxt = st.lastContextWindowSource == "user"
-                         ? "the override the harness was configured with"
-                         : st.lastContextWindowSource == "catalog"
-                               ? "the harness's curated catalog entry for the model that "
-                                 "actually ran"
-                               : "probed from the provider for the model that actually ran";
-        } else if (winInfo.known) {
-            srcTxt = "from the model catalog entry for the selected model";
-        }
-        std::string tip = "Context window usage \xe2\x80\x94 ";
-        if ((used > 0 && !usage.estimate) || st.lastContextTokens == INT_MIN)
-            tip += "the last model call's input tokens (" + std::to_string(used) + ").\n";
-        else if (st.lastContextTokens <= -2)
-            tip += "OMP's estimated current context after compaction (" +
-                   std::to_string(used) + " tokens); the next model call will anchor it.\n";
-        else if (st.lastContextTokens == -1)
-            tip += "the post-compaction context is not available yet; the next model call "
-                   "will report it.\n";
-        else if (used > 0)
-            tip += "no call measured yet this session, so this is an ESTIMATE of the "
-                   + std::to_string(usage.messages) + "-message transcript on screen ("
-                   + std::to_string(used) + " tokens"
-                   + (usage.clipped ? ", clipped by a per-message cap \xe2\x80\x94 the real "
-                                      "figure is larger" : "") + ").\n";
-        else if (win > 0)
-            tip += "nothing measured and nothing in this transcript yet, so only the capacity is "
-                   "shown (" + std::to_string(win) + " tokens).\n";
-        else
-            tip += "neither the usage nor the window is known yet this session.\n";
-        if (win > 0 && srcTxt) {
-            tip += "Window " + std::to_string(win) + " tokens, ";
-            tip += srcTxt;
-            tip += ".\n";
-        } else if (winInfo.tokens > 0) {
-            // A guess (id pattern or the harness's per-provider default) is said to be one and
-            // never turned into a fraction of the window.
-            tip += "The model's window is not reported yet (roughly " + fmtTokens(winInfo.tokens)
-                   + " by its family), so no share of it is shown until the model catalog "
-                     "loads.\n";
-        }
-        if (win > 0 && used > 0) {
-            char pct[48];
-            std::snprintf(pct, sizeof(pct), "%.1f%% of the window used.\n",
-                          100.0 * (double)used / (double)win);
-            tip += pct;
-            // Cost to continue: resending this context on the next call. Emitted ONLY when the
-            // catalog row actually carries pricing — the live Anthropic rows report costIn as
-            // null (hasCost == false), and a "$0.00" there would be a fabricated number.
-            const ui::BridgeModelMeta* pm = ui::bridgeModelMeta(
-                st.settings.ompProvider, st.settings.model);
-            if (!st.settings.ompProvider.empty() && pm && pm->hasCost && pm->costIn > 0.0) {
-                char cost[80];
-                std::snprintf(cost, sizeof(cost),
-                              "Continuing costs about $%.4f in input tokens per call.\n",
-                              (double)used / 1.0e6 * pm->costIn);
-                tip += cost;
-            }
-        }
-        // The old wording had to admit the estimate "excludes the system prompt and tool
-        // schemas, so the real prompt will be larger". It no longer does: the precomposed
-        // baseline is IN the number, and the breakdown below itemises it.
-        if (usage.estimate && usage.baseline <= 0)
-            tip += "The estimate counts only this transcript \xe2\x80\x94 the system prompt is "
-                   "not loaded yet, so the real prompt will be larger.\n";
-        else if (usage.estimate)
-            tip += "No call measured yet, so this is the precomposed system prompt plus an "
-                   "estimate of the transcript on screen.\n";
-        tip += "Set the window in AI settings if your local model differs.";
-
         // Graphical breakdown: a stacked bar of the window plus one row per block, so the
         // question "what is filling my context?" is answered by SHAPE, not by reading a
         // paragraph. Drawn with an explicit Begin/EndTooltip because SetTooltip is text-only.
         ImGui::BeginTooltip();
-        ImGui::PushTextWrapPos(ui::metrics::px(420));
-        ImGui::TextUnformatted(tip.c_str());
-        ImGui::PopTextWrapPos();
+        if (used <= 0)
+            ImGui::TextUnformatted("No context used yet");
+        else if (win <= 0)
+            ImGui::Text("%s%s tokens used", usage.estimate ? "~" : "", fmtTokens(used).c_str());
         if (win > 0 && used > 0) {
             const float barW = ui::metrics::px(400), barH = ui::metrics::px(9);
             const float* role = frac < ui::kUsageWarnFrac ? pal.statusOk
@@ -2986,7 +2907,6 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
             ImVec4 dim = ImGui::ColorConvertU32ToFloat4(convCol);
             dim.w *= 0.42f;
             const ImU32 baseCol = ImGui::ColorConvertFloat4ToU32(dim);
-            ImGui::Spacing();
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 o = ImGui::GetCursorScreenPos();
             const float r = barH * 0.5f;
@@ -3562,6 +3482,7 @@ static void drawComposerToolbar(AppState& st, bool busy, bool embedded = false) 
         ImGui::SetTooltip(followsRoles ? "Thinking follows the configured chat assignment."
                           : nEff > 0 ? "Thinking effort for the selected model."
                                      : "Thinking options unavailable for this model.");
+    ui::pushContextMenuStyle();
     if (ImGui::BeginPopup("##cmpeffort")) {
         if (ImGui::Selectable("Use runtime default", !s.reasoningEffort[0])) {
             s.reasoningEffort[0] = '\0';
@@ -3575,6 +3496,7 @@ static void drawComposerToolbar(AppState& st, bool busy, bool embedded = false) 
         }
         ImGui::EndPopup();
     }
+    ui::popContextMenuStyle();
 
     // ---- 3/4 paperclip (icon-only, square) ----
     ImGui::SameLine();

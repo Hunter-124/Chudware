@@ -1126,7 +1126,7 @@ void SimManager::drawMotionForm(AppState &st, Study &s) {
                                  locked ? nullptr : "Add a mate")) {
       st.activeWorkspace = AppState::Workspace::Model;
       st.showRibbon = true;
-      st.ribbonTab = AppState::RT_Features;
+      st.ribbonTab = AppState::RT_Assembly;
       if (st.asmPanels)
         st.asmPanels->handleCommand(st, "asm_mate");
     }

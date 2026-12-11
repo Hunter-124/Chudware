@@ -234,21 +234,17 @@ static const RibbonCmd kCmds[] = {
     { "sim_results",       "Results",        "results",         "Simulation","Run",            true,  nullptr,          false },
 
     // =========================================================================
-    // Group: Assembly — former standalone Assembly tab tools, merged onto the RIGHT
-    // of the Features ribbon (ITEM 10a). Same cmd_ids / icons / big flags; only the
-    // tab/group placement changed. The standalone "Assembly" tab is removed from the
-    // tab strip in ribbon.cpp (cross-file patch request).
+    // Tab: Assembly — shown while an assembly is open (ribbon.cpp ribbon_tabVisible).
     // =========================================================================
 
-    // --- Group: Assembly (on Features tab) ---
-    { "asm_insert",        "Insert Comp.",   "insert_component", "Features", "Assembly",        true,  nullptr,          false },
-    { "asm_parts_library", "Std. Parts",     "insert_component", "Features", "Assembly",        true,  nullptr,          false },
-    { "asm_move",          "Move Comp.",     "move_component",   "Features", "Assembly",        true,  nullptr,          false },
-    { "asm_pattern",       "Comp. Pattern",  "pattern_component","Features", "Assembly",        true,  nullptr,          false },
-    { "asm_mate",          "Mate",           "mate",             "Features", "Assembly",        true,  nullptr,          false },
-    { "asm_interference",  "Interference",   "interference",     "Features", "Assembly",        true,  nullptr,          false },
-    { "asm_bom",           "BOM",            "bom",              "Features", "Assembly",        true,  nullptr,          false },
-    { "asm_explode",       "Exploded View",  "exploded_view",    "Features", "Assembly",        true,  nullptr,          false },
+    { "asm_insert",        "Insert Comp.",   "insert_component", "Assembly", "Components",        true,  nullptr,          false },
+    { "asm_parts_library", "Std. Parts",     "insert_component", "Assembly", "Components",        true,  nullptr,          false },
+    { "asm_move",          "Move Comp.",     "move_component",   "Assembly", "Components",        true,  nullptr,          false },
+    { "asm_pattern",       "Comp. Pattern",  "pattern_component","Assembly", "Components",        true,  nullptr,          false },
+    { "asm_mate",          "Mate",           "mate",             "Assembly", "Mates",           true,  nullptr,          false },
+    { "asm_interference",  "Interference",   "interference",     "Assembly", "Inspect",         true,  nullptr,          false },
+    { "asm_bom",           "BOM",            "bom",              "Assembly", "Inspect",         true,  nullptr,          false },
+    { "asm_explode",       "Exploded View",  "exploded_view",    "Assembly", "View",            true,  nullptr,          false },
 
     // =========================================================================
     // C25: Sketch flyout variants (SolidWorks parity — append-only)
@@ -691,7 +687,7 @@ static const RibbonCmd kCmds[] = {
     // Motion study entry points (2026-09-28): the Motion tab only exists in the Simulate
     // workspace, so an assembly in Model had no visible way into its Motion study. Both rows
     // open the doc's saved Motion study on its playback node (or create one) — SimManager.
-    { "sim_motion_study",     "Motion Study",    "mate",           "Features",   "Assembly",  true,  nullptr,     false },
+    { "sim_motion_study",     "Motion Study",    "mate",           "Assembly",   "Motion",    true,  nullptr,     false },
     { "sim_motion_study",     "Motion Study",    "mate",           "Simulation", "Study",     true,  nullptr,     false },
 
     // --- Tab: Topology (topology optimization study — Simulate workspace only, tab index 21).

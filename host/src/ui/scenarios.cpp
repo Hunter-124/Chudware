@@ -9436,7 +9436,7 @@ void uxQualityTick(AppState& st) {
         if (!uxCheck("assembly_fixture", created, {{"error", error}}))
             return;
         st.clearViewportForNewDoc(); st.addDocTab(true);
-        st.ribbonTab = AppState::RT_Features;
+        st.ribbonTab = AppState::RT_Assembly;
         uxNext(218, 8); return;
     }
     case 218:
@@ -10377,7 +10377,7 @@ void uxQualityTick(AppState& st) {
                      !mate.id_map.value("$0", std::string()).empty(),
                      {{"tree", mate.tree}, {"status", mate.feature_status},
                       {"error", mate.error_message}, {"mesh_error", error}})) return;
-        st.ribbonTab = AppState::RT_Features;
+        st.ribbonTab = AppState::RT_Assembly;
         const auto snapshot = st.docMirror.snapshot();
         auto& tab = st.docTabs[st.activeTab];
         tab.kind = AppState::DocTab::TabKind::Part;

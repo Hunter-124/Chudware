@@ -1059,7 +1059,7 @@ void drawDeviceCard(AppState& st) {
         (ws.deviceIdx >= 0 && ws.deviceIdx < (int)ws.devices.size())
             ? deviceLabel(ws.devices[(size_t)ws.deviceIdx])
             : std::string("(select camera)");
-    if (ImGui::BeginCombo("##re_wcam_dev", preview.c_str())) {
+    if (ui::beginCombo("##re_wcam_dev", preview.c_str())) {
         for (int i = 0; i < (int)ws.devices.size(); ++i) {
             const bool sel = (i == ws.deviceIdx);
             const std::string lab = deviceLabel(ws.devices[(size_t)i]);
@@ -1077,7 +1077,7 @@ void drawDeviceCard(AppState& st) {
             }
             if (sel) ImGui::SetItemDefaultFocus();
         }
-        ImGui::EndCombo();
+        ui::endCombo();
     }
     ImGui::SameLine(0.0f, mx::reCtlGap());
     if (kit::SecondaryButton("Rescan")) {
@@ -1097,7 +1097,7 @@ void drawDeviceCard(AppState& st) {
         (ws.modeIdx >= 0 && ws.modeIdx < (int)ws.modeLabels.size())
             ? ws.modeLabels[(size_t)ws.modeIdx]
             : std::string("Auto (highest resolution)");
-    if (ImGui::BeginCombo("##re_wcam_mode", modePreview.c_str())) {
+    if (ui::beginCombo("##re_wcam_mode", modePreview.c_str())) {
         if (ImGui::Selectable("Auto (highest resolution)", ws.modeIdx < 0) && ws.modeIdx >= 0) {
             ws.modeIdx = -1;
             dropDevice();
@@ -1119,7 +1119,7 @@ void drawDeviceCard(AppState& st) {
             }
             if (sel) ImGui::SetItemDefaultFocus();
         }
-        ImGui::EndCombo();
+        ui::endCombo();
     }
     if (ws.modes.empty()) {
         ImGui::SameLine(0.0f, mx::reCtlGap());

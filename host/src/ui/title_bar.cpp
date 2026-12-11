@@ -820,6 +820,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                                   TbIcon::Settings, iconSz, iconGap);
             if (res.clicked) ImGui::OpenPopup("##toolbar_more");
             ImGui::SetNextWindowPos(ImVec2(cx, barTopScreenY + barH), ImGuiCond_Always);
+            ui::pushContextMenuStyle();
             if (ImGui::BeginPopup("##toolbar_more")) {
                 if (ImGui::MenuItem("Search commands")) st.showCommandSearch = true;
                 if (ImGui::MenuItem("Settings")) st.openSettings = true;
@@ -827,6 +828,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                 if (ImGui::MenuItem("Project folder")) openProjectFolderAction(st);
                 ImGui::EndPopup();
             }
+            ui::popContextMenuStyle();
             cx += moreW + chipGap;
         } else {
 
@@ -905,11 +907,13 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         // File popup (positioned below the File chip).
         const float filePopupScreenX = leftGroupStartScreenX;
         ImGui::SetNextWindowPos(ImVec2(filePopupScreenX, barTopScreenY + barH), ImGuiCond_Always);
+        ui::pushContextMenuStyle();
         if (ImGui::BeginPopup("##file_popup")) {
             FilMenuDrawer fmd{st, hasDoc, win};
             fmd.draw();
             ImGui::EndPopup();
         }
+        ui::popContextMenuStyle();
 
         // Legacy coarse spans (for code that reads menuLeft/menuRight directly).
         hitLayout.menuLeft  = (int)(leftGroupStartScreenX - winX);
@@ -1026,6 +1030,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
             ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
                 ImVec2(ImGui::GetMainViewport()->Size.x - ui::metrics::px(12.0f),
                        std::max(ui::metrics::px(44.0f), ImGui::GetMainViewport()->Size.y - barH)));
+            ui::pushContextMenuStyle();
             if (ImGui::BeginPopup("##workspace_menu")) {
                 for (int i = 0; i < kTabCount; ++i) {
                     if (!tabVisible(i)) continue;
@@ -1036,6 +1041,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                 }
                 ImGui::EndPopup();
             }
+            ui::popContextMenuStyle();
         } else {
 
         // Compute where tabs start, window-relative, then convert to screen for drawing.

@@ -126,6 +126,54 @@ _Available from the Appearance ▸ Material ribbon group._
 
 _Available from the Appearance ▸ Material ribbon group._
 
+## Assembly
+
+### Components
+
+#### Comp. Pattern
+
+_Available from the Assembly ▸ Components ribbon group._
+
+#### Insert Comp.
+
+_Available from the Assembly ▸ Components ribbon group._
+
+#### Move Comp.
+
+_Available from the Assembly ▸ Components ribbon group._
+
+#### Std. Parts
+
+_Available from the Assembly ▸ Components ribbon group._
+
+### Inspect
+
+#### BOM
+
+_Available from the Assembly ▸ Inspect ribbon group._
+
+#### Interference
+
+_Available from the Assembly ▸ Inspect ribbon group._
+
+### Mates
+
+#### Mate
+
+_Available from the Assembly ▸ Mates ribbon group._
+
+### Motion
+
+#### Motion Study
+
+_Available from the Assembly ▸ Motion ribbon group._
+
+### View
+
+#### Exploded View
+
+_Available from the Assembly ▸ View ribbon group._
+
 ## EM
 
 ### Boundaries
@@ -419,44 +467,6 @@ _Available from the Features ▸ 3D Body ribbon group._
 #### Sweep Cut
 
 _Available from the Features ▸ 3D Body ribbon group._
-
-### Assembly
-
-#### BOM
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Comp. Pattern
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Exploded View
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Insert Comp.
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Interference
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Mate
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Motion Study
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Move Comp.
-
-_Available from the Features ▸ Assembly ribbon group._
-
-#### Std. Parts
-
-_Available from the Features ▸ Assembly ribbon group._
 
 ### Dress-up
 
@@ -2352,15 +2362,15 @@ _Available from the View Layout ▸ Views ribbon group._
 
 #### End Cap
 
-_Available from the Weldments ▸ Dress ribbon group._
+WELDMENTS (weld_*) — build a structural frame by sweeping a stock profile along the segments of a
 
 #### Gusset
 
-_Available from the Weldments ▸ Dress ribbon group._
+WELDMENTS (weld_*) — build a structural frame by sweeping a stock profile along the segments of a
 
 ### Structural
 
 #### Structural Member
 
-_Available from the Weldments ▸ Structural ribbon group._
+WELDMENTS (weld_*) — build a structural frame by sweeping a stock profile along the segments of a
 

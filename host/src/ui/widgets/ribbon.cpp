@@ -150,8 +150,8 @@ static bool ribbon_cmdEnabled(const ui::RibbonCmd* c) {
 // Simulate workspace: Simulation(3) + Reference shared group (added as sim-tab rows in ribbon_def).
 // Electronics workspace: PCB tab(7) only.
 // Manufacture workspace: Manufacture tab(12) only.
-// Model workspace (default): Features/Sketch/Evaluate/Assembly/Surfaces/Sheet Metal/Weldments/
-//   Appearance — NO sim/cam/ecad unless the legacy bools also say yes.
+// Model workspace (default): Features/Sketch/Evaluate/Assembly (assembly docs only)/Sheet Metal/
+//   Weldments/Surfaces/Appearance — NO sim/cam/ecad unless the legacy bools also say yes.
 static bool ribbon_tabVisible(int tab, bool showSimulationTools, bool showPcbTools,
                               bool showDrawingTools) {
     // Drawing workspace (or Drawing doc override) has no mechanical Sketch tab.
@@ -175,7 +175,7 @@ static bool ribbon_tabVisible(int tab, bool showSimulationTools, bool showPcbToo
     // Model workspace (0) and fallback: all 3D modeling tabs, no sim/pcb/drawing/manufacture
     // unless the legacy bools override (backwards compat for callers that pass them explicitly).
     if (tab == 9 || tab == 10) return false;   // drawing tabs: 3D docs never
-    if (tab == 4) return false;                // Assembly tab retired: tools live on Features>Assembly group
+    if (tab == 4) return s_commandContext.activeDocKind == ui::CommandDocKind::Assembly;
     if (tab == 3) return showSimulationTools;  // Simulation: legacy bool
     if (tab == 7) return showPcbTools;         // PCB Design: legacy bool
     if (tab == 20) return showPcbTools;        // Schematic: same legacy ECAD bool as PCB Design
@@ -239,6 +239,7 @@ static void ribbon_seedDefaults() {
 static constexpr float kTabH        = 28.0f;
 static constexpr float kBigIconSz   = 36.0f;
 static constexpr float kSmIconSz    = 20.0f;
+static constexpr float kSmIconSlot  = kSmIconSz * ui::kIconFitOvershoot;  // room for wide art
 static constexpr float kBigBtnW     = 52.0f;
 // N1-N5: raised from 96 so long variant labels that can't wrap
 // (no space — e.g. "Parallelogram") fit inside a split button's face without clipping.
@@ -317,7 +318,7 @@ static float ribbon_bigBtnW(const char* cmd_id, const char* label, bool hasDrop)
 static float ribbon_smBtnW(const char* label) {
     float s = ui::uiScale;
     // Snap so column packing, hit rect, fill, and content centering share one integer width.
-    return snap(kSmIconSz * s + 4.0f * s + ImGui::CalcTextSize(label).x + 8.0f * s);
+    return snap(kSmIconSlot * s + 4.0f * s + ImGui::CalcTextSize(label).x + 8.0f * s);
 }
 
 // C25c FIX (defect 1): a small-button stack flows top->bottom then wraps into a new column.
@@ -499,7 +500,7 @@ static void ribbon_icon(ImDrawList* dl, const char* name, float cx, float cy, fl
         const float* dis = ui::palette.textDisabled;
         col = ImGui::ColorConvertFloat4ToU32(ImVec4(dis[0], dis[1], dis[2], 160.0f / 255.0f));
     }
-    ui::drawIconGlass(dl, name, ImVec2(cx, cy), sizePx, col, 0);
+    ui::drawIconFitted(dl, name, ImVec2(cx, cy), sizePx, col);
 }
 
 static void ribbon_fire(const char* cmd_id) {
@@ -1580,6 +1581,14 @@ static bool ribbon_dismissPopupOnEscape() {
     return true;
 }
 
+// Popup for full-width command rows: no side padding, so a row's hover fill reaches both edges.
+static bool ribbon_beginRowPopup(const char* id) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, ui::metrics::px(6.0f)));
+    const bool open = ImGui::BeginPopup(id, ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleVar();
+    return open;
+}
+
 // C25: flyout popup for a split button.
 static const char* ribbon_flyoutPopup(const char* parentId,
                                       const std::vector<const ui::RibbonCmd*>& subs) {
@@ -1594,7 +1603,7 @@ static const char* ribbon_flyoutPopup(const char* parentId,
         ImGui::OpenPopup(popId);
         s_flyoutOpenReq.clear();
     }
-    if (ImGui::BeginPopup(popId, ImGuiWindowFlags_NoMove)) {
+    if (ribbon_beginRowPopup(popId)) {
         if (ribbon_dismissPopupOnEscape()) {
             ImGui::EndPopup();
             ImGui::PopID();
@@ -1602,7 +1611,7 @@ static const char* ribbon_flyoutPopup(const char* parentId,
         }
         float rowH   = snap(28.0f * s);
         float iconSz = snap(20.0f * s);
-        float padX   = snap(8.0f * s);
+        float padX   = snap(ui::metrics::px(12.0f));
         float gapX   = snap(6.0f * s);
 
         // Synthesize the functional default; its availability comes from the
@@ -1653,7 +1662,7 @@ static const char* ribbon_flyoutPopup(const char* parentId,
         forEachRow([&](const ui::RibbonCmd* sc) {
             maxLblW = ImMax(maxLblW, ImGui::CalcTextSize(sc->label).x);
         });
-        float popW = padX + iconSz + gapX + maxLblW + padX;
+        const float popW = ImMax(padX + iconSz + gapX + maxLblW + padX, ImGui::GetWindowWidth());
 
         forEachRow([&](const ui::RibbonCmd* sc) {
             bool scEnabled = ribbon_cmdEnabled(sc);
@@ -1674,8 +1683,7 @@ static const char* ribbon_flyoutPopup(const char* parentId,
 
             if (rowHov && scEnabled)
                 dl->AddRectFilled(cp0, ImVec2(cp0.x + popW, cp0.y + rowH),
-                                  ui::Palette::toU32(ui::palette.buttonHovered),
-                                  ui::metrics::ribbonBtnRound());
+                                  ui::Palette::toU32(ui::palette.buttonHovered));
 
             {
                 float ix = snap(cp0.x + padX);
@@ -1760,7 +1768,7 @@ static void ribbon_sketchFinishFlyout(const ui::RibbonCmd* cmd) {
         ImGui::OpenPopup(popId);
         s_flyoutOpenReq.clear();
     }
-    if (ImGui::BeginPopup(popId, ImGuiWindowFlags_NoMove)) {
+    if (ribbon_beginRowPopup(popId)) {
         if (ribbon_dismissPopupOnEscape()) {
             ImGui::EndPopup();
             ImGui::PopID();
@@ -1768,12 +1776,13 @@ static void ribbon_sketchFinishFlyout(const ui::RibbonCmd* cmd) {
         }
         float rowH   = snap(28.0f * s);
         float iconSz = snap(20.0f * s);
-        float padX   = snap(8.0f * s);
+        float padX   = snap(ui::metrics::px(12.0f));
         float gapX   = snap(6.0f * s);
         const char* label = "Cancel Sketch";
         const auto availability = ui::commandAvailability(cancelCmd, s_commandContext);
         const bool enabled = availability.visible && availability.enabled;
-        float popW = padX + iconSz + gapX + ImGui::CalcTextSize(label).x + padX;
+        const float popW = ImMax(padX + iconSz + gapX + ImGui::CalcTextSize(label).x + padX,
+                                 ImGui::GetWindowWidth());
 
         ImVec2 cp0 = ImGui::GetCursorScreenPos();
         ImGui::PushID("##sk_cancel_row");
@@ -1790,8 +1799,7 @@ static void ribbon_sketchFinishFlyout(const ui::RibbonCmd* cmd) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         if (rowHov && enabled)
             dl->AddRectFilled(cp0, ImVec2(cp0.x + popW, cp0.y + rowH),
-                              ui::Palette::toU32(ui::palette.buttonHovered),
-                              ui::metrics::ribbonBtnRound());
+                              ui::Palette::toU32(ui::palette.buttonHovered));
         {
             // Base pencil glyph + procedural ✗ badge (no dedicated sketch_cancel atlas glyph).
             float ix = snap(cp0.x + padX);
@@ -1877,9 +1885,10 @@ static bool ribbon_smBtn(const char* cmd_id, const char* iconName,
         // column width staggered the icons and made short labels look stretched.
         const float matPad   = matRgb ? 6.0f * s : 0.0f;
         const float xoff     = snap(4.0f * s);
+        const float slotW = snap(kSmIconSlot * s);
         float ix  = snap(p0.x + xoff + matPad);
         float iy  = snap(p0.y + (rowH - iconSz) * 0.5f);
-        ribbon_icon(dl, iconName, ix + iconSz * 0.5f, iy + iconSz * 0.5f,
+        ribbon_icon(dl, iconName, ix + slotW * 0.5f, iy + iconSz * 0.5f,
                     iconSz, enabled, ribbon_isActive(cmd_id));
         if (matRgb) {
             // Vertical color swatch strip to the left of the icon.
@@ -1894,7 +1903,7 @@ static bool ribbon_smBtn(const char* cmd_id, const char* iconName,
                         ui::Palette::toU32(ui::palette.border), 1.0f * s, 0,
                         ui::metrics::stroke(1.0f));
         }
-        float tx  = snap(ix + iconSz + 4.0f * s);
+        float tx  = snap(ix + slotW + 4.0f * s);
         float ty  = snap(p0.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f);
         ImU32 tCol = enabled ? ui::Palette::toU32(ui::palette.text)
                              : ui::Palette::toU32(ui::palette.textDisabled);
@@ -1985,6 +1994,14 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
     // PLM(5), PartsLibrary(6), AI(7): no ribbon band — viewport reclaims the full height.
     if (s_workspace >= 5) return 0.0f;
     ribbon_seedDefaults();
+    // A new assembly's tab is selected before its document lands, and the visibility check below
+    // would drop it. Re-select it when the document becomes an assembly; a reload (None) is no change.
+    static ui::CommandDocKind s_lastKind = ui::CommandDocKind::None;
+    if (const auto kind = s_commandContext.activeDocKind;
+        kind != ui::CommandDocKind::None && kind != s_lastKind) {
+        if (kind == ui::CommandDocKind::Assembly && s_workspace == 0) activeTab = 4;
+        s_lastKind = kind;
+    }
     if (activeTab < 0 || activeTab >= kRibbonTabCount ||
         !ribbon_tabVisible(activeTab, showSimulationTools, showPcbTools, showDrawingTools)) {
         // Land on the first visible tab — in drawing mode tab 0 is hidden, so pick the
@@ -2077,13 +2094,34 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         }
         ImGui::PopStyleVar();
     } else {
+    // The strip gives ground in steps as the window narrows, so no tab ever runs off the edge:
+    // tighter padding, then text only, then icons only (the active tab keeps its name).
+    struct TabFit { float pad; bool icon, label; };
+    static constexpr TabFit kTabFits[] = {{20.0f, true, true}, {10.0f, true, true},
+                                          {10.0f, false, true}, {10.0f, true, false}};
+    auto tabHasLabel = [&](const TabFit& f, int i) { return f.label || i == activeTab; };
+    auto tabWidth = [&](const TabFit& f, int i) {
+        const bool label = tabHasLabel(f, i);
+        return (label ? ImGui::CalcTextSize(kRibbonTabs[i]).x : 0.0f) + f.pad * s +
+               (f.icon ? (label ? 18.0f : 14.0f) * s : 0.0f);
+    };
+    const TabFit* fit = kTabFits;
+    for (const TabFit& f : kTabFits) {
+        fit = &f;
+        float total = 12.0f * s;
+        for (int i = 0; i < kRibbonTabCount; ++i)
+            if (ribbon_tabVisible(i, showSimulationTools, showPcbTools, showDrawingTools))
+                total += tabWidth(f, i) + 2.0f * s;
+        if (total <= vp->Size.x) break;
+    }
     for (int k = 0; k < kRibbonTabCount; ++k) {
         const int i = kTabDisplayOrder[k];
         if (!ribbon_tabVisible(i, showSimulationTools, showPcbTools, showDrawingTools)) continue;
         const char* tabLabel = kRibbonTabs[i];
-        ImVec2 tsize  = ImGui::CalcTextSize(tabLabel);
-        // audit: trimmed from 44px of chrome to 38 — icon(14) + gap(4) + 10px pad each side
-        float  tw     = tsize.x + 18.0f * s + 20.0f * s;
+        const bool showLabel = tabHasLabel(*fit, i);
+        const ImVec2 tsize(showLabel ? ImGui::CalcTextSize(tabLabel).x : 0.0f,
+                           ImGui::GetTextLineHeight());
+        float  tw     = tabWidth(*fit, i);
         bool   isAct  = (activeTab == i);
 
         ImVec2 tp0(tabX, tabY);
@@ -2094,6 +2132,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         if (ImGui::InvisibleButton(tabLabel, ImVec2(tw, tabBtnH))) activeTab = i;
         bool tabHov = ImGui::IsItemHovered();
         ImGui::PopID();
+        if (!showLabel) ImGui::SetItemTooltip("%s", tabLabel);
 
         {
             // Colored gradient background on EVERY tab (the same Layers-style wash the rows/buttons
@@ -2118,19 +2157,21 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
         const float textY = snap(tp0.y + (tabBtnH - tsize.y) * 0.5f - 1.0f * s);
         // Per-workspace tab icon: a 14x14 glyph snapped to the left of the centered label, tinted to
         // match the label color (bright when active/hovered, dim otherwise).
-        const float tIconSz   = 14.0f * s;
-        const float tIconGap  = 4.0f * s;
+        const float tIconSz   = fit->icon ? 14.0f * s : 0.0f;
+        const float tIconGap  = fit->icon && showLabel ? 4.0f * s : 0.0f;
         const float tContentW = tIconSz + tIconGap + tsize.x;
         const float tGroupX   = snap(tp0.x + (tw - tContentW) * 0.5f);
         const float tIconY    = snap(tp0.y + (tabBtnH - tIconSz) * 0.5f - 1.0f * s);
         // SDF path renders the 14px glyph crisp (the raster 20px cell downscaled to mush here);
         // raster fallback keeps the previous tinted AddImage behavior byte-for-byte.
-        ui::drawIconGlass(dl, kTabIcons[i],
-                          ImVec2(tGroupX + tIconSz * 0.5f, tIconY + tIconSz * 0.5f), tIconSz,
-                          ImGui::ColorConvertFloat4ToU32(lc), 0);
-        dl->AddText(nullptr, 0.0f,
-                    ImVec2(snap(tGroupX + tIconSz + tIconGap), textY),
-                    ImGui::ColorConvertFloat4ToU32(lc), tabLabel);
+        if (fit->icon)
+            ui::drawIconGlass(dl, kTabIcons[i],
+                              ImVec2(tGroupX + tIconSz * 0.5f, tIconY + tIconSz * 0.5f), tIconSz,
+                              ImGui::ColorConvertFloat4ToU32(lc), 0);
+        if (showLabel)
+            dl->AddText(nullptr, 0.0f,
+                        ImVec2(snap(tGroupX + tIconSz + tIconGap), textY),
+                        ImGui::ColorConvertFloat4ToU32(lc), tabLabel);
 
         tabX += tw + 2.0f * s;
     }
@@ -2668,7 +2709,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
             }
         }
 
-        if (ImGui::BeginPopup("##ribbon_overflow", ImGuiWindowFlags_NoMove)) {
+        if (ribbon_beginRowPopup("##ribbon_overflow")) {
             // Draw hidden groups as flyout rows using the same flyout style.
             const bool dismissed = ribbon_dismissPopupOnEscape();
             for (int gi = 0; !dismissed && gi < (int)groups.size(); ++gi) {
@@ -2679,6 +2720,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                 ImGui::PushStyleColor(ImGuiCol_Text,
                     ImVec4(palette.textDim[0], palette.textDim[1],
                            palette.textDim[2], palette.textDim[3]));
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + snap(ui::metrics::px(12.0f)));
                 ImGui::TextUnformatted(grp.label);
                 ImGui::PopStyleColor();
 
@@ -2694,12 +2736,13 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     ImVec2 cp0 = ImGui::GetCursorScreenPos();
                     float rowH   = snap(ui::metrics::px(mobile ? 44.0f : 28.0f));
                     float iconSz = snap(ui::metrics::px(20.0f));
-                    float pad    = snap(ui::metrics::U(2));
+                    float pad    = snap(ui::metrics::px(12.0f));
                     float gapX   = snap(ui::metrics::px(6.0f));
                     float padX   = pad + indent;
                     float popW   = padX + iconSz + gapX +
                                    ImGui::CalcTextSize(cmd->label).x + pad;
-                    if (mobile) popW = std::min(popW, vp->Size.x - ui::metrics::px(36.0f));
+                    popW = mobile ? std::min(popW, vp->Size.x - ui::metrics::px(36.0f))
+                                  : std::max(popW, ImGui::GetWindowWidth());
 
                     ImGui::PushID(cmd->cmd_id);
                     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
@@ -2716,8 +2759,7 @@ float drawRibbon(int& activeTab, bool visible, bool showSimulationTools, bool sh
                     ImDrawList* odl = ImGui::GetWindowDrawList();
                     if (rowHov && enabled)
                         odl->AddRectFilled(cp0, ImVec2(cp0.x + popW, cp0.y + rowH),
-                                           ui::Palette::toU32(ui::palette.buttonHovered),
-                                           ui::metrics::ribbonBtnRound());
+                                           ui::Palette::toU32(ui::palette.buttonHovered));
                     {
                         float ix = snap(cp0.x + padX);
                         float iy = snap(cp0.y + (rowH - iconSz) * 0.5f);

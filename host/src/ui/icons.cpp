@@ -13,6 +13,7 @@
 
 #include "../ui_theme.h"  // ui::activeTheme, ui::Theme
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <string_view>
@@ -152,6 +153,23 @@ static bool readRgb(const nlohmann::json& j, const char* key, float out[3]) {
     return true;
 }
 
+// Tight bounds of a cell's visible pixels. Silhouettes match across the two theme atlases.
+static void measureArt(Cell& c, const unsigned char* px, int w, int h) {
+    const int x0 = (int)std::lround(c.u0 * w), x1 = (int)std::lround(c.u1 * w);
+    const int y0 = (int)std::lround(c.v0 * h), y1 = (int)std::lround(c.v1 * h);
+    if (x0 < 0 || y0 < 0 || x1 > w || y1 > h) return;
+    int ax0 = x1, ay0 = y1, ax1 = x0, ay1 = y0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            if (px[((size_t)y * w + x) * 4 + 3] > 24) {
+                ax0 = std::min(ax0, x); ax1 = std::max(ax1, x + 1);
+                ay0 = std::min(ay0, y); ay1 = std::max(ay1, y + 1);
+            }
+    if (ax1 <= ax0 || ay1 <= ay0) return;
+    c.artU0 = (float)ax0 / w; c.artU1 = (float)ax1 / w;
+    c.artV0 = (float)ay0 / h; c.artV1 = (float)ay1 / h;
+}
+
 void loadIcons(const std::string& assetsDir) {
     if (gAtlas.loaded) return;
 
@@ -208,6 +226,7 @@ void loadIcons(const std::string& assetsDir) {
             c.v0 = (float)y / ah;
             c.u1 = (float)(x + w) / aw;
             c.v1 = (float)(y + h) / ah;
+            c.artU0 = c.u0; c.artV0 = c.v0; c.artU1 = c.u1; c.artV1 = c.v1;
             gAtlas.cells[it.key()] = c;
         }
         // photographic/screenshot tiles opt out of SDF derivation (see icons_sdf.h).
@@ -265,6 +284,8 @@ void loadIcons(const std::string& assetsDir) {
             // differently-sized decode would rewrite arbitrary texels.
             if (gAtlas.texDark && w == gAtlas.atlasW && h == gAtlas.atlasH)
                 gAtlas.pristineDark.assign(px, px + (size_t)w * h * 4);
+            if (w == gAtlas.atlasW && h == gAtlas.atlasH)
+                for (auto& entry : gAtlas.cells) measureArt(entry.second, px, w, h);
             // SDF derivation reads the still-live pixel buffer (shape is theme-independent, so
             // deriving once from the dark atlas covers both themes) — freed right after.
             icons_sdf::build(px, w, h, gAtlas.cells, rasterOnly);
@@ -416,6 +437,9 @@ IconUV getIcon(const char* name, int size) {
     const Cell& c = *resolved.cell;
     out.uv0  = {c.u0, c.v0};
     out.uv1  = {c.u1, c.v1};
+    out.artUv0 = {c.artU0, c.artV0};
+    out.artUv1 = {c.artU1, c.artV1};
+    out.artPx  = {(c.artU1 - c.artU0) * gAtlas.atlasW, (c.artV1 - c.artV0) * gAtlas.atlasH};
     out.valid = true;
     return out;
 }
@@ -601,6 +625,18 @@ void drawIconGlass(ImDrawList* dl, const char* name, ImVec2 center, float sizePx
     const float r = sizePx * 0.5f;
     dl->AddImage(ic.texId, ImVec2(center.x - r, center.y - r), ImVec2(center.x + r, center.y + r),
                  ic.uv0, ic.uv1, col);
+}
+
+void drawIconFitted(ImDrawList* dl, const char* name, ImVec2 center, float sizePx, ImU32 col) {
+    name = resolveIconAlias(name);
+    if (icons_sdf::draw(dl, name, center, sizePx, col, 0)) return;
+    // The small cell is only for draws its art can fill without upscaling.
+    const IconUV ic = getIcon(name, sizePx > 16.f ? kIconCellLarge : kIconCellSmall);
+    const float lo = std::min(ic.artPx.x, ic.artPx.y), hi = std::max(ic.artPx.x, ic.artPx.y);
+    const float scale = sizePx * std::min(kIconFitOvershoot, std::sqrt(hi / lo)) / hi;
+    const float w = std::floor(ic.artPx.x * scale + 0.5f), h = std::floor(ic.artPx.y * scale + 0.5f);
+    const ImVec2 p(std::floor(center.x - w * 0.5f + 0.5f), std::floor(center.y - h * 0.5f + 0.5f));
+    dl->AddImage(ic.texId, p, ImVec2(p.x + w, p.y + h), ic.artUv0, ic.artUv1, col);
 }
 
 }  // namespace ui

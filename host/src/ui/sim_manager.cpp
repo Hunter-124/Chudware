@@ -2044,7 +2044,7 @@ bool SimManager::handleCommand(AppState &st, const std::string &cmdId) {
     probeTopologyCaps(st);
     return true;
   }
-  // The one obvious way into Motion: Features > Assembly "Motion Study", the Simulation
+  // The one obvious way into Motion: Assembly > "Motion Study", the Simulation
   // tab's Study group and the assembly empty state all land here. It opens this assembly's
   // saved Motion study (an agent's simulate_motion sweep persists as one) on its playback
   // node in the Simulate workspace, where playback drives the viewport; only when the

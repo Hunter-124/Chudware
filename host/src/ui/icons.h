@@ -21,8 +21,11 @@ struct IconUV {
     ImTextureID texId;
     ImVec2      uv0;
     ImVec2      uv1;
+    ImVec2      artUv0, artUv1;  // tight bounds of the drawn artwork, without the cell's padding
+    ImVec2      artPx;           // ... and their size in atlas pixels
     bool        valid;
-    IconUV() : texId((ImTextureID)0), uv0(0,0), uv1(1,1), valid(false) {}
+    IconUV() : texId((ImTextureID)0), uv0(0,0), uv1(1,1), artUv0(0,0), artUv1(1,1), artPx(1,1),
+               valid(false) {}
 };
 
 // Load both atlases and parse atlas.json.  Call once after GL context is live,
@@ -68,6 +71,13 @@ bool hasIconSdf(const char* name);
 // beneath the glyph) — for icons painted directly over the frosted viewport backdrop. haloCol
 // alpha 0 => no halo. Falls back to a plain getIcon()+AddImage draw (no halo) when `name` has no
 // SDF glyph (multi-color raster icons keep their raster path).
+// Toolbar icons: the rendered tiles are foreshortened 3D art that fills as little as 16x6 of a 20px
+// cell, so drawn cell-for-cell some buttons look empty. This fits the artwork itself to `sizePx`,
+// letting wide or tall art run up to 1.25x over on its long axis so every icon carries similar
+// visual weight. SDF line art already fills its cell and draws as drawIconGlass does.
+void drawIconFitted(ImDrawList* dl, const char* name, ImVec2 center, float sizePx, ImU32 col);
+inline constexpr float kIconFitOvershoot = 1.25f;
+
 void drawIconGlass(ImDrawList* dl, const char* name, ImVec2 center, float sizePx, ImU32 col,
                     ImU32 haloCol);
 

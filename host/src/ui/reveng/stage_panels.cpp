@@ -601,7 +601,7 @@ static void drawTwoPointCard() {
                                     "world. A flat, camera-facing feature gives the least error.");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     const std::string curName = baseName(s.galleryImages[(size_t)sc.imageIdx].path);
-    if (ImGui::BeginCombo("##re_2pt_img", curName.c_str())) {
+    if (ui::beginCombo("##re_2pt_img", curName.c_str())) {
         for (int i = 0; i < nImg; ++i) {
             const bool sel = (i == sc.imageIdx);
             ImGui::PushID(i);
@@ -613,7 +613,7 @@ static void drawTwoPointCard() {
             ImGui::PopID();
             if (sel) ImGui::SetItemDefaultFocus();
         }
-        ImGui::EndCombo();
+        ui::endCombo();
     }
 
     L.srcTex.sync(s.galleryImages[(size_t)sc.imageIdx].path);

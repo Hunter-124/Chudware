@@ -1284,13 +1284,13 @@ void AsmPanels::drawPatternFormBody(AppState& st) {
     ImGui::Spacing();
     ImGui::TextUnformatted(patternKind_ == 0 ? "Direction:" : "Axis:");
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##asm_pat_dir", kAsmDirOpts[patternDir_].label)) {
+    if (ui::beginCombo("##asm_pat_dir", kAsmDirOpts[patternDir_].label)) {
         for (int i = 0; i < (int)(sizeof(kAsmDirOpts) / sizeof(kAsmDirOpts[0])); ++i) {
             bool sel = (patternDir_ == i);
             if (ImGui::Selectable(kAsmDirOpts[i].label, sel)) patternDir_ = i;
             if (sel) ImGui::SetItemDefaultFocus();
         }
-        ImGui::EndCombo();
+        ui::endCombo();
     }
 
     ImGui::Spacing();

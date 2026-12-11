@@ -3353,7 +3353,7 @@ void PropertyManager::drawBody(AppState& st) {
                     }
                 } else {
                     ImGui::SetNextItemWidth(-1);
-                    if (ImGui::BeginCombo("##combo", preview)) {
+                    if (ui::beginCombo("##combo", preview)) {
                         // The dropdown popup has its own opaque dark PopupBg — the adaptive (dark)
                         // ink pushed for the transparent column would be black-on-black here, so use
                         // the theme's normal light text for the popup items.
@@ -3365,7 +3365,7 @@ void PropertyManager::drawBody(AppState& st) {
                             if (sel) ImGui::SetItemDefaultFocus();
                         }
                         ImGui::PopStyleColor();
-                        ImGui::EndCombo();
+                        ui::endCombo();
                     }
                 }
                 if (!f.comboUnsupported.empty()) {
@@ -3456,7 +3456,7 @@ void PropertyManager::drawBody(AppState& st) {
                 const char* preview = f.comboIndex >= 0 && f.comboIndex < (int)labels.size()
                                           ? labels[f.comboIndex].c_str() : "";
                 ImGui::SetNextItemWidth(-1);
-                if (ImGui::BeginCombo("##datum", preview)) {
+                if (ui::beginCombo("##datum", preview)) {
                     // Light text on the opaque dark popup (see the ##combo note above).
                     ImGui::PushStyleColor(ImGuiCol_Text,
                         ImVec4(pal.text[0], pal.text[1], pal.text[2], 1.0f));
@@ -3473,7 +3473,7 @@ void PropertyManager::drawBody(AppState& st) {
                         if (sel) ImGui::SetItemDefaultFocus();
                     }
                     ImGui::PopStyleColor();
-                    ImGui::EndCombo();
+                    ui::endCombo();
                 }
                 break;
             }

@@ -5275,8 +5275,15 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             float hudRight = std::min(cr1.x, hdl->GetClipRectMax().x);
             {
                 const float e = ui::overlayColumnEdge(1);
-                if (e > cr0.x + barW + 40.0f * s && e < hudRight) hudRight = e;
+                if (e > cr0.x && e < hudRight) hudRight = e;
             }
+            // Between narrow columns the pills wrap onto more rows instead of sliding under one.
+            const float hudLeft = std::max(cr0.x, ui::overlayColumnEdge(0)) + 10.0f * s;
+            const float hudRoom = hudRight - 10.0f * s - hudLeft - padX * 2.0f;
+            const int nCols = std::clamp((int)((hudRoom + gap) / (btn + gap)), 1, nHU);
+            const int nRows = (nHU + nCols - 1) / nCols;
+            barW = nCols * btn + (nCols - 1) * gap + padX * 2;
+            barH = nRows * btn + (nRows - 1) * gap + padY * 2;
             float bx0  = hudRight - barW - 10.0f * s;
             // Never let the toolbar slide under the FeatureManager column either (left clamp), so its
             // icons can't overlap the pinned columns' text on any window width / panel size.
@@ -5292,7 +5299,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const float dtb = ui::docTabBandBottom();
                 if (dtb > by0) by0 = dtb + 6.0f * s;
             }
-            float byi  = by0 + padY;
+            auto huX = [&](int idx) { return bx0 + padX + (float)(idx % nCols) * (btn + gap); };
+            auto huY = [&](int idx) { return by0 + padY + (float)(idx / nCols) * (btn + gap); };
 
             ImVec2 mp = io.MousePos;
             ImRect hudZone(ImVec2(bx0 - 14.0f * s, by0 - 10.0f * s),
@@ -5328,7 +5336,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
             // Helper: draw one toolbar icon button. Returns true on click.
             auto huBtn = [&](int idx, const char* iconName, const char* tip, bool active) -> bool {
-                float bxi = bx0 + padX + (float)idx * (btn + gap);
+                const float bxi = huX(idx), byi = huY(idx);
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, active, iconName);
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(idx);
@@ -5351,7 +5359,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // Separator tick between groups.
             auto huSep = [&](int afterIdx) {
                 if (s_huFade < 0.12f) return;
-                float bxi = bx0 + padX + (float)afterIdx * (btn + gap);
+                if ((afterIdx + 1) % nCols == 0) return;   // the row ends here
+                const float bxi = huX(afterIdx), byi = huY(afterIdx);
                 float sepA = s_huFade * 0.55f;
                 float scol[4]; Palette::withAlpha(hpal.border, scol, sepA);
                 hdl->AddLine(ImVec2(bxi + btn + gap * 0.5f, byi + 3 * s),
@@ -5383,7 +5392,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
 
             // [4] View orientation dropdown ▾
             {
-                float bxi = bx0 + padX + 4.0f * (btn + gap);
+                const float bxi = huX(4), byi = huY(4);
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, false, "view_selector");
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(4);
@@ -5405,6 +5414,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (hov) ImGui::SetTooltip("View Orientation");
                 if (clicked) ImGui::OpenPopup("##hu_vieworient");
                 ImGui::SetNextWindowPos(ImVec2(bxi, byi + btn + 4.0f * s), ImGuiCond_Always);
+                ui::pushContextMenuStyle();
                 if (ImGui::BeginPopup("##hu_vieworient")) {
                     struct { const char* label; ViewPreset p; } vrows[] = {
                         {"Front",    ViewPreset::Front},
@@ -5437,6 +5447,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     }
                     ImGui::EndPopup();
                 }
+                ui::popContextMenuStyle();
                 ImGui::PopID();
             }
 
@@ -5450,7 +5461,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     "display_hlv",    "display_wireframe"
                 };
                 const char* curIcon = kDsIcons[st.displayStyle < 5 ? st.displayStyle : 1];
-                float bxi = bx0 + padX + 5.0f * (btn + gap);
+                const float bxi = huX(5), byi = huY(5);
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, false, curIcon);
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(5);
@@ -5471,6 +5482,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (hov) ImGui::SetTooltip("Display Style");
                 if (clicked) ImGui::OpenPopup("##hu_dispstyle");
                 ImGui::SetNextWindowPos(ImVec2(bxi, byi + btn + 4.0f * s), ImGuiCond_Always);
+                ui::pushContextMenuStyle();
                 if (ImGui::BeginPopup("##hu_dispstyle")) {
                     struct { const char* icon; const char* label; int val; } drows[] = {
                         {"display_shaded",       "Shaded",                0},
@@ -5494,12 +5506,13 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     }
                     ImGui::EndPopup();
                 }
+                ui::popContextMenuStyle();
                 ImGui::PopID();
             }
 
             // [6] Hide/Show items dropdown ▾
             {
-                float bxi = bx0 + padX + 6.0f * (btn + gap);
+                const float bxi = huX(6), byi = huY(6);
                 const ui::AdaptiveSurface& surf = huPill(bxi, byi, false, "hide_show_eye");
                 ImGui::SetCursorScreenPos(ImVec2(bxi, byi));
                 ImGui::PushID(6);
@@ -5521,6 +5534,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 if (hov) ImGui::SetTooltip("Hide / Show Items");
                 if (clicked) ImGui::OpenPopup("##hu_hideshow");
                 ImGui::SetNextWindowPos(ImVec2(bxi, byi + btn + 4.0f * s), ImGuiCond_Always);
+                ui::pushContextMenuStyle();
                 if (ImGui::BeginPopup("##hu_hideshow")) {
                     bool allPlanes = st.planeVisEff[0] && st.planeVisEff[1] && st.planeVisEff[2];
                     if (ImGui::MenuItem("Reference Planes", nullptr, allPlanes)) {
@@ -5533,6 +5547,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                     ImGui::MenuItem("RealView reflections", nullptr, &st.showRealView);
                     ImGui::EndPopup();
                 }
+                ui::popContextMenuStyle();
                 ImGui::PopID();
             }
 

@@ -1165,10 +1165,10 @@ void camDrawViewportHud(AppState& /*st*/, const ImVec2& vpMin, const ImVec2& vpS
             g.playT = playhead;
         ImGui::SameLine();
         ImGui::SetNextItemWidth(speedWidth);
-        if (ImGui::BeginCombo("##cam_viewport_speed", labels[speedIndex])) {
+        if (ui::beginCombo("##cam_viewport_speed", labels[speedIndex])) {
             for (int i = 0; i < IM_ARRAYSIZE(speeds); ++i)
                 if (ImGui::Selectable(labels[i], i == speedIndex)) g.playSpeed = speeds[i];
-            ImGui::EndCombo();
+            ui::endCombo();
         }
         ImGui::SameLine();
         const int percent = total > 0.0 ? (int)std::round(100.0 * g.playT / total) : 0;
@@ -1316,7 +1316,7 @@ void drawCamOutputBody(AppState& st) {
     ImGui::SetNextItemWidth(-FLT_MIN);
     const bool flavorDisabled = !flavorAvailability.visible || !flavorAvailability.enabled;
     if (flavorDisabled) ImGui::BeginDisabled();
-    if (ImGui::BeginCombo("##cam_output_dialect", currentDialect().c_str())) {
+    if (ui::beginCombo("##cam_output_dialect", currentDialect().c_str())) {
         if (g.dialects.empty())
             ImGui::TextDisabled(g.dialectsInflight ? "loading..." : "unavailable");
         for (int i = 0; i < (int)g.dialects.size(); ++i) {
@@ -1328,7 +1328,7 @@ void drawCamOutputBody(AppState& st) {
                 if (r.contains("revision")) g.status = "post flavor: " + g.dialects[i];
             }
         }
-        ImGui::EndCombo();
+        ui::endCombo();
     }
     if (flavorDisabled) {
         ImGui::EndDisabled();
@@ -1598,6 +1598,7 @@ void drawCamTreeBody(AppState& st) {
         ImGui::SetNextWindowPos(ImGui::GetMousePos(), ImGuiCond_Appearing);
         g.flavorPopup = false;
     }
+    ui::pushContextMenuStyle();
     if (ImGui::BeginPopup("##cam_flavor_popup")) {
         ImGui::TextDisabled("G-code flavor");
         ImGui::Separator();
@@ -1620,6 +1621,7 @@ void drawCamTreeBody(AppState& st) {
         }
         ImGui::EndPopup();
     }
+    ui::popContextMenuStyle();
 
     if (g.docId.empty()) {
         ImGui::Spacing();

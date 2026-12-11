@@ -483,6 +483,7 @@ bool DocRegistry::handleMethod(int clientId, const std::string& kind,
                 result = data;
                 result["ok"] = true;
                 result["presented"] = true;
+                if (!d.path.empty()) data["path"] = d.path;
                 fanoutLocked(docId, json{{"event", "doc.presented"}, {"data", data}},
                              -1, pending);
             }
@@ -838,6 +839,15 @@ void DocRegistry::postCall(int clientId, const std::string& kind, const std::str
                             !(method == "doc_open" && result.value("reused", false));
         if (const std::string name = sniffName(result); !name.empty() &&
             (d.name.empty() || rev >= d.revision)) d.name = name;
+        if (method == "doc_save" && !params.value("preserve_path", false) &&
+            result.is_object() && result.contains("path") && result["path"].is_string())
+            d.path = result["path"].get<std::string>();
+        else if (method == "doc_open" && !params.value("recovered", false) &&
+                 !params.value("as_solid", false) && !params.value("detach_path", false)) {
+            const std::string opened = params.value("path", std::string());
+            if (opened.size() > 6 && opened.compare(opened.size() - 6, 6, ".step+") == 0)
+                d.path = opened;
+        }
 
         if (minted) {
             const bool hadNewerWrite = d.publishedRevision > rev;
@@ -970,6 +980,7 @@ void DocRegistry::postCall(int clientId, const std::string& kind, const std::str
                           {"saved_revision", d.savedRevision}};
                 data["metadata_revision"] = d.metadataRevision;
                 data["saved_metadata_revision"] = d.savedMetadataRevision;
+                if (!d.path.empty()) data["path"] = d.path;
                 fanoutLocked(docId, json{{"event", "doc.changed.notice"}, {"data", data}},
                              -1, pending);
             }
@@ -1052,9 +1063,10 @@ void DocRegistry::postCall(int clientId, const std::string& kind, const std::str
                         d.presented = true;
                         d.presentedSeq = ++presentSeq_;
                         latestPresentedDoc_ = docId;
+                        json shown{{"doc_id", docId}, {"name", d.name}, {"revision", rev}};
+                        if (!d.path.empty()) shown["path"] = d.path;
                         fanoutLocked(docId, json{{"event", "doc.presented"},
-                                                 {"data", {{"doc_id", docId}, {"name", d.name},
-                                                           {"revision", rev}}}},
+                                                 {"data", std::move(shown)}},
                                      -1, pending);
                     }
                     json event{{"event", study ? "doc.studies_changed" : "doc.changed"},

@@ -124,6 +124,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "aicm_read": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "aicm_scalar_chunk": {
     "cell": "allow",
     "right": "read",

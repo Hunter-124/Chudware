@@ -217,10 +217,12 @@ class PodmanRuntime:
             raise PodmanError(f"podman rm {name} failed (rc={rc}): {(err or out).strip()[-300:]}")
 
     async def list_labelled(self) -> list[ContainerInfo]:
+        # .Label, not `index .Labels`: podman 6 renders .Labels as one string, and indexing it
+        # fails the whole listing.
         template = "\t".join([
-            "{{.Names}}", "{{.State}}", f'{{{{index .Labels "{LABEL_SID}"}}}}',
-            f'{{{{index .Labels "{LABEL_PORT}"}}}}', f'{{{{index .Labels "{LABEL_STARTED}"}}}}',
-            f'{{{{index .Labels "{LABEL_IP}"}}}}'])
+            "{{.Names}}", "{{.State}}", f'{{{{.Label "{LABEL_SID}"}}}}',
+            f'{{{{.Label "{LABEL_PORT}"}}}}', f'{{{{.Label "{LABEL_STARTED}"}}}}',
+            f'{{{{.Label "{LABEL_IP}"}}}}'])
         rc, out, err = await self._podman("ps", "-a", "--filter", f"name=^{NAME_PREFIX}",
                                           "--format", template, timeout=30)
         if rc != 0:

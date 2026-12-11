@@ -306,6 +306,8 @@ def _screen(doc, body, load_hint, min_severity, verify_fixes, offset, limit, loc
     _body_arg(body)
     _page_args(offset, limit)
     _page_args(local_offset, 1)
+    if min_severity == "info":  # the lowest level of the other checks
+        min_severity = "low"
     if min_severity not in _LEVEL:
         raise ValueError("min_severity must be low, medium or high")
     if load_hint is not None and (not isinstance(load_hint, str) or len(load_hint) > 500):

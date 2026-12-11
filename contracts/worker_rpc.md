@@ -3844,3 +3844,20 @@ missing and keeps current with omp's own `omp update`.
   already works reports `state:"ready"` with `updating:true` and does not delay them. The
   onboarding page calls `omp_runtime_status {setup:true}` on open, so the download shows
   while the user picks a provider.
+
+## Hosted cells: mesh reads, component paths, saved-file announcements (append-only, 2026-12-10)
+
+Worker RPC contract revision 2.8. The wire protocol major remains 2. Additive changes.
+
+- **`aicm_read`** `{handle, offset?}` → `{size, offset, data}` (cells only; browsers are refused).
+  `handle` is an `aicm_path` the cell published (`<state>/mesh/<32 hex>.aicm`), `data` is base64 of
+  up to 4 MiB from `offset`. Sandboxed workers do not mount that directory and read meshes this
+  way. `not_found` means a newer mesh replaced it. `services/aicm_handoff.py` calls it on its own.
+- **Component references.** A cell keeps refusing absolute paths nested in a request, now with a
+  message that says so. `services/mcp/core_bridge.py` spells workspace paths relative before
+  sending them. In a rooted workspace `asm_insert_component` / `asm_edit_component` resolve
+  `source.path` against the assembly's folder and then against the workspace root; a part outside
+  the assembly's folder is refused with an explanation.
+- **Saved files.** `doc.changed.notice` for a `doc_save`, and `doc.presented`, carry `path` when the
+  document is bound to a file. The web gateway now forwards `doc.changed.notice`,
+  `doc.cache_refreshed` and `doc.disk_conflict` for opened documents.

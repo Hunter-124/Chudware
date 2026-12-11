@@ -29,6 +29,7 @@
 #include "../core/app_state.h"
 #include "../core/doc_mirror.h"
 #include "../core/engine_events.h"
+#include "../core/fs_backend.h"
 #include "file_dialog.h"
 #include "toast.h"
 #include "../ui_theme.h"
@@ -432,23 +433,20 @@ bool insertIsCadExt(const std::string& e) {
            e == ".dxf"   || e == ".dwg"  || e == ".sat" || e == ".sab";
 }
 
-// Non-recursive CAD files under dir. Errors → empty list (caller shows dim text).
-std::vector<std::string> listInsertWorkspaceFiles(const std::string& dir) {
+// Non-recursive CAD files under dir (workspace-relative in the browser, where the parts live
+// on the server). Served from the polled listing, so it never blocks a frame.
+std::vector<std::string> listInsertWorkspaceFiles(const std::string& dir,
+                                                  const chudware::FsDirectorySnapshot& listing) {
     std::vector<std::string> out;
-    if (dir.empty()) return out;
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::path root(dir);
-    if (!fs::is_directory(root, ec) || ec) return out;
-    for (fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (ec) break;
-        std::error_code fec;
-        if (!it->is_regular_file(fec) || fec) continue;
-        const std::string full = it->path().string();
-        if (!insertIsCadExt(insertLowerExt(full))) continue;
-        out.push_back(full);
-    }
+    for (const auto& entry : listing.entries)
+        if (!entry.isDir && insertIsCadExt(insertLowerExt(entry.name)))
+            out.push_back(dir.empty() || dir == "." ? entry.name
+                          : dir.back() == '/' || dir.back() == '\\' ? dir + entry.name
+#ifdef _WIN32
+                                                                    : dir + "\\" + entry.name);
+#else
+                                                                    : dir + "/" + entry.name);
+#endif
     std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
         const std::string an = pathBaseName(a), bn = pathBaseName(b);
         return std::lexicographical_compare(
@@ -460,9 +458,24 @@ std::vector<std::string> listInsertWorkspaceFiles(const std::string& dir) {
     return out;
 }
 
+// Folder above dir, or "" at the top.
+std::string insertParentDir(const std::string& dir) {
+#ifdef __EMSCRIPTEN__
+    if (dir.empty() || dir == ".") return {};
+    const size_t slash = dir.find_last_of('/');
+    return slash == std::string::npos ? std::string(".") : dir.substr(0, slash);
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path cur(dir), parent = cur.parent_path();
+    return !parent.empty() && parent != cur && fs::is_directory(parent, ec) ? parent.string()
+                                                                             : std::string();
+#endif
+}
+
 // One selectable entry in the Insert Component chooser.
 struct InsertCandidate {
-    std::string path;    // absolute path (empty for unsaved open parts)
+    std::string path;    // file path (empty for unsaved open parts)
     std::string label;   // display title
     std::string detail;  // secondary line (Open / Recent / path)
     bool isOpen = false;
@@ -748,20 +761,16 @@ void AsmPanels::drawInsertBody(AppState& st) {
             }
         }
 
-        namespace fs = std::filesystem;
-        std::error_code pec;
-        fs::path cur(insertBrowseDir_);
-        fs::path parent = cur.parent_path();
-        const bool canParent = !parent.empty() && parent != cur &&
-                               fs::is_directory(parent, pec);
-        if (!canParent) ImGui::BeginDisabled();
-        if (ImGui::Button("Parent folder", ImVec2(-1, 0)) && canParent) {
-            insertBrowseDir_ = parent.string();
+        const std::string parent = insertParentDir(insertBrowseDir_);
+        ImGui::BeginDisabled(parent.empty());
+        if (ImGui::Button("Parent folder", ImVec2(-1, 0))) {
+            insertBrowseDir_ = parent;
             s_wsPathSynced.clear();  // force path buffer resync next frame
         }
-        if (!canParent) ImGui::EndDisabled();
+        ImGui::EndDisabled();
 
-        const auto wsFiles = listInsertWorkspaceFiles(insertBrowseDir_);
+        const auto& listing = chudware::fsBackend().pollDirectory(insertBrowseDir_);
+        const auto wsFiles = listInsertWorkspaceFiles(insertBrowseDir_, listing);
         std::vector<std::string> shown;
         shown.reserve(wsFiles.size());
         for (const auto& p : wsFiles) {
@@ -774,8 +783,12 @@ void AsmPanels::drawInsertBody(AppState& st) {
         ImGui::BeginChild("##asm_insert_ws_list", ImVec2(0, wsH), true);
         if (shown.empty()) {
             pushText(pal.textDim);
-            if (wsFiles.empty())
-                ImGui::TextWrapped("No CAD parts in this folder (or folder unreadable).");
+            if (listing.state == chudware::FsReadState::Loading)
+                ImGui::TextWrapped("Loading\xe2\x80\xa6");
+            else if (listing.state == chudware::FsReadState::Error)
+                ImGui::TextWrapped("Couldn't read this folder: %s", listing.error.c_str());
+            else if (wsFiles.empty())
+                ImGui::TextWrapped("No CAD parts in this folder.");
             else
                 ImGui::TextWrapped("All CAD parts here are already listed under Open & recent.");
             ImGui::PopStyleColor();

@@ -196,6 +196,11 @@ def test_document_events_and_mesh_paths_are_scoped_to_opened_documents(environme
         assert ws.receive_json() == {"event": "doc.presented",
                                      "data": {"doc_id": "new-workspace-doc", "name": "visible", "revision": 2}}
         assert ws.receive_json() == {"event": "doc.changed", "data": {"doc_id": "doc-1", "revision": 3}}
+        # A save by the AI reaches the browser with the path it was saved to.
+        fake.inject(b'{"event":"doc.changed.notice","data":{"doc_id":"foreign"}}\n'
+                    b'{"event":"doc.changed.notice","data":{"doc_id":"doc-1","path":"a.step+"}}\n')
+        assert ws.receive_json() == {"event": "doc.changed.notice",
+                                     "data": {"doc_id": "doc-1", "path": "a.step+"}}
 
 
 def test_foreign_actor_events_are_filtered(environment):

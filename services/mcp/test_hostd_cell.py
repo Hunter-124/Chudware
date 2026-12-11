@@ -4,6 +4,7 @@ No connect-or-spawn desktop helper, provider calls, or existing daemon is used.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -377,6 +378,62 @@ def test_paths_are_workspace_relative_and_symlinks_cannot_escape(cell, tmp_path)
     viewer.denied("doc_render_png", {"doc_id": read_doc, "out_path": "../preview.png"},
                   "cell_refused")
     viewer.denied("doc_apply_ops", {"doc_id": read_doc, "ops": BOX_OPS}, "forbidden_right")
+
+
+def test_worker_reads_a_published_mesh_through_the_daemon(cell):
+    actor = str(uuid.uuid4())
+    owner = cell.connect(actor)
+    doc = owner.call("doc_new", {"name": "mesh"})["doc_id"]
+    owner.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
+    handle = find_aicm(owner.call("doc_activate", {"doc_id": doc}))
+    assert handle.startswith(str(cell.state / "mesh/"))
+    owner.denied("aicm_read", {"handle": handle}, "cell_refused")   # browsers use mesh grants
+    worker = cell.internal(actor)
+    worker.call("hello", {"client": "agent", "proto": 1})
+    want = Path(handle).read_bytes()
+    got = worker.call("aicm_read", {"handle": handle})
+    assert got["size"] == len(want) and base64.b64decode(got["data"]) == want
+    tail = worker.call("aicm_read", {"handle": handle, "offset": len(want) - 5})
+    assert base64.b64decode(tail["data"]) == want[-5:]
+    for bad in (str(cell.state / "mesh/../run/operator.sock"), "/etc/passwd", "",
+                str(cell.state / ("mesh/" + "A" * 32 + ".aicm"))):
+        worker.denied("aicm_read", {"handle": bad}, "invalid_params")
+    worker.denied("aicm_read", {"handle": handle, "offset": -1}, "invalid_params")
+    worker.denied("aicm_read", {"handle": str(cell.state / ("mesh/" + "0" * 32 + ".aicm"))},
+                  "not_found")
+
+
+def find_aicm(value):
+    if isinstance(value, dict):
+        if isinstance(value.get("aicm_path"), str) and value["aicm_path"]:
+            return value["aicm_path"]
+        value = list(value.values())
+    for item in value if isinstance(value, list) else ():
+        if found := find_aicm(item):
+            return found
+    return ""
+
+
+def test_saved_assembly_in_a_subfolder_takes_root_relative_parts(cell):
+    owner = cell.connect(str(uuid.uuid4()), "owner")
+
+    def saved_part(path):
+        part = owner.call("doc_new", {"name": "part"})["doc_id"]
+        owner.call("doc_apply_ops", {"doc_id": part, "ops": BOX_OPS})
+        owner.call("doc_save", {"doc_id": part, "path": path})
+
+    (cell.work / "case").mkdir()
+    saved_part("case/floor.step+")
+    saved_part("loose.step+")
+    assembly = owner.call("doc_new", {"name": "assembly", "kind": "assembly"})["doc_id"]
+    owner.call("doc_save", {"doc_id": assembly, "path": "case/assembly.step+"})
+    for spelling in ("case/floor.step+", "floor.step+"):
+        tree = owner.call("doc_apply_ops", {"doc_id": assembly, "ops": [
+            {"op": "asm_insert_component", "source": {"path": spelling}}]})["tree"]
+        assert tree["components"][-1]["source"]["path"] == "floor.step+"
+    outside = owner.rpc("doc_apply_ops", {"doc_id": assembly, "ops": [
+        {"op": "asm_insert_component", "source": {"path": "loose.step+"}}]})
+    assert "outside the folder" in json.dumps(outside)
 
 
 def test_embedded_component_references_remain_relative(cell):

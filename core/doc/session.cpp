@@ -9349,6 +9349,40 @@ void report_auto_rollback(json& response, json auto_rollback) {
 
 // Apply an op batch to a session that the caller already holds g_mtx for (the shared
 // transactional core of doc_apply_ops; doc_import_file reuses it).
+// A hosted workspace hands component paths over relative to the workspace root, but an
+// assembly resolves them against its own folder. Re-spell one that only exists at the root.
+void rebase_rooted_component_sources(const Session& s, json& ops) {
+    if (!native_policy::rooted() || !ops.is_array()) return;
+    const std::string base = component_source_base(s);
+    if (base.empty()) return;
+    for (json& op : ops) {
+        if (!op.is_object()) continue;
+        const std::string kind = op.value("op", std::string());
+        if (kind != "asm_insert_component" && kind != "asm_edit_component") continue;
+        const auto source = op.find("source");
+        if (source == op.end() || !source->is_object() || !source->contains("path") ||
+            !(*source)["path"].is_string()) continue;
+        const std::string path = (*source)["path"].get<std::string>();
+        std::error_code ec;
+        try {
+            if (std::filesystem::exists(
+                    std::filesystem::u8path(native_policy::resolve_reference(path, base)), ec))
+                continue;
+            const std::string at_root = native_policy::resolve_reference(path);
+            if (!std::filesystem::exists(std::filesystem::u8path(at_root), ec)) continue;
+            const auto relative = std::filesystem::u8path(at_root).lexically_relative(
+                std::filesystem::weakly_canonical(std::filesystem::u8path(base)));
+            if (relative.empty() || *relative.begin() == "..")
+                throw OpError("invalid_op",
+                    "'" + path + "' is outside the folder this assembly is saved in. Put the "
+                    "part in the assembly's folder or a folder inside it.");
+            (*source)["path"] = native_policy::generic_path_utf8(relative);
+        } catch (const std::invalid_argument&) {
+            // Refused by the path policy: the op reports that itself.
+        }
+    }
+}
+
 json apply_ops_locked(Session& s, long base_revision, const json& input_ops, bool coalesce,
                       bool with_tess = true, bool reject_unknown = false,
                       std::uint64_t sketch_session = 0, bool with_exact = true,
@@ -9359,7 +9393,10 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
                           std::to_string(s.revision),
                       {{"current_revision", s.revision}});
     json assembly_ops;
-    if (s.is_assembly()) assembly_ops = input_ops;
+    if (s.is_assembly()) {
+        assembly_ops = input_ops;
+        rebase_rooted_component_sources(s, assembly_ops);
+    }
     const json& ops = s.is_assembly() ? assembly_ops : input_ops;
     if (!ops.is_array())
         throw OpError("invalid_op", "ops must be a list", {{"index", -1}, {"reason", "ops not a list"}});
@@ -21735,8 +21772,75 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             e["supported_area_mm2"] = base_area * frac;
             e["supported_frac"] = frac;
             e["overhang_frac"] = 1.0 - frac;
+            // A feature sunk INTO the part (a post set through a plate and flush with its far
+            // side) has no seated foot: its best-backed face is a side wall, of which only
+            // the buried band is backed. It is held all round, not hanging.
+            const auto embedded = [&] {
+                struct Side { int kind; gp_Dir dir; const FaceSupport* fs; };  // 0 plane, 1 cylinder
+                std::vector<Side> sides;
+                std::vector<gp_Dir> axes;
+                std::map<const FaceSupport*, std::vector<Sample>> fine;
+                for (const FaceSupport& fs : faces) {
+                    BRepAdaptor_Surface sa(fs.face);
+                    if (sa.GetType() == GeomAbs_Plane)
+                        sides.push_back({0, sa.Plane().Axis().Direction(), &fs});
+                    else if (sa.GetType() == GeomAbs_Cylinder)
+                        sides.push_back({1, sa.Cylinder().Axis().Direction(), &fs});
+                    else return false;
+                    const gp_Dir& d = sides.back().dir;
+                    if (std::none_of(axes.begin(), axes.end(),
+                                     [&](const gp_Dir& a) { return a.IsParallel(d, 1e-3); }))
+                        axes.push_back(d);
+                }
+                for (const gp_Dir& axis : axes) {
+                    std::vector<const FaceSupport*> walls;
+                    bool prism = true;
+                    for (const Side& side : sides) {
+                        const double c = std::abs(side.dir.Dot(axis));
+                        if (side.kind == 1 ? c > 1.0 - 1e-6 : c < 1e-6) walls.push_back(side.fs);
+                        else if (side.kind == 1 || c < 1.0 - 1e-6) { prism = false; break; }
+                    }
+                    if (!prism || walls.empty()) continue;
+                    double lo = 1e300, hi = -1e300;
+                    std::vector<std::vector<std::pair<double, bool>>> stations;
+                    for (const FaceSupport* wall : walls) {
+                        auto it = fine.find(wall);
+                        if (it == fine.end()) {
+                            int sampled = 0;
+                            it = fine.emplace(wall, sample_face(wall->face, 36, samplers,
+                                                                &sampled)).first;
+                        }
+                        stations.emplace_back();
+                        for (const Sample& sm : it->second) {
+                            const double h = gp_Vec(sm.p.XYZ()).Dot(gp_Vec(axis));
+                            stations.back().push_back({h, sm.supported});
+                            lo = std::min(lo, h);
+                            hi = std::max(hi, h);
+                        }
+                    }
+                    if (!(hi > lo)) continue;
+                    // A slice of the prism every wall of which is backed by the part.
+                    constexpr int kSlices = 36;
+                    for (int k = 0; k < kSlices; ++k) {
+                        const bool held = std::all_of(stations.begin(), stations.end(),
+                            [&](const auto& wall) {
+                                int in_slice = 0;
+                                for (const auto& [h, supported] : wall) {
+                                    if (std::min(kSlices - 1,
+                                                 int((h - lo) / (hi - lo) * kSlices)) != k)
+                                        continue;
+                                    if (!supported) return false;
+                                    ++in_slice;
+                                }
+                                return in_slice > 0;
+                            });
+                        if (held) return true;
+                    }
+                }
+                return false;
+            };
             if (1.0 - frac > overhang_tol && over_area > std::max(0.25, 1e-6 * diag * diag) &&
-                !sup_pts.empty()) {
+                !sup_pts.empty() && !embedded()) {
                 double cx = 0, cy = 0, cz = 0, reach = 0.0;
                 Bnd_Box region;
                 for (const gp_Pnt& p : un_pts) {

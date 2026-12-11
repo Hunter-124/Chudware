@@ -41,7 +41,8 @@ _MESH_GRANT_LIMIT = 8192
 _mesh_grants_lock = threading.Lock()
 _mesh_grants: OrderedDict[tuple[str, str], tuple[float, Path | None, str]] = OrderedDict()
 _DOC_EVENTS = frozenset({"doc.opened", "doc.changed", "doc.presented", "doc.closed",
-                         "doc.lease_change", "doc.studies_changed", "doc.history_cleared"})
+                         "doc.lease_change", "doc.studies_changed", "doc.history_cleared",
+                         "doc.changed.notice", "doc.cache_refreshed", "doc.disk_conflict"})
 _ACTOR_EVENTS = frozenset({"agent.event", "agent.message", "agent.tool_call", "agent.context",
                           "agent.question", "agent.answer", "agent.steer", "agent.provider_usage",
                           "agent.session", "agent.spawn", "agent.model_assignment",
@@ -317,6 +318,8 @@ async def engine_ws(ws: WebSocket):
                 try:
                     raw = await reader.readline()
                 except (ValueError, asyncio.LimitOverrunError):
+                    log.warning("cell %s sent a reply over %d bytes", principal.cell_id,
+                                settings.ws_max_message_bytes)
                     await ws.close(code=1009, reason="invalid cell reply")
                     return
                 if not raw:
@@ -363,6 +366,10 @@ async def engine_ws(ws: WebSocket):
             if task.cancelled():
                 continue
             error = task.exception()
+            log.info("engine bridge closed for cell %s by the %s (%s)", principal.cell_id,
+                     "browser" if task is tasks[0] else "cell",
+                     f"{type(error).__name__} {getattr(error, 'code', '')}".strip()
+                     if error else "closed")
             if error and not isinstance(error, (WebSocketDisconnect, ConnectionError, RuntimeError)):
                 log.warning("engine bridge ended for cell %s", principal.cell_id)
     finally:

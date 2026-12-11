@@ -1674,8 +1674,15 @@ def test_explicit_presentation_tracks_live_document_without_edit_custody(scratch
                               "revision": 1, "presented": True}
         events = _events(viewer, "doc.presented")
         assert [e["data"] for e in events] == [
-            {"doc_id": doc, "name": "presentation", "revision": 1}
+            {"doc_id": doc, "name": "presentation", "revision": 1, "path": str(path)}
         ] * 2
+        # A save tells every observer which file it went to, so the part can be inserted
+        # into an assembly from a tab that only mirrors it.
+        assert owner.call("doc_save", {"doc_id": doc}).get("_is_error") is None
+        saves = [e["data"] for e in _events(viewer, "doc.changed.notice")
+                 if e["data"]["method"] == "doc_save"]
+        assert [e["path"] for e in saves] == [str(path)]
+        before = path.read_bytes()
         assert row(doc)["presented"] is True
         assert row(hidden)["presented"] is False
         assert path.read_bytes() == before

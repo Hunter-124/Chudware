@@ -756,10 +756,35 @@ def lease_documents(rows: list) -> None:
             lease_document(str(row["doc_id"]))
 
 
+#: Path fields a hosted cell confines (core/hostd/server.cpp cellAdmit) that a document op nests.
+_NESTED_PATH_KEYS = frozenset({"path", "file_path", "source_path", "input_path", "step_path",
+                               "brep_path", "stl_path", "model_path", "image_path"})
+
+
+def _workspace_relative_refs(value: Any, root: str, depth: int = 0, key: str = "") -> Any:
+    """``value`` with the absolute workspace paths nested in it spelled workspace-relative.
+
+    A cell stores file references inside a document (an assembly component's source, an
+    import feature's source_path) relative to the workspace and refuses absolute ones, while
+    the tools resolve every path they are given to an absolute one first.
+    """
+    if isinstance(value, dict):
+        return {k: _workspace_relative_refs(v, root, depth + 1, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_workspace_relative_refs(v, root, depth + 1, key) for v in value]
+    if depth > 1 and key in _NESTED_PATH_KEYS and isinstance(value, str):
+        prefix = root.rstrip("/") + "/"
+        if value.startswith(prefix):
+            return os.path.normpath(value[len(prefix):])
+    return value
+
+
 def call(method: str, params: Optional[dict] = None) -> dict:
     """Dispatch an RPC and record successful authored document changes once."""
-    from services.agent.request_context import owner_key
+    from services.agent.request_context import in_cell, owner_key
     owner = owner_key()
+    if params and in_cell() and os.environ.get("CHUDWARE_FS_ROOT"):
+        params = _workspace_relative_refs(params, os.environ["CHUDWARE_FS_ROOT"])
     args = params or {}
     doc_id = args.get("doc_id")
     mutating = _may_mutate_document(method, args)

@@ -223,14 +223,19 @@ class Proxy:
                     await ws.send_bytes(message)
 
         tasks = [asyncio.create_task(to_upstream()), asyncio.create_task(to_client())]
+        ended: set[asyncio.Task] = set()
         try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            ended, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             self._sockets.get(sid, set()).discard(kill)
             code = upstream.close_code
+            # Whichever side ended first is why a running turn was cut off.
+            log.info("engine socket closed sid=%s by=%s upstream_code=%s reason=%r", sid[:8],
+                     "browser" if tasks[0] in ended else "cell" if tasks[1] in ended else "demo",
+                     code, upstream.close_reason)
             with contextlib.suppress(Exception):
                 await upstream.close()
             if ws.application_state != WebSocketState.DISCONNECTED:

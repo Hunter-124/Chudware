@@ -338,6 +338,20 @@ std::map<std::string, RecoveredInfo> recoveredDocs;
 // Obligations cover active and parked tabs until the matching mesh commits.
 TessCatchup tessCatchup;
 
+// Files of documents another client saved, until their mirror tab opens.
+std::map<std::string, std::string> pendingPaths;
+
+// A document saved by another client (normally the AI) is a file like any other: its tab
+// must know the path, or Insert Component calls a saved part unsaved.
+void applySavedPath(AppState& st, const std::string& docId, const json& data) {
+    const auto path = data.find("path");
+    if (path == data.end() || !path->is_string() || path->get_ref<const std::string&>().empty())
+        return;
+    const int idx = tabIndexForDoc(st, docId);
+    if (idx < 0) pendingPaths[docId] = path->get<std::string>();
+    else st.docTabs[idx].path = path->get<std::string>();
+}
+
 void applyDirtyMetadata(AppState& st, const std::string& docId, const json& data) {
     if (!data.contains("human_dirty") || !data["human_dirty"].is_boolean()) return;
     const long revision = data.value("revision", -1L);
@@ -529,6 +543,10 @@ bool openMirrorTab(AppState& st, const std::string& docId, const std::string& na
     t.aiHandoff = true;
     auto recovered = recoveredDocs.find(docId);
     if (recovered != recoveredDocs.end()) t.path = recovered->second.path;
+    if (const auto saved = pendingPaths.find(docId); saved != pendingPaths.end()) {
+        if (t.path.empty()) t.path = saved->second;
+        pendingPaths.erase(saved);
+    }
     t.handoffDocId = docId;
     st.docTabs.push_back(std::move(t));
     if (recovered != recoveredDocs.end()) {
@@ -908,6 +926,7 @@ void handleEvent(AppState& st, json evt) {
             focusWanted.insert(docId);
             latestPresented = docId;
             if (tabIndexForDoc(st, docId) < 0) presentedUnopened.insert(docId);
+            applySavedPath(st, docId, d);
             openMirrorTab(st, docId, eventDocName(d));
         }
         return;
@@ -931,6 +950,7 @@ void handleEvent(AppState& st, json evt) {
                         st.dismissedMirrorDocs.count(docId)))
             return;
         applyDirtyMetadata(st, docId, d);
+        if (name == "doc.changed.notice") applySavedPath(st, docId, d);
         if (idx >= 0 && !st.docTabs[idx].path.empty())
             ui::invalidateFeatureTreeNestedDocument(st.docTabs[idx].path);
         // Multi-user authorship: toast when another seat edited this doc.
@@ -1058,6 +1078,7 @@ void handleEvent(AppState& st, json evt) {
         pendingOpen.erase(docId);
         pendingChanged.erase(docId);
         pendingHumanDirty.erase(docId);
+        pendingPaths.erase(docId);
         dirtyEventRevision.erase(docId);
         dirtyEventMetadataRevision.erase(docId);
         reattachPending.erase(docId);
@@ -1173,6 +1194,7 @@ void tryBootstrap(AppState& st, chudware_ipc::EngineClient& c) {
                         pendingOpen[id] = eventDocName(doc);
                     const int ti = tabIndexForDoc(st, id);
                     applyDirtyMetadata(st, id, doc);
+                    if (ti >= 0 || pendingOpen.count(id)) applySavedPath(st, id, doc);
                     if (ti >= 0) reattachPending[id] = doc.value("revision", 0L);
                 }
                 st.addLog("[daemon] bootstrap: " + std::to_string(liveIds.size()) +

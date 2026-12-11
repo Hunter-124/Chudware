@@ -8,7 +8,9 @@ The engine hands a published mesh/field to its callers as one of:
   ``/chudware_p<pid>_<key>``; macOS caps shm names at 31 characters, so there it is
   ``/cwp<pid>_<key>`` or, for a longer key, ``/cwp<pid>_<16-hex digest>``. Only
   ``shm_open`` reaches it on every POSIX system (macOS has no ``/dev/shm``);
-* a plain filesystem path -- the engine's temp-file fallback.
+* a plain filesystem path -- the engine's temp-file fallback, or a hosted cell's private
+  ``<state>/mesh/<hex>.aicm``, which a sandboxed worker does not mount and reads through the
+  daemon's ``aicm_read`` instead.
 
 Every shm object is an 8-byte little-endian payload size followed by the payload.
 The publisher owns the object's lifetime: a reader never unlinks it.
@@ -103,5 +105,27 @@ def read_handoff(handle: str) -> bytes:
         if os.name == "nt":
             return _read_windows_mapping(name)
         return _read_posix_shm(name)
-    with open(handle, "rb") as f:
-        return f.read()
+    try:
+        with open(handle, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        from services.agent.request_context import in_cell
+        if not in_cell():
+            raise
+        return _read_cell_mesh(handle)
+
+
+def _read_cell_mesh(handle: str) -> bytes:
+    import base64
+
+    from services.mcp import core_bridge
+
+    data = bytearray()
+    while True:
+        chunk = core_bridge.call("aicm_read", {"handle": handle, "offset": len(data)})
+        part = base64.b64decode(chunk["data"], validate=True)
+        data += part
+        if len(data) >= chunk["size"]:
+            return bytes(data)
+        if not part:
+            raise ValueError(f"AICM handoff {handle!r} ended at {len(data)} of {chunk['size']} bytes")

@@ -1762,6 +1762,25 @@ TEST_CASE("eval_feature_attachment: floating, overhanging and edge-touching feat
     chudware::doc::doc_close(b.id);
 }
 
+// A post set INTO a plate, flush with its far side, has no seated foot: both its ends are free
+// and only the buried half of its side wall is backed. It is held all round. A post that the
+// plate's rim only half surrounds is not.
+TEST_CASE("eval_feature_attachment: a post sunk through a plate is attached") {
+    const Built b = build("attach_sunk", json::array({
+        box("Plate", 40, 40, 2.5, {0, 0, 0}),
+        cyl("Post", 3, 5, {10, 10, 0}),
+        box("Square", 4, 4, 5, {20, 20, 0}),
+        cyl("Peg", 2, 9, {30, 10, -3}),
+        cyl("Rim", 3, 5, {40, 30, 0}),
+    }));
+    const json res = chudware::doc::doc_eval_feature_attachment(b.id);
+    INFO(res.dump(2));
+    std::set<std::string> flagged;
+    for (const json& f : res.at("flagged")) flagged.insert(f.get<std::string>());
+    CHECK(flagged == std::set<std::string>{fid(b, 4)});
+    chudware::doc::doc_close(b.id);
+}
+
 TEST_CASE("eval_feature_attachment: a part whose ribs all sit on the plate passes") {
     const Built b = build("attach_ok", json::array({
         box("Plate", 40, 40, 4, {0, 0, 0}),

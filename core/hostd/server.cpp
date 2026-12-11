@@ -15,7 +15,10 @@
 #ifdef _WIN32
 #include <process.h>  // _getpid
 #else
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -39,6 +42,23 @@ static void sendConnectionEvent(ClientConn& c, const std::string& line);
 namespace {
 std::mutex cacheSinkMutex;
 Server* cacheSinkServer = nullptr;
+
+std::string base64(const std::string& in) {
+    static constexpr char table[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((in.size() + 2) / 3 * 4);
+    for (std::size_t i = 0; i < in.size(); i += 3) {
+        unsigned value = static_cast<unsigned char>(in[i]) << 16;
+        if (i + 1 < in.size()) value |= static_cast<unsigned char>(in[i + 1]) << 8;
+        if (i + 2 < in.size()) value |= static_cast<unsigned char>(in[i + 2]);
+        out += table[value >> 18];
+        out += table[(value >> 12) & 63];
+        out += i + 1 < in.size() ? table[(value >> 6) & 63] : '=';
+        out += i + 2 < in.size() ? table[value & 63] : '=';
+    }
+    return out;
+}
 
 // A worker manifest must never disclose paths outside the workspace. Resolve
 // symlinks as well as lexical traversal before returning browser-usable paths.
@@ -546,7 +566,13 @@ bool Server::cellAdmit(ClientConn& c, const std::string& method, json& params, j
         }
         return true;
     };
-    if (!paths(params, false, 0)) return fail("cell_refused");
+    if (!paths(params, false, 0)) {
+        error = json{{"code", "cell_refused"},
+                     {"message", "cell_refused: a path in this request is outside the workspace, "
+                                 "or an absolute path nested in document content (use a "
+                                 "workspace-relative one)"}};
+        return false;
+    }
     json context = cellContext(c);
     // Reject a recorded foreign owner before acquiring a worker lane. Unknown
     // handles stay in the requester's own lane, whose persistent actor registry
@@ -1629,6 +1655,55 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
         push["doc_id"] = id;
         push["has_snapshot"] = true;
         return push;
+    }
+
+    // A tenant cell publishes meshes as private files under its state directory, which the
+    // sandboxed workers do not mount. The unguessable 128-bit file name in an aicm_path is the
+    // capability: only a worker that was handed the path can name it. Browsers read meshes
+    // through the gateway's grants instead.
+    if (method == "aicm_read") {
+        const auto fail = [&](const char* code, const char* message) {
+            isError = true;
+            return json{{"code", code}, {"message", message}};
+        };
+        if (!cell_ || c.gateway) return fail("cell_refused", "aicm_read is for cell workers");
+#ifndef _WIN32
+        const auto handle = params.find("handle");
+        const auto at = params.find("offset");
+        const std::string root = cellState_ + "/mesh/";
+        std::string name = handle != params.end() && handle->is_string()
+            ? handle->get<std::string>() : std::string();
+        name = name.rfind(root, 0) == 0 ? name.substr(root.size()) : std::string();
+        if (name.size() != 37 || name.compare(32, 5, ".aicm") != 0 ||
+            name.find_first_not_of("0123456789abcdef") != 32)
+            return fail("invalid_params", "handle must be a mesh path this cell published");
+        const long long offset = at == params.end() ? 0
+            : at->is_number_integer() ? at->get<long long>() : -1;
+        if (offset < 0) return fail("invalid_params", "offset must be a non-negative integer");
+        const int fd = ::open((root + name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        struct stat st {};
+        if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            if (fd >= 0) ::close(fd);
+            return fail("not_found", "this mesh was replaced by a newer one; run the tool again");
+        }
+        constexpr long long kChunk = 4 * 1024 * 1024;
+        const long long size = st.st_size;
+        std::string data(static_cast<std::size_t>(
+            std::clamp(size - offset, 0LL, kChunk)), '\0');
+        std::size_t got = 0;
+        while (got < data.size()) {
+            const ssize_t n = ::pread(fd, data.data() + got, data.size() - got,
+                                      static_cast<off_t>(offset + got));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += static_cast<std::size_t>(n);
+        }
+        ::close(fd);
+        if (got != data.size()) return fail("io_error", "could not read the mesh");
+        return json{{"size", size}, {"offset", offset}, {"data", base64(data)}};
+#else
+        return fail("cell_refused", "tenant cells require POSIX");
+#endif
     }
 
     // List only after migration and automatic AI restoration have completed.

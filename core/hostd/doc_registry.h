@@ -224,6 +224,9 @@ private:
         bool presented = false;
         long presentedSeq = 0;
         std::string name;
+        // File the document is bound to ("" = unsaved). Announced with a save and with a
+        // presentation, so a client mirroring someone else's document knows it is on disk.
+        std::string path;
         // Internal doc: minted with {"internal":true} and deliberately invisible on
         // the wire — the registry NEVER fans out doc.opened/doc.changed/doc.closed
         // (nor lease_change/history_cleared) for it. WHY: the agent preflight advisor

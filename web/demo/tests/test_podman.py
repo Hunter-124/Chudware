@@ -163,6 +163,8 @@ def test_list_labelled_parses_ps_output(tmp_path):
         assert second.port is None and second.started is None and not second.running
         argv = rec.calls[0][0]
         assert argv[:4] == ["podman", "ps", "-a", "--filter"] and f"name=^{NAME_PREFIX}" in argv
+        template = argv[argv.index("--format") + 1]
+        assert '{{.Label "' in template and ".Labels" not in template
         failing = Recorder([(125, "", "boom")])
         with pytest.raises(PodmanError):
             await PodmanRuntime(make_cfg(tmp_path), exec_fn=failing).list_labelled()

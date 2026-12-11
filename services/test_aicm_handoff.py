@@ -131,3 +131,41 @@ def test_missing_windows_mapping_is_not_created():
         with pytest.raises(OSError) as exc:
             handoff.read_handoff(handoff.SHM_URI_PREFIX + quote(name, safe=""))
         assert exc.value.winerror == 2  # ERROR_FILE_NOT_FOUND
+
+
+def test_cell_mesh_is_read_through_the_daemon(monkeypatch, tmp_path):
+    import base64
+
+    from services.agent import request_context
+    from services.mcp import core_bridge
+
+    payload, calls = bytes(range(256)) * 4, []
+
+    def call(method, params):
+        calls.append(method)
+        part = payload[params["offset"]:params["offset"] + 600]
+        return {"size": len(payload), "offset": params["offset"],
+                "data": base64.b64encode(part).decode()}
+
+    monkeypatch.setattr(core_bridge, "call", call)
+    missing = str(tmp_path / ("0" * 32 + ".aicm"))
+    with pytest.raises(FileNotFoundError):
+        handoff.read_handoff(missing)
+    monkeypatch.setattr(request_context, "in_cell", lambda: True)
+    assert handoff.read_handoff(missing) == payload
+    assert calls == ["aicm_read", "aicm_read"]
+
+
+def test_cell_document_references_are_sent_workspace_relative():
+    from services.mcp.core_bridge import _workspace_relative_refs as rel
+
+    sent = {"doc_id": "d", "path": "/work/a.step+", "ops": [
+        {"op": "asm_insert_component", "source": {"path": "/work/case/floor.step+"}},
+        {"op": "asm_insert_component", "source": {"path": "/elsewhere/x.step+"}},
+        {"op": "set_name", "name": "/work/kept"}]}
+    got = rel(sent, "/work")
+    assert got["path"] == "/work/a.step+"
+    assert got["ops"][0]["source"]["path"] == "case/floor.step+"
+    assert got["ops"][1]["source"]["path"] == "/elsewhere/x.step+"
+    assert got["ops"][2]["name"] == "/work/kept"
+    assert sent["ops"][0]["source"]["path"] == "/work/case/floor.step+"

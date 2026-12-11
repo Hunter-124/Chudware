@@ -205,23 +205,23 @@ begin
   HelperPath := ExpandConstant('{app}\chudware-uninstall-helper.exe');
   if not FileExists(HelperPath) then
   begin
-    MsgBox('The signed Chudware uninstall helper is missing. Nothing was removed.', mbError, MB_OK);
+    SuppressibleMsgBox('The signed Chudware uninstall helper is missing. Nothing was removed.', mbError, MB_OK, IDOK);
     Exit;
   end;
   HelperCopy := ExpandConstant('{tmp}\chudware-uninstall-helper.exe');
   if not FileCopy(HelperPath, HelperCopy, False) then
   begin
-    MsgBox('The signed Chudware uninstall helper could not be staged. Nothing was removed.', mbError, MB_OK);
+    SuppressibleMsgBox('The signed Chudware uninstall helper could not be staged. Nothing was removed.', mbError, MB_OK, IDOK);
     Exit;
   end;
   try
     if CompareText(GetSHA256OfFile(HelperCopy), '{#UninstallHelperSha256}') <> 0 then
     begin
-      MsgBox('The signed Chudware uninstall helper was modified. Nothing was removed.', mbError, MB_OK);
+      SuppressibleMsgBox('The signed Chudware uninstall helper was modified. Nothing was removed.', mbError, MB_OK, IDOK);
       Exit;
     end;
   except
-    MsgBox('The signed Chudware uninstall helper could not be verified. Nothing was removed.', mbError, MB_OK);
+    SuppressibleMsgBox('The signed Chudware uninstall helper could not be verified. Nothing was removed.', mbError, MB_OK, IDOK);
     Exit;
   end;
   Started := Exec(HelperCopy,
@@ -229,9 +229,9 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := Started and (ResultCode = 0);
   if not Result then
-    MsgBox(
+    SuppressibleMsgBox(
       'Chudware could not verify or safely remove the signed payload. No unverified path was removed.',
-      mbError, MB_OK);
+      mbError, MB_OK, IDOK);
 end;
 
 [Icons]

@@ -83,6 +83,8 @@ std::wstring registeredRoot() {
     if (RegQueryValueExW(raw, L"InstallLocation", nullptr, &type,
                          reinterpret_cast<BYTE*>(value.data()), &bytes) != ERROR_SUCCESS) return {};
     value.resize(wcsnlen(value.c_str(), value.size()));
+    // Inno Setup records the directory with a trailing backslash but passes {app} without one.
+    while (value.size() > 3 && value.back() == L'\\') value.pop_back();
     return value;
 }
 

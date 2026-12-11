@@ -1,0 +1,139 @@
+# Compile the two Windows Python sidecars from master as a release does, and run them
+# inside the latest release's payload (packaging/smoke_sidecars.py). Publishes nothing.
+name: windows-sidecars
+
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: Release whose engine and other files surround the sidecars
+        required: true
+        default: v0.3.0
+        type: string
+      sidecars:
+        description: "'compile', 'released' to test the payload's own, or the id of a run that compiled them"
+        required: true
+        default: compile
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: windows-sidecars
+
+jobs:
+  compile:
+    name: Compile
+    if: inputs.sidecars == 'compile'
+    runs-on: [self-hosted, chudware-windows]
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Enter the MSVC x64 developer environment
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'No Visual Studio installation with the x64 C++ toolset' }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+          Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } |
+            ForEach-Object { "$($_.Name)=$($_.Value)" } | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Provision the release Python
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP 'release-python'
+          python -m venv --clear $venv
+          $python = Join-Path $venv 'Scripts\python.exe'
+          & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
+          "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Compile the sidecars
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = Join-Path $env:RUNNER_TEMP 'smoke-sidecars'
+          if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          foreach ($name in 'chudware-worker', 'chudware-mcp') {
+            powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
+              -OutputDir $out -CompileOnly $name -Version 0.0.1
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-sidecars
+          path: ${{ runner.temp }}/smoke-sidecars/*.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  run:
+    name: Run
+    needs: compile
+    if: ${{ !cancelled() && needs.compile.result != 'failure' }}
+    runs-on: [self-hosted, chudware-windows]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Unpack the released payload
+        env:
+          TAG: ${{ inputs.payload }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:TAG -notmatch '^v[0-9][0-9A-Za-z.-]*$') { throw "not a release tag: $env:TAG" }
+          $work = Join-Path $env:RUNNER_TEMP 'smoke-payload'
+          if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $name = "Chudware-$($env:TAG.Substring(1))-x86_64.msi"
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG"
+          curl.exe -fsSL --retry 3 -o "$work\SHA256SUMS" "$base/SHA256SUMS"
+          curl.exe -fsSL --retry 3 -o "$work\$name" "$base/$name"
+          $line = Select-String -LiteralPath "$work\SHA256SUMS" -SimpleMatch $name | Select-Object -First 1
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$work\$name").Hash
+          if (-not $line -or $line.Line -notmatch "(?i)^$hash\b") { throw "$name does not match SHA256SUMS" }
+          $msi = Start-Process msiexec -Wait -PassThru -ArgumentList '/a', "`"$work\$name`"", '/qn', "TARGETDIR=`"$work\files`""
+          if ($msi.ExitCode -ne 0) { throw "msiexec failed with $($msi.ExitCode)" }
+          $engine = Get-ChildItem -LiteralPath "$work\files" -Recurse -Filter libchudware.dll | Select-Object -First 1
+          if (-not $engine) { throw 'the payload holds no libchudware.dll' }
+          "PAYLOAD=$($engine.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.sidecars != 'released'
+        with:
+          name: smoke-sidecars
+          path: ${{ runner.temp }}/smoke-download
+          run-id: ${{ inputs.sidecars == 'compile' && github.run_id || inputs.sidecars }}
+          github-token: ${{ github.token }}
+
+      - name: Run the sidecars
+        env:
+          FRESH: ${{ inputs.sidecars != 'released' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:FRESH -eq 'true') {
+            Copy-Item -Path (Join-Path $env:RUNNER_TEMP 'smoke-download\*.exe') -Destination $env:PAYLOAD -Force
+          }
+          Get-Item "$env:PAYLOAD\chudware-worker.exe", "$env:PAYLOAD\chudware-mcp.exe" | Format-Table Name, Length, LastWriteTime
+          python packaging/smoke_sidecars.py --payload $env:PAYLOAD

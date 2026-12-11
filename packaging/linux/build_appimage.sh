@@ -649,6 +649,8 @@ chmod +x "$APPDIR/AppRun"
 stage_desktop_entry "$REPO/packaging/linux/chudware.desktop" "$APPDIR/chudware.desktop" "$VERSION"
 cp "$REPO/assets/logo_icon.png" "$APPDIR/chudware.png"
 cp "$APPDIR/chudware.png" "$APPDIR/.DirIcon"
+release_python "$REPO/packaging/linux/stage_desktop_assets.py" --share "$APPDIR/usr/share" \
+    --version "$VERSION" --date "$(date -u +%F)"
 
 audit_production_payload "$APPDIR"
 REQUEST="$OUT/Chudware-$VERSION-linux-x86_64.payload-signing-request.bin"

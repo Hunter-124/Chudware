@@ -1,11 +1,15 @@
 [Desktop Entry]
 Type=Application
 Name=Chudware
-Comment=Chudware — AI-native parametric CAD
-Exec=chudware %F
+GenericName=Parametric CAD
+Comment=Design parts and assemblies, simulate them and make them
+Exec=chudware %f
 Icon=chudware
-Categories=Graphics;Engineering;
+Categories=Graphics;3DGraphics;Engineering;
+Keywords=CAD;CAM;FEA;3D;model;sketch;assembly;drawing;STEP;
+MimeType=application/vnd.chudware.stepplus;model/step;model/iges;model/stl;model/3mf;
 Terminal=false
+StartupNotify=true
 # Must match the window class set via glfwWindowHintString(GLFW_X11_CLASS_NAME/…) in
 # host/src/app.cpp so the shell binds the live window to this entry (taskbar icon).
 # WM_CLASS is "chudware" (internal plumbing, matches the display brand) — do NOT

@@ -109,6 +109,44 @@ def write_payload_authoring(payload: Path, relative_files: list[str], destinatio
     ET.ElementTree(wix).write(destination, encoding="utf-8", xml_declaration=True)
 
 
+def write_license_rtf(destination: Path) -> Path:
+    """LICENSE as the RTF the installer's license page requires."""
+    text = (REPO / "LICENSE").read_text(encoding="utf-8").strip()
+    text = text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
+    # Keep paragraph breaks, and let the page rewrap the lines inside a paragraph.
+    body = "\\par\\par\n".join(
+        " ".join(paragraph.split()) for paragraph in re.split(r"\n\s*\n", text)
+    )
+    body = "".join(c if ord(c) < 128 else f"\\u{ord(c)}?" for c in body)
+    destination.write_text(
+        "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Segoe UI;}}\\fs18\n" + body + "\\par}\n",
+        encoding="ascii",
+    )
+    return destination
+
+
+def wix_command(wix: str, generated: Path, artifact: Path, version: str) -> list[str]:
+    license_rtf = write_license_rtf(generated.with_name("license.rtf"))
+    return [
+        wix,
+        "build",
+        str(WXS),
+        str(generated),
+        "-ext",
+        "WixToolset.UI.wixext",
+        "-arch",
+        "x64",
+        "-d",
+        f"ProductCode={product_code(version)}",
+        "-d",
+        f"ProductVersion={product_version(version)}",
+        "-d",
+        f"LicenseRtf={license_rtf}",
+        "-o",
+        str(artifact),
+    ]
+
+
 def _find_wix(configured: Path | None) -> str:
     candidates = []
     if configured is not None:
@@ -164,21 +202,9 @@ def build_msi(
         raise RuntimeError(f"refusing to replace existing MSI: {artifact}")
     generated = out / "chudware-payload.generated.wxs"
     write_payload_authoring(payload, relative_files, generated)
-    command = [
-        _find_wix(wix),
-        "build",
-        str(WXS),
-        str(generated),
-        "-arch",
-        "x64",
-        "-d",
-        f"ProductCode={product_code(version)}",
-        "-d",
-        f"ProductVersion={product_version(version)}",
-        "-o",
-        str(artifact),
-    ]
-    subprocess.run(command, cwd=REPO, check=True)
+    subprocess.run(
+        wix_command(_find_wix(wix), generated, artifact, version), cwd=REPO, check=True
+    )
     if not artifact.is_file():
         raise RuntimeError(f"WiX succeeded but did not produce {artifact}")
     try:

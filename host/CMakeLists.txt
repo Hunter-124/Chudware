@@ -491,6 +491,7 @@ if(NOT EMSCRIPTEN)
     set_target_properties(chudware-update-helper PROPERTIES
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    target_sources(chudware-update-helper PRIVATE ../core/hostd/hostd.rc)  # icon only
     chudware_version_resource(chudware-update-helper chudware-update-helper.exe "Chudware update helper")
     add_dependencies(Chudware chudware-update-helper)
   endif()
@@ -676,6 +677,7 @@ if(WIN32)
   set_target_properties(chudware-uninstall-helper PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  target_sources(chudware-uninstall-helper PRIVATE ../core/hostd/hostd.rc)  # icon only
   chudware_version_resource(chudware-uninstall-helper chudware-uninstall-helper.exe "Chudware uninstall helper")
 endif()
 

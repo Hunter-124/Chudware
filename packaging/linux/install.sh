@@ -536,6 +536,34 @@ install_rpm() {
     run_privileged rpm -Uvh --replacepkgs "$ARTIFACT"
 }
 
+# Copies the icons, document type and software-center metadata out of the AppImage
+# into the user's data directory. Cosmetic: a failure here never fails the install.
+install_appimage_assets() {
+    _share="${APPLICATIONS%/applications}"
+    _unpack="$TMP/assets"
+    mkdir -p "$_unpack" || return 0
+    # Releases up to 0.3.0 carry only the icon at the top of the image.
+    for _pattern in 'usr/share/*' chudware.png; do
+        ( cd "$_unpack" && "$1" --appimage-extract "$_pattern" >/dev/null 2>&1 ) || true
+    done
+    _root="$_unpack/squashfs-root"
+    if [ -d "$_root/usr/share/icons" ]; then
+        for _dir in icons mime metainfo; do
+            [ -d "$_root/usr/share/$_dir" ] || continue
+            mkdir -p "$_share/$_dir" && cp -R "$_root/usr/share/$_dir/." "$_share/$_dir/" || true
+        done
+    elif [ -f "$_root/chudware.png" ]; then
+        mkdir -p "$_share/icons/hicolor/256x256/apps" &&
+            cp "$_root/chudware.png" "$_share/icons/hicolor/256x256/apps/$PROGRAM.png" || true
+    fi
+    if have update-mime-database && [ -d "$_share/mime/packages" ]; then
+        update-mime-database "$_share/mime" >/dev/null 2>&1 || true
+    fi
+    if have gtk-update-icon-cache; then
+        gtk-update-icon-cache -q -f -t "$_share/icons/hicolor" 2>/dev/null || true
+    fi
+}
+
 install_appimage() {
     mkdir -p "$PREFIX"
     _target="$PREFIX/$PROGRAM"
@@ -547,18 +575,20 @@ install_appimage() {
     info "installed $_target"
 
     mkdir -p "$APPLICATIONS"
-    # Icon is the freedesktop theme name the .deb and .rpm install into
-    # hicolor; with the AppImage there is no icon on disk, so the launcher
-    # falls back to a generic one rather than showing nothing.
+    install_appimage_assets "$_target"
     cat > "$APPLICATIONS/$PROGRAM.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Chudware
-Comment=Parametric CAD
+GenericName=Parametric CAD
+Comment=Design parts and assemblies, simulate them and make them
 Exec=$_target %f
 Icon=$PROGRAM
 Terminal=false
-Categories=Graphics;Engineering;
+StartupNotify=true
+Categories=Graphics;3DGraphics;Engineering;
+Keywords=CAD;CAM;FEA;3D;model;sketch;assembly;drawing;STEP;
+MimeType=application/vnd.chudware.stepplus;model/step;model/iges;model/stl;model/3mf;
 StartupWMClass=chudware
 DESKTOP
     info "installed $APPLICATIONS/$PROGRAM.desktop"

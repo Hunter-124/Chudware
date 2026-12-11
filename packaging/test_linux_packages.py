@@ -47,6 +47,13 @@ GLIBC_FLOOR = "2.38"
 HOST_SONAME = "libc.so.6"
 BUNDLED_SONAME = "libchudtest.so.1"
 
+# What a software center and a file manager read.
+DESKTOP_ASSETS = (
+    "usr/share/metainfo/com.chudware.Chudware.metainfo.xml",
+    "usr/share/mime/packages/chudware.xml",
+    "usr/share/icons/hicolor/48x48/mimetypes/application-vnd.chudware.stepplus.png",
+)
+
 
 # --------------------------------------------------------------------- synthetic ELF
 
@@ -336,7 +343,30 @@ def test_deb_maintainer_scripts_refresh_the_desktop_caches(deb: Path) -> None:
         body = _control_text(control, name)
         assert "update-desktop-database" in body
         assert "gtk-update-icon-cache" in body
+        assert "update-mime-database" in body
         assert "command -v" in body, "both tools are optional and must be probed first"
+
+
+def test_deb_description_is_well_formed(deb: Path) -> None:
+    control = _control_text(dict(_ar_members(deb))["control.tar.gz"], "control")
+    assert _control_fields(control)["Description"]
+    body = control.split("\nDescription: ", 1)[1].splitlines()[1:]
+    assert body and all(line.startswith(" ") and line.strip() for line in body)
+
+
+def test_metainfo_names_the_release_and_validates(deb: Path, tmp_path: Path) -> None:
+    members = dict(_ar_members(deb))
+    with tarfile.open(fileobj=io.BytesIO(members["data.tar.xz"]), mode="r:xz") as data:
+        extracted = data.extractfile("./" + DESKTOP_ASSETS[0])
+        assert extracted is not None
+        text = extracted.read().decode("utf-8")
+    assert 'version="0.1.0~beta.21"' in text
+    assert f"/releases/tag/v{PRERELEASE}" in text
+    assert "@" not in text.replace("support@", "")
+    if shutil.which("appstreamcli"):
+        target = tmp_path / Path(DESKTOP_ASSETS[0]).name
+        target.write_text(text, encoding="utf-8")
+        subprocess.run(["appstreamcli", "validate", "--no-net", str(target)], check=True)
 
 
 def test_deb_data_layout(deb: Path) -> None:
@@ -351,7 +381,9 @@ def test_deb_data_layout(deb: Path) -> None:
     assert by_name["usr/bin/chudware"].linkname == "../../opt/chudware/AppRun"
     assert "usr/share/applications/chudware.desktop" in names
     assert "usr/share/doc/chudware/copyright" in names
-    for size in (64, 128, 256):
+    for path in DESKTOP_ASSETS:
+        assert path in names
+    for size in (16, 64, 128, 256, 512):
         assert f"usr/share/icons/hicolor/{size}x{size}/apps/chudware.png" in names
     # /opt/chudware is the manifest's territory: nothing may be added there.
     assert not any(
@@ -456,6 +488,15 @@ def _epoch_of(created_at: str) -> int:
 
 
 @rpm_tooling
+def test_rpm_fills_every_field_a_package_manager_shows(built: Path) -> None:
+    package = built / artifact_names.canonical_artifact(PRERELEASE, "linux", "x86_64", "rpm")
+    for tag in ("SUMMARY", "DESCRIPTION", "VENDOR", "PACKAGER", "URL", "BUGURL", "GROUP"):
+        value = _rpm_query(package, "--qf", "%{" + tag + "}").strip()
+        assert value and value not in ("(none)", "Unspecified"), f"{tag} is empty"
+    assert "chudware.com" in _rpm_query(package, "--changelog")
+
+
+@rpm_tooling
 def test_rpm_requires_sonames_and_provides_nothing_bundled(built: Path) -> None:
     package = built / artifact_names.canonical_artifact(PRERELEASE, "linux", "x86_64", "rpm")
     requires = set(_rpm_query(package, "--requires").split())
@@ -478,7 +519,9 @@ def test_rpm_file_list(built: Path) -> None:
     assert "/usr/bin/chudware" in files
     assert "/usr/share/applications/chudware.desktop" in files
     assert "/usr/share/doc/chudware/copyright" in files
-    for size in (64, 128, 256):
+    for path in DESKTOP_ASSETS:
+        assert f"/{path}" in files
+    for size in (16, 64, 128, 256, 512):
         assert f"/usr/share/icons/hicolor/{size}x{size}/apps/chudware.png" in files
 
 

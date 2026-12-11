@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <!--
     PayloadComponents is generated from the FINALIZED signed payload manifest.
     Windows-owned metadata (ARP, shortcuts and registry keypaths) is authored
@@ -23,6 +24,21 @@
         DowngradeErrorMessage="A newer version of Chudware is already installed."
         Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
+    <SummaryInformation
+        Description="Chudware - Parametric CAD with simulation, CAM and an AI copilot"
+        Keywords="CAD, CAM, FEA" />
+
+    <!-- Branding: the Installed Apps entry, and a welcome and license page whose art comes
+         from assets/make_logo.py. msiexec /qn and /qb are unaffected. -->
+    <Icon Id="ChudwareIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)..\..\assets\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ChudwareIcon.ico" />
+    <Property Id="ARPCOMMENTS" Value="Parametric CAD with simulation, CAM and an AI copilot" />
+    <Property Id="ARPCONTACT" Value="support@chudware.com" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Hunter-124/Chudware/releases" />
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(sys.SOURCEFILEDIR)branding\msi-banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(sys.SOURCEFILEDIR)branding\msi-dialog.bmp" />
     <Property Id="ARPURLINFOABOUT" Value="https://chudware.com" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Hunter-124/Chudware/issues" />
 
@@ -46,14 +62,14 @@
               Directory="ProgramMenuFolder"
               Subdirectory="Chudware"
               Name="Chudware"
-              Description="Chudware"
+              Description="Parametric CAD"
               Target="[INSTALLFOLDER]chudware.exe"
               WorkingDirectory="INSTALLFOLDER" />
           <Shortcut
               Id="DesktopShortcut"
               Directory="DesktopFolder"
               Name="Chudware"
-              Description="Chudware"
+              Description="Parametric CAD"
               Target="[INSTALLFOLDER]chudware.exe"
               WorkingDirectory="INSTALLFOLDER" />
           <RemoveFolder
@@ -68,6 +84,27 @@
               Type="integer"
               Value="1"
               KeyPath="yes" />
+        </Component>
+        <!-- The same file types as services/installer/setup_file_assoc.py: .step+ opens in
+             Chudware; the interchange formats only offer it under "Open with". -->
+        <Component Id="FileTypesComponent" Guid="{3E9D3C0B-6E1B-4B7F-9C39-6F3A7C6E54B2}">
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.stepplus" Type="string" Value="Chudware Document" KeyPath="yes" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.stepplus" Name="FriendlyTypeName" Type="string" Value="Chudware Document" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.stepplus\DefaultIcon" Type="string" Value="[INSTALLFOLDER]chudware.exe,1" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.stepplus\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]chudware.exe&quot; &quot;%1&quot;" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.document" Type="string" Value="Chudware Model" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.document" Name="FriendlyTypeName" Type="string" Value="Chudware Model" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.document\DefaultIcon" Type="string" Value="[INSTALLFOLDER]chudware.exe,1" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\Chudware.document\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]chudware.exe&quot; &quot;%1&quot;" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.step+" Type="string" Value="Chudware.stepplus" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.step+\OpenWithProgids" Name="Chudware.stepplus" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.step\OpenWithProgids" Name="Chudware.document" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.stp\OpenWithProgids" Name="Chudware.document" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.iges\OpenWithProgids" Name="Chudware.document" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.igs\OpenWithProgids" Name="Chudware.document" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.brep\OpenWithProgids" Name="Chudware.document" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.stl\OpenWithProgids" Name="Chudware.document" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.3mf\OpenWithProgids" Name="Chudware.document" Type="string" Value="" />
         </Component>
         <Component
             Id="NoUpdateCheckComponent"
@@ -95,6 +132,7 @@
     <Feature Id="ChudwareFeature" Title="Chudware" Level="1">
       <ComponentGroupRef Id="PayloadComponents" />
       <ComponentRef Id="ShortcutComponent" />
+      <ComponentRef Id="FileTypesComponent" />
       <ComponentRef Id="NoUpdateCheckComponent" />
     </Feature>
   </Package>

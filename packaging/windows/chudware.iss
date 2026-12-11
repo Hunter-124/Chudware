@@ -80,6 +80,8 @@ AppPublisher=Chudware contributors
 AppPublisherURL=https://chudware.com
 AppSupportURL=https://github.com/Hunter-124/Chudware/issues
 AppUpdatesURL=https://github.com/Hunter-124/Chudware/releases
+AppContact=support@chudware.com
+AppComments=Parametric CAD with simulation, CAM and an AI copilot
 AppCopyright=Copyright (c) 2026 Hunter Edmonds and Chudware contributors
 ; The per-user location is deliberate: it avoids elevation/profile substitution and is the
 ; canonical root recorded in HKCU Programs-and-Features. The native uninstall helper requires
@@ -108,6 +110,16 @@ InfoBeforeFile=privacy.txt
 ; Never replayed on an upgrade: the app's own setting is newer.
 UsePreviousTasks=no
 WizardStyle=modern
+DisableWelcomePage=no
+; Branding: the setup program's own icon, the Installed Apps entry, and the wizard art at
+; 100% and 200% scale (assets/make_logo.py).
+SetupIconFile=..\..\assets\app.ico
+UninstallDisplayName=Chudware
+UninstallDisplayIcon={app}\chudware.exe
+WizardImageFile=branding\wizard.bmp,branding\wizard-2x.bmp
+WizardSmallImageFile=branding\wizard-small.bmp,branding\wizard-small-2x.bmp
+; Refresh Explorer once the [Registry] file types are written.
+ChangesAssociations=yes
 ; Ask Windows Restart Manager to close apps holding files under {app} before uninstall.
 ; Release staging rejects PDBs/source, and the protected sidecars below are explicit so ISCC
 ; fails closed if any compiled output is missing.
@@ -141,7 +153,31 @@ Source: "{#PayloadDir}\{#AdvisorPackage}\ood.json"; DestDir: "{app}\{#AdvisorPac
 #endif
 
 
+; The same file types as services/installer/setup_file_assoc.py: .step+ opens in Chudware,
+; and the interchange formats offer it under "Open with" without taking over their default.
+; ",1" is chudware.exe's document icon.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\Chudware.stepplus"; ValueType: string; ValueData: "Chudware Document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Chudware.stepplus"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Chudware Document"
+Root: HKCU; Subkey: "Software\Classes\Chudware.stepplus\DefaultIcon"; ValueType: string; ValueData: "{app}\chudware.exe,1"
+Root: HKCU; Subkey: "Software\Classes\Chudware.stepplus\shell\open\command"; ValueType: string; ValueData: """{app}\chudware.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\Chudware.document"; ValueType: string; ValueData: "Chudware Model"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Chudware.document"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Chudware Model"
+Root: HKCU; Subkey: "Software\Classes\Chudware.document\DefaultIcon"; ValueType: string; ValueData: "{app}\chudware.exe,1"
+Root: HKCU; Subkey: "Software\Classes\Chudware.document\shell\open\command"; ValueType: string; ValueData: """{app}\chudware.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\.step+"; ValueType: string; ValueData: "Chudware.stepplus"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.step+\OpenWithProgids"; ValueType: string; ValueName: "Chudware.stepplus"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.step\OpenWithProgids"; ValueType: string; ValueName: "Chudware.document"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.stp\OpenWithProgids"; ValueType: string; ValueName: "Chudware.document"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.iges\OpenWithProgids"; ValueType: string; ValueName: "Chudware.document"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.igs\OpenWithProgids"; ValueType: string; ValueName: "Chudware.document"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.brep\OpenWithProgids"; ValueType: string; ValueName: "Chudware.document"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.stl\OpenWithProgids"; ValueType: string; ValueName: "Chudware.document"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.3mf\OpenWithProgids"; ValueType: string; ValueName: "Chudware.document"; Flags: uninsdeletevalue
+
 [Tasks]
+; Unchecked so a silent in-app update never brings back a shortcut the user deleted.
+Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Name: noupdatecheck; Description: "Do not check GitHub for new versions automatically"; Flags: unchecked
 
 [Code]
@@ -199,5 +235,10 @@ begin
 end;
 
 [Icons]
-Name: "{group}\Chudware"; Filename: "{app}\chudware.exe"
+Name: "{group}\Chudware"; Filename: "{app}\chudware.exe"; Comment: "Parametric CAD"
+Name: "{autodesktop}\Chudware"; Filename: "{app}\chudware.exe"; Comment: "Parametric CAD"; Tasks: desktopicon
 Name: "{group}\Uninstall Chudware"; Filename: "{uninstallexe}"
+
+[Run]
+; skipifsilent: the in-app updater starts Chudware itself.
+Filename: "{app}\chudware.exe"; Description: "{cm:LaunchProgram,Chudware}"; Flags: nowait postinstall skipifsilent

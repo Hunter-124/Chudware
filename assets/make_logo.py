@@ -301,9 +301,42 @@ def make_icon_set(out_dir):
     consumers that were resampling one PNG — the GLFW window icon and the Linux hicolor theme.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    for px in ICON_SIZES:
+    for px in [512, *ICON_SIZES]:  # 512: software centers and HiDPI launchers
         make_tile(px).save(out_dir / f"{px}.png")
     return out_dir
+
+
+def make_installer_art(out_dir):
+    """Wizard art for the Windows installers (Inno Setup and MSI), as the 24-bit BMPs both
+    toolchains accept. Regions the toolchain prints text over stay white."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def panel(w, h):
+        img = _vgrad((w, h), TILE_TOP, TILE_BOT).convert("RGBA")
+        mark = w * SS
+        art = Image.new("RGBA", (mark, mark), (0, 0, 0, 0))
+        draw_mark(art, mark / 2, mark / 2, mark * 0.34)
+        img.alpha_composite(art.resize((w, w), Image.LANCZOS), (0, int(h * 0.16)))
+        font = ImageFont.truetype(str(FONT_BOLD), int(w * 0.17))
+        ImageDraw.Draw(img).text((w / 2, h * 0.75), "Chudware", font=font, fill=WHITE, anchor="mm")
+        return img
+
+    def on_white(size, *layers):
+        img = Image.new("RGBA", size, (255, 255, 255, 255))
+        for layer, at in layers:
+            img.alpha_composite(layer, at)
+        return img
+
+    art = {
+        "wizard": panel(164, 314),
+        "wizard-2x": panel(328, 628),
+        "wizard-small": on_white((55, 55), (make_tile(48), (3, 3))),
+        "wizard-small-2x": on_white((110, 110), (make_tile(96), (7, 7))),
+        "msi-banner": on_white((493, 58), (make_tile(48), (440, 5))),
+        "msi-dialog": on_white((493, 312), (panel(164, 312), (0, 0))),
+    }
+    for name, img in art.items():
+        img.convert("RGB").save(out_dir / f"{name}.bmp")
 
 
 def main():
@@ -314,6 +347,7 @@ def main():
     make_ico(HERE / "app.ico")
     make_doc_tile(256).save(HERE / "doc_icon.png")
     make_ico(HERE / "doc.ico", maker=make_doc_tile)
+    make_installer_art(HERE.parent / "packaging" / "windows" / "branding")
     print("wrote logo_icon.png, appicon/{%s}.png, logo_wordmark.png, logo_wordmark_dark.png,"
           " app.ico, doc_icon.png, doc.ico to %s"
           % (",".join(str(s) for s in ICON_SIZES), HERE))

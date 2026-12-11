@@ -174,6 +174,7 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
     $bytecode = @(& $Python -I (Join-Path $Root "packaging/nuitka_bytecode_flags.py") (Join-Path $work "metadata"))
     if ($LASTEXITCODE -ne 0 -or $bytecode.Count -eq 0) { throw "could not list third-party packages for bytecode mode" }
     $productVersion = ($Version -split "-")[0] + ".0"
+    $description = @{ "chudware-worker" = "Chudware services"; "chudware-mcp" = "Chudware MCP server" }[$Name]
     $arguments = @(
         "-m", "nuitka", "--mode=onefile", "--remove-output",
         "--assume-yes-for-downloads",
@@ -181,8 +182,9 @@ function Build-PythonSidecar([string]$Module, [string]$Name) {
         "--output-dir=$work", "--output-filename=$Name.exe",
         "--nofollow-import-to=*.tests", "--nofollow-import-to=*.test_*",
         "--product-name=Chudware", "--company-name=Chudware contributors",
-        "--file-description=Chudware $Name", "--product-version=$productVersion",
+        "--file-description=$description", "--product-version=$productVersion",
         "--file-version=$productVersion",
+        "--windows-icon-from-ico=$(Join-Path $Root 'assets\app.ico')",
         "--copyright=Copyright (c) 2026 Hunter Edmonds and Chudware contributors"
     ) + $includes + $bytecode + @($isolatedEntry)
     Push-Location $Root

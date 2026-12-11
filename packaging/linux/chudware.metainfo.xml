@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: what Discover, GNOME Software and other software centers show
+     for an installed Chudware. stage_desktop_assets.py fills in the release. -->
+<component type="desktop-application">
+  <id>com.chudware.Chudware</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Chudware</name>
+  <summary>Parametric CAD with simulation, CAM and an AI copilot</summary>
+  <developer id="com.chudware">
+    <name>Chudware contributors</name>
+  </developer>
+  <description>
+    <p>
+      Chudware is a parametric CAD application for designing parts and assemblies, checking
+      that they hold up, and getting them made. Everything is a feature in an editable
+      history, so changing a dimension rebuilds the model.
+    </p>
+    <ul>
+      <li>Sketches with relations and driving dimensions, solid features, sheet metal, weldments and surfaces</li>
+      <li>Assemblies with mates, motion studies, interference checks, exploded views and drawing sheets</li>
+      <li>Structural FEA, topology optimization, CFD and piping networks</li>
+      <li>CAM toolpaths, printability checks and KiCad electronics projects</li>
+      <li>STEP, IGES, STL, 3MF and DXF/DWG import and export</li>
+      <li>An AI copilot and an MCP server that drive the same tools you do</li>
+    </ul>
+    <p>Documents stay on your computer. No account is needed and no telemetry is sent.</p>
+  </description>
+  <launchable type="desktop-id">chudware.desktop</launchable>
+  <icon type="stock">chudware</icon>
+  <categories>
+    <category>Graphics</category>
+    <category>3DGraphics</category>
+    <category>Engineering</category>
+  </categories>
+  <keywords>
+    <keyword>CAD</keyword>
+    <keyword>CAM</keyword>
+    <keyword>FEA</keyword>
+    <keyword>3D modeling</keyword>
+    <keyword>STEP</keyword>
+  </keywords>
+  <url type="homepage">https://chudware.com/</url>
+  <url type="help">https://chudware.com/docs/</url>
+  <url type="bugtracker">https://github.com/Hunter-124/Chudware/issues</url>
+  <url type="contact">https://chudware.com/contact/</url>
+  <url type="vcs-browser">https://github.com/Hunter-124/Chudware</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#c9f2ea</color>
+    <color type="primary" scheme_preference="dark">#10443f</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Parametric modeling with an editable feature history</caption>
+      <image type="source" width="1600" height="900">https://chudware.com/images/modeling.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Static stress study with von Mises results</caption>
+      <image type="source" width="1600" height="900">https://chudware.com/images/fea.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>CAM toolpath simulation</caption>
+      <image type="source" width="1600" height="900">https://chudware.com/images/cam.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>chudware</binary>
+    <mediatype>application/vnd.chudware.stepplus</mediatype>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@" type="@TYPE@">
+      <url type="details">https://github.com/Hunter-124/Chudware/releases/tag/v@RAW_VERSION@</url>
+    </release>
+  </releases>
+</component>

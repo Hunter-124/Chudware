@@ -9,8 +9,8 @@
 # records path + size + sha256 + mode for every file and rejects extra files, missing
 # files and symlinks, which is why nothing is added, removed, renamed or stripped
 # inside /opt/chudware. Everything a distro package owes the desktop — the
-# /usr/bin/chudware launcher symlink, the .desktop entry, the hicolor icons, the
-# copyright file — lives OUTSIDE that directory for exactly that reason.
+# /usr/bin/chudware launcher symlink, the .desktop entry, the icons, the MIME type, the
+# AppStream metadata, the copyright file — lives OUTSIDE that directory for exactly that reason.
 #
 # Filenames and the deb/rpm version fields come from packaging/artifact_names.py, the
 # single source of release file names; this script must never hand-format a name.
@@ -45,6 +45,24 @@ PYTHON="${CHUDWARE_PACKAGING_PYTHON:-python3}"
 # build wall clock and ~640 MB of compressor memory for a low single-digit size win.
 DEB_XZ_LEVEL=6
 TAR_ZSTD_LEVEL=19
+
+# What the package managers show. The AppStream copy is packaging/linux/chudware.metainfo.xml.
+SUMMARY="Parametric CAD with simulation, CAM and an AI copilot"
+PUBLISHER="Chudware contributors"
+CONTACT="$PUBLISHER <support@chudware.com>"
+HOMEPAGE="https://chudware.com/"
+DESCRIPTION="Chudware is a parametric CAD application for designing parts and assemblies,
+checking that they hold up, and getting them made. Everything is a feature in
+an editable history, so changing a dimension rebuilds the model.
+
+It covers sketching, solid, sheet metal, weldment and surface modeling,
+assemblies and drawings, structural FEA, topology optimization and CFD, CAM
+toolpaths, and KiCad electronics projects. STEP, IGES, STL, 3MF and DXF/DWG
+files import and export.
+
+A built-in AI copilot and an MCP server drive the same tools you do, using the
+AI provider you choose. Documents stay on your computer: no account is needed
+and no telemetry is sent."
 
 APPDIR=""
 OUT=""
@@ -161,10 +179,10 @@ import os
 import shutil
 import stat
 import sys
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 PAYLOAD_PREFIX = "opt/chudware"
-ICON_SIZES = (64, 128, 256)
 
 # Debian has no soname-level dependency resolution the way rpm does, so an unbundled
 # soname has to be named as a package. This table covers the AppImage excludelist (the
@@ -546,7 +564,7 @@ def _copyright(license_path: Path) -> str:
     return (
         "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
         "Upstream-Name: Chudware\n"
-        "Upstream-Contact: Chudware contributors <167375961+Hunter-124@users.noreply.github.com>\n"
+        "Upstream-Contact: Chudware contributors <support@chudware.com>\n"
         "Source: https://github.com/Hunter-124/Chudware\n"
         "Comment: Bundled third-party components and their licenses are listed in\n"
         " /opt/chudware/THIRD_PARTY_NOTICES.md.\n"
@@ -586,22 +604,11 @@ def command_stage(args: argparse.Namespace) -> int:
     entry.write_text(_desktop_entry(payload / "chudware.desktop", args.version), encoding="utf-8")
     os.chmod(entry, 0o644)
 
-    icon_set = Path(args.icon_set) if args.icon_set else None
-    fallback = payload / "chudware.png"
-    for size in ICON_SIZES:
-        target_dir = root / f"usr/share/icons/hicolor/{size}x{size}/apps"
-        target_dir.mkdir(parents=True, exist_ok=True)
-        source = icon_set / f"{size}.png" if icon_set else None
-        if source is None or not source.is_file():
-            # assets/appicon carries art drawn natively at each size; without it the
-            # 256 master is the only honest option (resampling here would make the
-            # output depend on whatever Pillow the build host happens to have).
-            if not fallback.is_file():
-                raise SystemExit("error: no icon available: neither the icon set nor the AppDir icon exists")
-            source = fallback
-        target = target_dir / "chudware.png"
-        shutil.copyfile(source, target)
-        os.chmod(target, 0o644)
+    sys.path.insert(0, str(Path(args.repo) / "packaging/linux"))
+    from stage_desktop_assets import stage as stage_desktop_assets
+
+    released = datetime.fromtimestamp(int(args.epoch), timezone.utc).strftime("%Y-%m-%d")
+    stage_desktop_assets(root / "usr/share", args.version, released)
 
     docs = root / "usr/share/doc/chudware"
     docs.mkdir(parents=True, exist_ok=True)
@@ -776,7 +783,7 @@ def main() -> int:
     stage.add_argument("--version", required=True)
     stage.add_argument("--epoch", required=True)
     stage.add_argument("--license", required=True)
-    stage.add_argument("--icon-set")
+    stage.add_argument("--repo", required=True)
     stage.set_defaults(handler=command_stage)
 
     deps = sub.add_parser("deps")
@@ -812,11 +819,8 @@ pkgtool() { "$PYTHON" "$PKGTOOL" "$@"; }
 ROOT="$WORK/root"
 PAYLOAD_PREFIX_LITERAL="opt/chudware"
 echo "==> staging /opt/chudware + desktop integration from $APPDIR"
-# assets/appicon carries the tesseract mark drawn natively at each size; pass it when
-# it exists and let the stager fall back to the AppDir's 256 master when it does not.
 STAGE_ARGS=(--appdir "$APPDIR" --root "$ROOT" --version "$VERSION"
-            --epoch "$SOURCE_DATE_EPOCH" --license "$REPO/LICENSE")
-[ -d "$REPO/assets/appicon" ] && STAGE_ARGS+=(--icon-set "$REPO/assets/appicon")
+            --epoch "$SOURCE_DATE_EPOCH" --license "$REPO/LICENSE" --repo "$REPO")
 STAGE_META="$(pkgtool stage "${STAGE_ARGS[@]}")"
 INSTALLED_SIZE_KIB="$("$PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1])["installed_size_kib"])' "$STAGE_META")"
 echo "==> staged tree: ${INSTALLED_SIZE_KIB} KiB installed"
@@ -882,20 +886,15 @@ build_deb() {
         printf 'Package: chudware\n'
         printf 'Version: %s\n' "$debver"
         printf 'Architecture: amd64\n'
-        printf 'Maintainer: Chudware contributors <167375961+Hunter-124@users.noreply.github.com>\n'
+        printf 'Maintainer: %s\n' "$CONTACT"
         printf 'Installed-Size: %s\n' "$INSTALLED_SIZE_KIB"
         printf 'Depends: %s\n' "$DEB_DEPENDS"
         printf 'Section: graphics\n'
         printf 'Priority: optional\n'
-        printf 'Homepage: https://chudware.com/\n'
-        printf 'Description: AI-native parametric CAD\n'
-        printf ' Chudware is a parametric CAD application with an integrated modelling\n'
-        printf ' engine, assembly and drawing workspaces, simulation, CAM and an AI\n'
-        printf ' assistant that drives the same tools a person does.\n'
-        printf ' .\n'
-        printf ' The application payload is installed under /opt/chudware and is covered by\n'
-        printf ' a signed manifest that it verifies at startup. Chudware is released under\n'
-        printf ' the MIT License; see /usr/share/doc/chudware/copyright.\n'
+        printf 'Homepage: %s\n' "$HOMEPAGE"
+        printf 'Description: %s\n' "$SUMMARY"
+        # Continuation lines start with a space; a blank line is spelled " .".
+        printf '%s\n' "$DESCRIPTION" | sed -e 's/^$/./' -e 's/^/ /'
     } > "$control/control"
 
     pkgtool md5sums --root "$ROOT" > "$control/md5sums"
@@ -906,6 +905,9 @@ set -e
 if [ "$1" = configure ]; then
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v update-mime-database >/dev/null 2>&1; then
+        update-mime-database /usr/share/mime >/dev/null 2>&1 || true
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
@@ -919,6 +921,9 @@ set -e
 if [ "$1" = remove ] || [ "$1" = purge ]; then
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v update-mime-database >/dev/null 2>&1; then
+        update-mime-database /usr/share/mime >/dev/null 2>&1 || true
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
@@ -995,9 +1000,13 @@ build_rpm() {
         printf 'Name:           chudware\n'
         printf 'Version:        %s\n' "$rpmver"
         printf 'Release:        %s\n' "$rpmrel"
-        printf 'Summary:        AI-native parametric CAD\n'
+        printf 'Summary:        %s\n' "$SUMMARY"
         printf 'License:        MIT\n'
-        printf 'URL:            https://github.com/Hunter-124/Chudware\n'
+        printf 'URL:            %s\n' "$HOMEPAGE"
+        printf 'BugURL:         https://github.com/Hunter-124/Chudware/issues\n'
+        printf 'Vendor:         %s\n' "$PUBLISHER"
+        printf 'Packager:       %s\n' "$CONTACT"
+        printf 'Group:          Applications/Engineering\n'
         printf 'BuildArch:      x86_64\n'
         # Explicit sonames instead of generated dependencies: the automatic generator
         # would also emit Requires for the ~130 libraries bundled under /opt/chudware
@@ -1010,13 +1019,7 @@ build_rpm() {
         done
         printf '\n'
         printf '%%description\n'
-        printf 'Chudware is a parametric CAD application with an integrated modelling engine,\n'
-        printf 'assembly and drawing workspaces, simulation, CAM and an AI assistant that drives\n'
-        printf 'the same tools a person does.\n'
-        printf '\n'
-        printf 'The application payload is installed under /opt/chudware and is covered by a\n'
-        printf 'signed manifest that it verifies at startup. Chudware is released under the MIT\n'
-        printf 'License; see %%{_docdir}/chudware/copyright.\n'
+        printf '%s\n' "$DESCRIPTION"
         printf '\n'
         printf '%%install\n'
         # Hardlink rather than copy: the staged tree is hundreds of megabytes and rpm
@@ -1029,11 +1032,17 @@ build_rpm() {
         printf '%%{_bindir}/chudware\n'
         printf '%%{_datadir}/applications/chudware.desktop\n'
         printf '%%{_datadir}/icons/hicolor/*/apps/chudware.png\n'
+        printf '%%{_datadir}/icons/hicolor/*/mimetypes/application-vnd.chudware.stepplus.png\n'
+        printf '%%{_datadir}/metainfo/com.chudware.Chudware.metainfo.xml\n'
+        printf '%%{_datadir}/mime/packages/chudware.xml\n'
         printf '%%{_docdir}/chudware/copyright\n'
         printf '\n'
         printf '%%post\n'
         printf 'if command -v update-desktop-database >/dev/null 2>&1; then\n'
         printf '    update-desktop-database -q %%{_datadir}/applications || :\n'
+        printf 'fi\n'
+        printf 'if command -v update-mime-database >/dev/null 2>&1; then\n'
+        printf '    update-mime-database %%{_datadir}/mime >/dev/null 2>&1 || :\n'
         printf 'fi\n'
         printf 'if command -v gtk-update-icon-cache >/dev/null 2>&1; then\n'
         printf '    gtk-update-icon-cache -q -f -t %%{_datadir}/icons/hicolor || :\n'
@@ -1044,10 +1053,19 @@ build_rpm() {
         printf '    if command -v update-desktop-database >/dev/null 2>&1; then\n'
         printf '        update-desktop-database -q %%{_datadir}/applications || :\n'
         printf '    fi\n'
+        printf '    if command -v update-mime-database >/dev/null 2>&1; then\n'
+        printf '        update-mime-database %%{_datadir}/mime >/dev/null 2>&1 || :\n'
+        printf '    fi\n'
         printf '    if command -v gtk-update-icon-cache >/dev/null 2>&1; then\n'
         printf '        gtk-update-icon-cache -q -f -t %%{_datadir}/icons/hicolor || :\n'
         printf '    fi\n'
         printf 'fi\n'
+        printf '\n'
+        printf '%%changelog\n'
+        printf '* %s %s - %s-%s\n' "$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH" '+%a %b %d %Y')" \
+            "$CONTACT" "$rpmver" "$rpmrel"
+        printf -- '- Chudware %s: https://github.com/Hunter-124/Chudware/releases/tag/v%s\n' \
+            "$VERSION" "$VERSION"
     } > "$spec"
 
     rpmbuild -bb "$spec" \

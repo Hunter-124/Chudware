@@ -33,6 +33,14 @@ from the same generated version header.
   `%LOCALAPPDATA%\Programs\Chudware` as a byte-for-byte copy of the verified payload, and on
   uninstall runs the hash-checked native `chudware-uninstall-helper.exe`. It does **not** run
   `install.ps1` or any Python provisioning.
+- **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
+  `services/installer/build_msi.py`. Needs WiX 5 and its UI extension:
+  `wix extension add --global WixToolset.UI.wixext/5.0.2`.
+- **Branding** — both installers use `assets/app.ico` and the wizard art in
+  `packaging/windows/branding/`, which `assets/make_logo.py` draws, and register the file
+  types listed in `services/installer/setup_file_assoc.py`.
+  `packaging/windows/smoke_installers.py` compiles both around a stub payload; the
+  `windows-gate` workflow runs it on every push.
 - **Developer path (not used by the packaged installer)** — `services/installer/install.ps1`
   provisions a managed Python venv from an unpacked payload that carries a reviewed offline
   wheelhouse and `vendor/python/RUNTIME_WHEELS.lock` (produced by a maintainer with

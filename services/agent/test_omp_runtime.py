@@ -325,3 +325,64 @@ def test_setup_reports_progress_from_the_moment_it_starts_and_always_settles(run
         omp_runtime._worker.join(timeout=10)
     state = omp_runtime.status()
     assert state["state"] == "outdated" and "Unset CHUDWARE_OMP_BIN" in (state.get("error") or "")
+
+
+def test_a_fresh_install_counts_as_the_update_check(runtime, monkeypatch):
+    payload = b"MZ the official omp build"
+    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+        "version": "19.4.9", "name": "omp", "size": len(payload),
+        "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
+    monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path: "omp 19.4.9")
+    assert omp_runtime._update_due()
+    omp_runtime.install()
+    # No `omp update` re-downloads the build that was just installed.
+    assert not omp_runtime._update_due()
+
+
+def test_sign_in_waits_for_an_install_another_thread_is_running(runtime, monkeypatch):
+    # The agent service's warm-up installs through ensure() on its own thread, not the
+    # setup worker; sign-in must wait for it rather than report omp as not installed.
+    import threading
+
+    def install(*, on_progress=None):
+        time.sleep(1.0)
+        path = _binary(runtime["dir"] / omp_runtime.executable_name())
+        runtime["versions"][str(path.resolve())] = omp_runtime.MIN_VERSION
+        return str(path)
+
+    monkeypatch.setattr(omp_runtime, "install", install)
+    monkeypatch.setattr(omp_runtime, "update_in_background", lambda path: None)
+    monkeypatch.setattr(omp_runtime, "start_setup", lambda: omp_runtime.status())
+    warm = threading.Thread(target=omp_runtime.ensure)
+    warm.start()
+    deadline = time.monotonic() + 5
+    while omp_runtime._status.get("state") != "installing" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert omp_runtime.wait_until_usable(poll_seconds=0.05)["state"] == "ready"
+    warm.join(timeout=10)
+
+
+def test_prepare_installs_now_and_leaves_no_update_running(runtime, monkeypatch):
+    def install(*, on_progress=None):
+        path = _binary(runtime["dir"] / omp_runtime.executable_name())
+        runtime["versions"][str(path.resolve())] = omp_runtime.MIN_VERSION
+        omp_runtime._record_update(str(path), True, "installed")
+        return str(path)
+
+    monkeypatch.setattr(omp_runtime, "install", install)
+    monkeypatch.setattr(omp_runtime, "update", lambda target: pytest.fail("no update after a fresh install"))
+    assert omp_runtime.prepare()["state"] == "ready"
+    assert omp_runtime._worker is None
+    assert not (runtime["tmp"] / "state" / "runtime.lock").exists()
+    # Already set up: nothing to do, not even an update check.
+    assert omp_runtime.prepare()["state"] == "ready" and omp_runtime._worker is None
+
+
+def test_prepare_reports_an_offline_install_instead_of_raising(runtime, monkeypatch):
+    def unreachable(*, on_progress=None):
+        raise omp_runtime.OmpRuntimeError("Could not reach omp's build service (offline)")
+
+    monkeypatch.setattr(omp_runtime, "install", unreachable)
+    result = omp_runtime.prepare()
+    assert result["state"] == "failed" and "offline" in result["error"]

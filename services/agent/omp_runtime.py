@@ -248,7 +248,10 @@ def wait_until_usable(on_progress: Callable[[str], None] | None = None,
     last = ""
     while True:
         with _state_lock:
-            busy = _worker is not None and _worker.is_alive()
+            # The setup thread, or an ensure() on another thread (the agent service's
+            # warm-up) that is installing or updating right now: both settle the status.
+            busy = ((_worker is not None and _worker.is_alive())
+                    or _status.get("state") in {"installing", "updating"})
         current = status()
         if current["state"] == "ready" or not busy:
             return current
@@ -363,6 +366,9 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
         if parse_version(_run_version(temporary)) is None:
             raise OmpRuntimeError(f"The downloaded omp {build['version']} does not start on this machine")
         os.replace(temporary, destination)
+        # A fresh install is the latest stable build: running ``omp update`` straight
+        # after it only re-downloads, so it counts as this cadence's check.
+        _record_update(str(destination), True, f"installed {build['version']}")
     except (OSError, ValueError) as exc:
         raise OmpRuntimeError(f"Could not install omp ({exc}). {MANUAL_INSTALL}") from exc
     finally:
@@ -565,6 +571,28 @@ def _start_worker(target: Callable[[], None]) -> None:
             return
         _worker = threading.Thread(target=target, name="chudware-omp-runtime", daemon=True)
         _worker.start()
+
+
+def prepare() -> dict[str, Any]:
+    """Install or update omp now and wait for it: the installer's first-use setup.
+
+    Runs in a short-lived process, so it starts no background ``omp update`` that the
+    process exit would cut off; a working install is left alone. Returns the final
+    :func:`status`; a failure is reported there, never raised, since the app installs
+    omp itself on first use when the installer could not.
+    """
+    if _in_cell():
+        return status()
+    current = status()
+    if current["state"] != "ready":
+        try:
+            # A fresh install records its own update check and an outdated one is
+            # updated in place, so ensure() starts no background update here.
+            ensure(install_missing=True)
+        except OmpRuntimeError as exc:
+            return {"state": "failed", "error": str(exc)}
+        current = status()
+    return current
 
 
 # --------------------------------------------------------------------------- CLI

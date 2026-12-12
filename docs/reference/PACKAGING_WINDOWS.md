@@ -32,7 +32,13 @@ from the same generated version header.
 - **`packaging/windows/chudware.iss`** — presents the MIT `LICENSE`, installs per-user under
   `%LOCALAPPDATA%\Programs\Chudware` as a byte-for-byte copy of the verified payload, and on
   uninstall runs the hash-checked native `chudware-uninstall-helper.exe`. It does **not** run
-  `install.ps1` or any Python provisioning.
+  `install.ps1` or any Python provisioning. After copying it runs
+  `chudware-worker.exe --module prewarm` (hidden, as the installing user) so the first launch
+  is not where the setup happens: the worker unpacks into its per-build cache, its service
+  modules load, and the copilot runtime (omp) is installed at its official location
+  (`services/agent/omp_runtime.py` `prepare()`). It is best-effort and bounded at 15 minutes;
+  anything it cannot finish, such as an offline omp download, the app still does on first
+  use. The per-machine MSI does not run it: it installs elevated, not as the user.
 - **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
   `services/installer/build_msi.py`. Needs WiX 5 and its UI extension:
   `wix extension add --global WixToolset.UI.wixext/5.0.2`.

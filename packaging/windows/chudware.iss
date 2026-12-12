@@ -181,11 +181,40 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Name: noupdatecheck; Description: "Do not check GitHub for new versions automatically"; Flags: unchecked
 
 [Code]
-// Chudware reads this marker; Help > About > "Check for updates automatically" changes it.
+// First-use setup, done here so the first launch has nothing left to do: the worker
+// sidecar unpacks into its per-build cache, its service modules load (and get their
+// antivirus scan), and the copilot runtime (omp) is installed. Best-effort: whatever
+// this cannot finish (no network, say) the app still does on first use, so a failure
+// is only logged and never fails the install. compiled_entry.py bounds it at 15 min.
+procedure PrepareFirstUse();
+var
+  ResultCode: Integer;
+  OldStyle: TNewProgressBarStyle;
+begin
+  WizardForm.StatusLabel.Caption := 'Getting Chudware ready for its first start. This can take a few minutes...';
+  WizardForm.FilenameLabel.Caption := 'Unpacking the services and setting up the AI copilot';
+  OldStyle := WizardForm.ProgressGauge.Style;
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+  try
+    if not Exec(ExpandConstant('{app}\chudware-worker.exe'), '--module prewarm', ExpandConstant('{app}'),
+                SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('First-use setup could not start: ' + SysErrorMessage(ResultCode))
+    else if ResultCode <> 0 then
+      Log('First-use setup finished with exit code ' + IntToStr(ResultCode) + '; the app completes it on first use')
+    else
+      Log('First-use setup finished');
+  finally
+    WizardForm.ProgressGauge.Style := OldStyle;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   DataDir: String;
 begin
+  if CurStep = ssPostInstall then
+    PrepareFirstUse();
+  // Chudware reads this marker; Help > About > "Check for updates automatically" changes it.
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('noupdatecheck') then
   begin
     DataDir := ExpandConstant('{userappdata}\Chudware');

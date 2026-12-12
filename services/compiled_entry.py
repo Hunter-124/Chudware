@@ -49,6 +49,45 @@ def _locate_engine() -> None:
             os.environ.setdefault("CHUDWARE_LIBCHUDWARE", str(library))
 
 
+#: The installer waits on prewarm; it must finish even when a download stalls.
+_PREWARM_DEADLINE_SECONDS = 15 * 60
+
+
+def _prewarm() -> int:
+    """Do the first-use setup the installer runs, so the first launch has nothing left.
+
+    Starting this sidecar already unpacked it into its per-build cache. Importing the
+    worker's service tables loads (and lets antivirus scan) every module and library the
+    app's workers load at start, and the copilot runtime (omp) is installed or updated
+    now rather than while someone waits to sign in. Best-effort: anything left undone
+    happens on first use as before, so the exit status only reports what happened.
+    """
+    import json
+    import threading
+
+    def give_up() -> None:
+        print(json.dumps({"ok": False, "error": "prewarm timed out"}), flush=True)
+        os._exit(2)
+
+    watchdog = threading.Timer(_PREWARM_DEADLINE_SECONDS, give_up)
+    watchdog.daemon = True
+    watchdog.start()
+    result: dict = {}
+    try:
+        import services.worker_main  # noqa: F401 - imported for its load, not its names
+
+        result["worker"] = "ready"
+    except Exception as exc:  # noqa: BLE001 - reported; the app retries on first use
+        result["worker"] = f"failed: {type(exc).__name__}: {exc}"
+    from services.agent import omp_runtime
+
+    result["omp"] = omp_runtime.prepare()
+    watchdog.cancel()
+    ok = result["worker"] == "ready" and result["omp"].get("state") == "ready"
+    print(json.dumps({"ok": ok, **result}, default=str), flush=True)
+    return 0 if ok else 1
+
+
 def main() -> None:
     # Nuitka's onefile wrapper leaves its pid here. On Windows a child that inherits it is
     # interrupted when that wrapper exits, and simulation jobs outlive the sidecar's turn.
@@ -57,7 +96,7 @@ def main() -> None:
     _prune_stale_extractions()
     parser = argparse.ArgumentParser(description="Start a compiled Chudware service sidecar.")
     parser.add_argument("--module", required=True, choices=(
-        "worker", "mcp", "services.reveng.gaussian_jobs", "services.vision.gaussian_pipeline",
+        "worker", "mcp", "prewarm", "services.reveng.gaussian_jobs", "services.vision.gaussian_pipeline",
         "services.sim.job_worker", "services.mcp.fs_grep_worker", "services.vision.splat_depth",
     ))
     args, remaining = parser.parse_known_args()
@@ -88,6 +127,8 @@ def main() -> None:
         from services.mcp.fs_grep_worker import main as grep
 
         raise SystemExit(grep())
+    if args.module == "prewarm":
+        raise SystemExit(_prewarm())
     if args.module == "worker":
         from services.worker_main import serve
 

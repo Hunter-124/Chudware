@@ -136,3 +136,17 @@ def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
     monkeypatch.setattr(server.os, "execve", lambda *args: calls.append(args))
     server._reexec_with_fast_malloc()
     assert calls == []
+
+
+def test_prewarm_loads_the_worker_and_prepares_omp(monkeypatch, capsys):
+    from services import compiled_entry
+    from services.agent import omp_runtime
+
+    monkeypatch.setattr(omp_runtime, "prepare", lambda: {"state": "ready", "path": "omp"})
+    assert compiled_entry._prewarm() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True, "worker": "ready", "omp": {"state": "ready", "path": "omp"}}
+    # Offline: reported for the installer log, never raised.
+    monkeypatch.setattr(omp_runtime, "prepare", lambda: {"state": "failed", "error": "offline"})
+    assert compiled_entry._prewarm() == 1
+    assert json.loads(capsys.readouterr().out)["omp"]["error"] == "offline"

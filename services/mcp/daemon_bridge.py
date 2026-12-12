@@ -178,6 +178,23 @@ class _PipeIO:
         except (BrokenPipeError, OSError):
             return b""
 
+    def recv_nowait(self, n: int) -> bytes:
+        """recv() that raises BlockingIOError instead of waiting. Bytes the server wrote
+        before it closed are still returned first; then b""."""
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+        peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                         wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD)
+        available = wintypes.DWORD()
+        if not peek(msvcrt.get_osfhandle(self._f.fileno()), None, 0, None,
+                    ctypes.byref(available), None):
+            return b""  # ERROR_BROKEN_PIPE: closed and drained
+        if not available.value:
+            raise BlockingIOError
+        return self.recv(min(n, available.value))
+
     def close(self) -> None:
         try:
             self._f.close()
@@ -805,15 +822,19 @@ class DaemonClient:
         this client had nothing attached and nothing in flight, so reconnecting loses no
         session state. A close WITHOUT that announcement (crash, kill, hard drain) keeps
         the loud path: the next call reports the lost session and is never replayed.
-        Windows named pipes have no cheap probe and keep the loud path too.
         """
         sock = self._sock
-        if not isinstance(sock, socket.socket):
+        if isinstance(sock, _PipeIO):
+            receive = sock.recv_nowait
+        elif isinstance(sock, socket.socket):
+            def receive(n: int) -> bytes:
+                return sock.recv(n, socket.MSG_DONTWAIT)
+        else:
             return False
         closed = False
         try:
             while True:
-                chunk = sock.recv(65536, socket.MSG_DONTWAIT)
+                chunk = receive(65536)
                 if not chunk:
                     closed = True
                     break

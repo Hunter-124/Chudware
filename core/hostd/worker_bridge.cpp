@@ -2152,7 +2152,9 @@ bool WorkerBridge::fetchControlInfo(std::string& err, const json& ctx) {
 
     json info;
     std::string infoErr;
-    if (!callOnce("worker_control_info", json::object(), info, infoErr, 5000, {}, ctx)) {
+    // Usually the first request after a spawn, so it waits out the worker's start: a packaged
+    // worker needs about 6 s, and minutes when it first has to unpack itself after an update.
+    if (!callOnce("worker_control_info", json::object(), info, infoErr, 120000, {}, ctx)) {
         err = infoErr.empty() ? "worker control information unavailable" : infoErr;
         return false;
     }

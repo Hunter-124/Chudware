@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -50,10 +49,7 @@ def scratch_daemon(monkeypatch):
     pids: list = []
     yield pids
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        daemon_bridge._kill_process(pid)
 
 
 def _pid(c: DaemonClient) -> int:
@@ -61,10 +57,10 @@ def _pid(c: DaemonClient) -> int:
 
 
 def _wait_pid_gone(pid: int, timeout: float = 15.0) -> bool:
-    # _pid_alive treats a zombie as gone (the daemon is our unreaped child).
+    # _process_running treats a zombie as gone (the daemon is our unreaped child).
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not daemon_bridge._pid_alive(pid):
+        if not daemon_bridge._process_running(pid):
             return True
         time.sleep(0.1)
     return False

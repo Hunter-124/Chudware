@@ -1,0 +1,86 @@
+# Set up a hosted Windows runner and build the windows-occt core (no LTO): the service
+# runtime (.venv-mcp, CHUDWARE_PYTHON), the MSVC x64 developer environment, Ninja,
+# ccache with the gate's compiler cache restored, the source junctions and the pinned
+# ONNX Runtime archive. The jobs of windows-gate.yml share it; run it after checkout.
+#
+# Only restores the compiler cache. The job that builds the most saves it, under
+# windows-gate-ccache-<run id>.
+name: Build the Windows core
+description: Provision a hosted Windows runner and build build/windows-occt without LTO.
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+        cache: pip
+        cache-dependency-path: requirements.txt
+
+    - name: Install the service runtime
+      shell: pwsh
+      run: |
+        python -m venv .venv-mcp
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        .venv-mcp\Scripts\python -m pip install --disable-pip-version-check -r requirements.txt pytest pytest-timeout
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "CHUDWARE_PYTHON=$PWD\.venv-mcp\Scripts\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Enter the MSVC x64 developer environment
+      shell: pwsh
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $vsPath) { throw 'No Visual Studio installation with the x64 C++ toolset' }
+        $before = @{}
+        Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+        Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+        # Persist only what the developer shell changed so later steps use the same toolchain.
+        Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } |
+          ForEach-Object { "$($_.Name)=$($_.Value)" } | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+          choco install ninja --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+
+    # The core and host CMake projects pick ccache up from PATH on their own
+    # (core/cmake/Ccache.cmake).
+    - name: Install ccache
+      shell: pwsh
+      run: |
+        choco install ccache --yes --no-progress
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "CCACHE_DIR=$env:RUNNER_TEMP\ccache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "CCACHE_COMPILERCHECK=content" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "CCACHE_MAXSIZE=4G" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    # The newest cache from any earlier run; master's runs seed pull requests.
+    - name: Restore the compiler cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}\ccache
+        key: windows-gate-ccache-${{ github.run_id }}
+        restore-keys: windows-gate-ccache-
+
+    - name: Refresh Windows source junctions
+      shell: pwsh
+      run: |
+        powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\setup_windows_links.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Seed the pinned ONNX Runtime archive
+      uses: ./.github/actions/seed-onnxruntime
+      with:
+        build-dir: build/windows-occt
+
+    # Ninja finishes independent targets after a compiler failure (-k 0), so one
+    # log reports them all; the build still fails.
+    - name: Configure and build core (windows-occt, no LTO)
+      shell: pwsh
+      run: |
+        cmake --preset windows-occt -DCHUDWARE_LTO=OFF
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        cmake --build --preset windows-occt -- -k 0
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -644,11 +644,11 @@ stage_pytest() {
     fi
 
     # Spread each unit's test files over pytest-xdist workers when the runner has it
-    # (the testbox image does) and more than one job is allowed: N = CTEST_PARALLEL_LEVEL
+    # (the testbox image and linux-gate.yml's venv do) and more than one job is allowed: N = CTEST_PARALLEL_LEVEL
     # (testbox sets it), else nproc. `--dist loadfile` keeps a file on one worker, and the
     # sweep stays one invocation per unit, so process isolation between units is unchanged.
     # xdist's final line is the usual `N passed, M failed ... in Xs`, so the parse below
-    # holds. Without xdist (host CI venvs) the invocation is exactly the serial one.
+    # holds. Without xdist the invocation is exactly the serial one.
     local pytest_jobs="${CTEST_PARALLEL_LEVEL:-}"
     if ! [[ "$pytest_jobs" =~ ^[0-9]+$ ]] || [ "$pytest_jobs" -lt 1 ]; then
         pytest_jobs="$(nproc 2>/dev/null || echo 1)"

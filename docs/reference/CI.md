@@ -15,7 +15,7 @@ the complete application image through its own Fedora-based Dockerfile.
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux, Windows and macOS with the audit packages pinned in `requirements.txt`. |
 | `linux-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Runs the strict Linux gate in a Fedora 44 container: the core and host GUI builds (host against the pinned CEF SDK), core CTest by suite with an unlabeled-test check, the service suites and smokes; then host GUI CTest and web gateway/deploy pytest. The only Linux build of `master`. |
-| `windows-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Builds `windows-occt` without LTO and the host GUI against the pinned CEF SDK, runs every core CTest and the host GUI CTest, which must pass, and runs `scripts/test_lite.py --suite` for the `WINDOWS_SUITES` list (their pytest files against `libchudware.dll` and `chudware-hostd.exe`) as a reported, non-failing step until those files pass on a hosted runner. The only Windows build of `master`. |
+| `windows-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Builds `windows-occt` without LTO and the host GUI against the pinned CEF SDK, runs every core CTest and the host GUI CTest, which must pass, and, in a parallel `suites` job that builds the core again, runs `scripts/test_lite.py --suite` for the `WINDOWS_SUITES` list (their pytest files against `libchudware.dll` and `chudware-hostd.exe`) as a reported, non-failing step until those files pass on a hosted runner. The only Windows build of `master`. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release. See [RELEASING.md](RELEASING.md). |
@@ -54,6 +54,18 @@ configuration does not. All Fedora profiles install the OpenSSL command-line
 tool required by the updater HTTPS regression fixture; its libraries alone
 are insufficient. The `gate` profile also installs the RPM and Debian inspection
 tools exercised by the packaging suite.
+
+### Compiler cache
+
+The core and host CMake projects compile through ccache whenever it is
+installed (`core/cmake/Ccache.cmake`); MSVC targets use `/Z7`, not `/Zi`, so
+their objects are cacheable. `linux-gate.yml` restores the newest
+`linux-gate-ccache-*` entry (ccache plus Emscripten's `EM_CACHE`) before the
+gate and saves a new one after it, even when it failed; `windows-gate.yml`
+does the same with `windows-gate-ccache-*` through
+`.github/actions/windows-core-build`, where only the `windows` job saves.
+Caches saved on `master` seed pull requests. A push then recompiles only what
+it changed.
 
 ### ONNX Runtime archive
 

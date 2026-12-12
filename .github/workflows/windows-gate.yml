@@ -12,9 +12,9 @@
 #   - no version override, signing or packaging.
 # The host is built against the pinned CEF SDK, as in a release.
 #
-# WINDOWS_SUITES is the set of scripts/test_lite.py suites (CTest label plus
-# pytest files) run natively as a reported step; the full core and host CTest
-# runs after it are the gate.
+# The `windows` job is the gate: both builds and the full core and host CTest runs.
+# The `suites` job runs WINDOWS_SUITES, the scripts/test_lite.py suites (CTest label
+# plus pytest files), natively beside it and only reports them.
 name: windows-gate
 
 on:
@@ -45,15 +45,8 @@ jobs:
       run:
         shell: pwsh
     env:
-      WINDOWS_SUITES: sim,platform,mesh_fea,geom
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
-      # Compiler cache carried between runs (restored below, saved after the builds), so a
-      # gate recompiles only what the push changed. The core and host CMake projects pick
-      # ccache up from PATH on their own (core/cmake/Ccache.cmake). CCACHE_DIR is set
-      # to RUNNER_TEMP\ccache by the install step.
-      CCACHE_COMPILERCHECK: content
-      CCACHE_MAXSIZE: 4G
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,71 +55,9 @@ jobs:
           # chudware_version.h is generated from `git describe --tags`.
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Install the service runtime
-        run: |
-          python -m venv .venv-mcp
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .venv-mcp\Scripts\python -m pip install --disable-pip-version-check -r requirements.txt pytest pytest-timeout
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "CHUDWARE_PYTHON=$PWD\.venv-mcp\Scripts\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Enter the MSVC x64 developer environment
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw 'No Visual Studio installation with the x64 C++ toolset' }
-          $before = @{}
-          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
-          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
-          # Persist only what the developer shell changed so later steps use the same toolchain.
-          Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } |
-            ForEach-Object { "$($_.Name)=$($_.Value)" } | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
-            choco install ninja --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-      - name: Install ccache
-        run: |
-          choco install ccache --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "CCACHE_DIR=$env:RUNNER_TEMP\ccache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      # The newest cache from any earlier run; master's runs seed pull requests.
-      - name: Restore the compiler cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\ccache
-          key: windows-gate-ccache-${{ github.run_id }}
-          restore-keys: windows-gate-ccache-
-
-      - name: Refresh Windows source junctions
-        run: |
-          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\setup_windows_links.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Seed the pinned ONNX Runtime archive
-        uses: ./.github/actions/seed-onnxruntime
-        with:
-          build-dir: build/windows-occt
-
-      # Ninja finishes independent targets after a compiler failure (-k 0), so one
-      # log reports them all; the build still fails.
-      - name: Configure and build core (windows-occt, no LTO)
+      - name: Build the core
         id: core
-        run: |
-          cmake --preset windows-occt -DCHUDWARE_LTO=OFF
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build --preset windows-occt -- -k 0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        uses: ./.github/actions/windows-core-build
 
       - name: Configure and build host GUI (pinned CEF SDK)
         id: host
@@ -141,7 +72,8 @@ jobs:
           cmake --build host/build-windows -- -k 0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Saved even when a build fails, so the next run reuses whatever compiled.
+      # This job builds both trees, so it alone saves the compiler cache: even when a
+      # build fails, so the next run reuses whatever compiled.
       - name: Save the compiler cache
         if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -153,18 +85,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: ccache --show-stats
 
-      # The test steps below each run when the trees they need were built, even
-      # after an earlier test step failed, so one run reports every failure.
-      # Not yet a gate: the daemon-driven pytest files in these suites have never
-      # passed on a hosted Windows runner. The step reports them without failing
-      # the job; the CTest steps below are what must pass.
-      - name: Run Windows suites (Python, reported only)
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
+      # Each CTest tree runs when it was built, even after the other one failed, so
+      # one run reports every failure.
       - name: ctest core
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: ctest --test-dir build/windows-occt/core --output-on-failure --no-tests=error
@@ -172,6 +94,36 @@ jobs:
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: ctest --test-dir host/build-windows --output-on-failure --no-tests=error
+
+  # Not yet a gate: the daemon-driven pytest files in these suites have never passed
+  # on a hosted Windows runner. They run in their own job, beside the gate rather than
+  # in front of its CTest steps, and report without failing the workflow.
+  suites:
+    name: Windows suites (Python, reported only)
+    runs-on: windows-2025
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WINDOWS_SUITES: sim,platform,mesh_fea,geom
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Build the core
+        uses: ./.github/actions/windows-core-build
+
+      - name: Run Windows suites
+        continue-on-error: true
+        run: |
+          .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # Compiles chudware.iss and chudware.wxs around a stub payload, so a broken
   # installer script fails here and not at the end of a release build.

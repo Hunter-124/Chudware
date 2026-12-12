@@ -122,7 +122,10 @@ jobs:
         run: |
           set -euo pipefail
           venv="${RUNNER_TEMP}/gate-venv"
-          VENV_DIR="${venv}" PYTHON=python3.13 bash scripts/provision_venv.sh pytest==9.1.1
+          # pytest-xdist: gate.sh spreads each unit's files over the runner's CPUs, as in
+          # testbox (tools/testbox/Containerfile pins the same versions).
+          VENV_DIR="${venv}" PYTHON=python3.13 bash scripts/provision_venv.sh pytest==9.1.1 \
+            pytest-xdist==3.8.0 execnet==2.1.2
           {
             echo "CHUDWARE_GATE_PYTHON=${venv}/bin/python"
             echo "CHECK_PYTHON=${venv}/bin/python"

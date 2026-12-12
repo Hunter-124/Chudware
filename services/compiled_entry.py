@@ -35,11 +35,13 @@ def _prune_stale_extractions() -> None:
 
 
 def _locate_engine() -> None:
-    """Point this process and its children at the installed engine library.
+    """Point this process and its children at the installed engine library and daemon.
 
-    Simulation jobs load it in their own process. Only the Linux AppRun and the MCP client
-    configuration name it; a child started from the unpacked copy cannot tell where the
-    installation is, so it inherits the answer.
+    Simulation jobs load the library in their own process; every CAD tool call connects to
+    the daemon (services/mcp/daemon_bridge.py), whose address is derived from its path. Only
+    the Linux AppRun and the MCP client configuration name them, and the unpacked copy cannot
+    tell where the installation is: without this the in-app agent on Windows had no engine.
+    Children inherit the answer.
     """
     if "__compiled__" not in globals():
         return
@@ -47,6 +49,9 @@ def _locate_engine() -> None:
     for library in (payload / "libchudware.dll", payload.parent / "lib" / "libchudware.so"):
         if library.is_file():
             os.environ.setdefault("CHUDWARE_LIBCHUDWARE", str(library))
+    for hostd in (payload / "chudware-hostd.exe", payload / "chudware-hostd"):
+        if hostd.is_file():
+            os.environ.setdefault("CHUDWARE_HOSTD_BIN", str(hostd))
 
 
 #: The installer waits on prewarm; it must finish even when a download stalls.

@@ -138,6 +138,25 @@ def test_compiled_mcp_server_does_not_re_exec_itself(monkeypatch):
     assert calls == []
 
 
+@pytest.mark.parametrize("name", ["chudware-hostd.exe", "chudware-hostd"])
+def test_sidecar_names_the_installed_engine_daemon(tmp_path, monkeypatch, name):
+    """Without it the in-app agent's CAD calls failed: "cannot resolve hostd socket"."""
+    from types import SimpleNamespace
+
+    from services import compiled_entry
+
+    (tmp_path / name).touch()
+    monkeypatch.setitem(compiled_entry.__dict__, "__compiled__",
+                        SimpleNamespace(containing_dir=str(tmp_path)))
+    # setenv first, so monkeypatch also restores what _locate_engine() writes.
+    monkeypatch.setenv("CHUDWARE_HOSTD_BIN", "configured")
+    compiled_entry._locate_engine()
+    assert os.environ["CHUDWARE_HOSTD_BIN"] == "configured"
+    monkeypatch.delenv("CHUDWARE_HOSTD_BIN")
+    compiled_entry._locate_engine()
+    assert os.environ["CHUDWARE_HOSTD_BIN"] == str(tmp_path / name)
+
+
 def test_prewarm_loads_the_worker_and_prepares_omp(monkeypatch, capsys):
     from services import compiled_entry
     from services.agent import omp_runtime

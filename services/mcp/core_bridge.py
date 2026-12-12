@@ -492,11 +492,15 @@ def revert_own_batch(doc_id, checkpoint: dict | None, applied_revision) -> bool:
 
 def _hostd_unavailable(cause: str) -> CoreError:
     """The error an agent tool call (or hostd cell) gets instead of a private engine."""
+    from .daemon_bridge import agent_turn_active
+    # restart_engine() refuses the in-app agent (it runs under hostd), so never send it there.
+    recovery = ("Tell the user the engine needs a restart (tray: Quit, or restart Chudware)."
+                if agent_turn_active() else
+                "Call restart_engine() to stop a wedged daemon and start a fresh one, then retry.")
     return CoreError(
         f"The shared engine daemon (chudware-hostd) is unavailable: {cause}. An agent tool "
         "call never falls back to a private in-process engine, because its documents would "
-        "be invisible to the Chudware app and to other agents. Call restart_engine() to "
-        "stop a wedged daemon and start a fresh one, then retry.",
+        f"be invisible to the Chudware app and to other agents. {recovery}",
         code="hostd_unavailable", detail={"cause": cause},
     )
 

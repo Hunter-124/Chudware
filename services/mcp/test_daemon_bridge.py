@@ -846,6 +846,16 @@ def test_agent_startup_failure_does_not_demote(monkeypatch):
         core_bridge.CURRENT_AGENT.reset(token)
 
 
+@pytest.mark.parametrize("in_app", [False, True])
+def test_unavailable_engine_names_a_recovery_the_caller_can_use(monkeypatch, in_app):
+    from services.mcp import core_bridge
+
+    monkeypatch.setattr(daemon_bridge, "agent_turn_active", lambda: in_app)
+    text = str(core_bridge._hostd_unavailable("down"))
+    assert ("restart_engine()" in text) is not in_app
+    assert ("Tell the user" in text) is in_app
+
+
 def test_registered_tool_startup_failure_never_uses_private_engine(monkeypatch):
     from services.mcp import core_bridge, tool_registry
 

@@ -365,8 +365,12 @@ def serve() -> None:
             if lane != "service":
                 _warm_prompt_cache()
             # Only the process that answers the OMP auth/catalog calls needs the shared service
-            # process: hostd sends those to "service", so turn workers never touch it.
-            if lane in ("", "service") and not in_cell():
+            # process: hostd sends those to "service", so turn workers never touch it. Nor
+            # does the GUI's own worker when the GUI runs on hostd (it pins
+            # CHUDWARE_ENGINE_DAEMON=1 then and routes every agent call to hostd): a second
+            # omp there would only compete with hostd's for the first launch.
+            gui_on_hostd = lane == "" and os.environ.get("CHUDWARE_ENGINE_DAEMON") == "1"
+            if lane in ("", "service") and not gui_on_hostd and not in_cell():
                 _warm_omp_service()
         for line in sys.stdin:
             line = line.strip()

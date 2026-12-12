@@ -1148,3 +1148,14 @@ def test_worker_control_server_still_refuses_an_unbound_request_inside_a_cell(ru
         assert calls == []
     finally:
         server.stop()
+
+
+def test_the_guis_own_worker_leaves_the_omp_service_to_hostd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On hostd the GUI routes every provider/auth call to hostd's service lane, so its own
+    # worker starts no omp of its own; on the in-process engine it still answers them.
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
+    assert "_warm_omp_service" not in _serve_lane(monkeypatch, "")
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "0")
+    assert "_warm_omp_service" in _serve_lane(monkeypatch, "")

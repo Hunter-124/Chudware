@@ -26,6 +26,12 @@ or `core.symlinks` override.
   ```powershell
   winget install Kitware.CMake Ninja-build.Ninja
   ```
+- **ccache** (optional, recommended): when it is on `PATH`, the core and host CMake
+  projects compile through it (`core/cmake/Ccache.cmake`), so a fresh or reconfigured
+  build tree reuses earlier objects instead of recompiling the engine:
+  ```powershell
+  winget install Ccache.Ccache
+  ```
 - **Python 3.13 x64** for the services and developer checks (use the same version as CI):
   ```powershell
   winget install --id Python.Python.3.13 --exact --scope user

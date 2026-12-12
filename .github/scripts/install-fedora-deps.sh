@@ -13,7 +13,7 @@ set -euo pipefail
 
 packages=(
     # Toolchain
-    gcc-c++ cmake ninja-build git make pkgconf-pkg-config binutils
+    gcc-c++ cmake ninja-build git make pkgconf-pkg-config binutils ccache
     # The product virtualenvs use Python 3.13: every pinned requirement ships cp313 wheels.
     python3 python3-pip python3.13 python3.13-devel
     # Core libraries

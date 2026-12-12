@@ -14,6 +14,7 @@ chudware_version_derive()
 project(chudware_core VERSION ${CHUDWARE_VERSION_MAJOR}.${CHUDWARE_VERSION_MINOR}.${CHUDWARE_VERSION_PATCH} LANGUAGES C CXX)  # C enabled for chudware_miniz (miniz.c); the VS generator
                                      # tolerates an implicit C, but Ninja/Make + GCC/Clang need it explicit.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include(cmake/Ccache.cmake)
 include(cmake/EmbedFirmwareBuses.cmake)
 
 # The new pure-C++ engine (libchudware). Wave 1 = the constraint solver core; later
@@ -680,7 +681,7 @@ set_target_properties(test_nsolve PROPERTIES
 add_test(NAME nsolve COMMAND test_nsolve)
 
 # --- sampling profiler unit test (OCCT-free) ---------------------------------
-# Windows: ships a PDB (/Zi /DEBUG) so the hot function resolves by name. Linux: exports its
+# Windows: ships a PDB (/Z7 /DEBUG) so the hot function resolves by name. Linux: exports its
 # symbols (-rdynamic) so dladdr can name frames. Either way it exercises the stack walk +
 # symbolization end to end.
 add_executable(test_prof
@@ -690,7 +691,7 @@ target_link_libraries(test_prof PRIVATE chudware_prof)
 set_target_properties(test_prof PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(MSVC)
-  target_compile_options(test_prof PRIVATE /Zi)
+  target_compile_options(test_prof PRIVATE /Z7)
   target_link_options(test_prof PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   # Export the executable's symbols into the dynamic symbol table so dladdr() (Linux
@@ -2379,8 +2380,9 @@ if(CHUDWARE_WITH_OCCT)
   endif()
   # Ship a usable PDB next to libchudware.dll WITHOUT dropping optimization, so the sampling
   # profiler resolves OUR frames to real names (OCCT stays module-level — no OCCT PDBs).
+  # /Z7, not /Zi: the linker's /DEBUG still writes the PDB, and ccache can cache the objects.
   if(MSVC)
-    target_compile_options(chudware PRIVATE /Zi)
+    target_compile_options(chudware PRIVATE /Z7)
     target_link_options(chudware PRIVATE /DEBUG /OPT:REF /OPT:ICF)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # Keep default-visible symbols available to the sampling profiler's dladdr() lookup while

@@ -20,7 +20,7 @@
 //      LATER, in report(), when nothing is suspended, via DbgHelp (Sym*). This is the only
 //      place DbgHelp is touched, so its single-threaded lock is never contended.
 //
-// Symbols: libchudware.dll ships a PDB (see CMakeLists /Zi /DEBUG) so OUR frames resolve to
+// Symbols: libchudware.dll ships a PDB (see CMakeLists /Z7 /DEBUG) so OUR frames resolve to
 // real names. OCCT prebuilt has no PDBs, so its frames resolve to module-level
 // "TKBO!0x1234" — which is exactly the attribution we want there ("70% of time in TKBO =
 // booleans dominate").

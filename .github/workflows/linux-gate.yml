@@ -55,6 +55,15 @@ jobs:
     env:
       CHUDWARE_GATE_STRICT: '1'
       EMSDK_VERSION: 6.0.3
+      # Compiler cache carried between runs (restored below, saved after the gate), so a
+      # gate recompiles only what the push changed. The core and host CMake projects pick
+      # ccache up on their own (core/cmake/Ccache.cmake); the WASM build reaches it through
+      # emcc's EM_COMPILER_WRAPPER, and EM_CACHE keeps Emscripten's built system libraries.
+      CCACHE_DIR: /ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 3G
+      EM_COMPILER_WRAPPER: ccache
+      EM_CACHE: /emcache
     steps:
       - name: Free disk space on the host
         run: rm -rf /host/android/* /host/dotnet/* /host/ghc/*
@@ -74,6 +83,16 @@ jobs:
 
       - name: Install system dependencies
         run: bash .github/scripts/install-fedora-deps.sh gate
+
+      # The newest cache from any earlier run; master's runs seed pull requests.
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /ccache
+            /emcache
+          key: linux-gate-ccache-${{ env.EMSDK_VERSION }}-${{ github.run_id }}
+          restore-keys: linux-gate-ccache-${{ env.EMSDK_VERSION }}-
 
       # gate.sh configures the core in core/build-linux.
       - name: Seed the pinned ONNX Runtime archive
@@ -125,6 +144,21 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "${status}"
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ccache --show-stats
+
+      # Saved even when the gate fails, so the next run reuses whatever compiled.
+      - name: Save the compiler cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /ccache
+            /emcache
+          key: linux-gate-ccache-${{ env.EMSDK_VERSION }}-${{ github.run_id }}
 
       - name: ctest host GUI tree
         shell: bash

@@ -48,6 +48,12 @@ jobs:
       WINDOWS_SUITES: sim,platform,mesh_fea,geom
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
+      # Compiler cache carried between runs (restored below, saved after the builds), so a
+      # gate recompiles only what the push changed. The core and host CMake projects pick
+      # ccache up from PATH on their own (core/cmake/Ccache.cmake). CCACHE_DIR is set
+      # to RUNNER_TEMP\ccache by the install step.
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 4G
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,6 +94,20 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Install ccache
+        run: |
+          choco install ccache --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CCACHE_DIR=$env:RUNNER_TEMP\ccache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # The newest cache from any earlier run; master's runs seed pull requests.
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\ccache
+          key: windows-gate-ccache-${{ github.run_id }}
+          restore-keys: windows-gate-ccache-
+
       - name: Refresh Windows source junctions
         run: |
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\setup_windows_links.ps1
@@ -120,6 +140,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build host/build-windows -- -k 0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Saved even when a build fails, so the next run reuses whatever compiled.
+      - name: Save the compiler cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\ccache
+          key: windows-gate-ccache-${{ github.run_id }}
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        run: ccache --show-stats
 
       # The test steps below each run when the trees they need were built, even
       # after an earlier test step failed, so one run reports every failure.

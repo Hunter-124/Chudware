@@ -2,7 +2,7 @@
 //
 // Validates the machinery WITHOUT OCCT: spin a known hot call chain on a worker thread,
 // register that thread as the sample target, sample it, then assert the report captured
-// multi-frame stacks. On Windows the test binary ships a PDB (CMake /Zi /DEBUG) so the hot
+// multi-frame stacks. On Windows the test binary ships a PDB (CMake /Z7 /DEBUG) so the hot
 // function also shows up by name in the flat tables, proving symbolization + the stack walk
 // line up. On Linux the hot functions live in an anonymous namespace (local symbols, absent
 // from the dynamic symbol table dladdr reads), so the by-name check is Windows-only — the

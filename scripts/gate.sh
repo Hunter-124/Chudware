@@ -220,7 +220,7 @@ stage_core_build() {
     # build type), and the `--config Release` on the build/ctest lines below is a NO-OP on
     # single-config Ninja. Omitting it shipped an unoptimized libchudware — the FEA solver ran
     # ~16x slower (sim ctests 34s -> 2s once Release was set).
-    if ! CCACHE_DISABLE=1 cmake -S core -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON -G Ninja > ${GATE_TMP}/cfg.out 2>&1; then
+    if ! cmake -S core -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON -G Ninja > ${GATE_TMP}/cfg.out 2>&1; then
         record "core build          FAIL    cmake configure failed (see ${GATE_TMP}/cfg.out)"
         echo "  FAIL: configure"
         # FetchContent's actual download/clone error precedes CMake's final
@@ -229,7 +229,7 @@ stage_core_build() {
         fail_fatal=1
         return 0
     fi
-    if ! CCACHE_DISABLE=1 cmake --build "$build_dir" --config Release > ${GATE_TMP}/build.out 2>&1; then
+    if ! cmake --build "$build_dir" --config Release > ${GATE_TMP}/build.out 2>&1; then
         record "core build          FAIL    cmake build failed (see ${GATE_TMP}/build.out)"
         echo "  FAIL: build"; tail -n 15 ${GATE_TMP}/build.out | sed 's/^/    /'
         fail_fatal=1
@@ -257,7 +257,7 @@ stage_host_build() {
     if [ -n "${CEF_ROOT:-}" ]; then
         cmake_args+=("-DCEF_ROOT=$CEF_ROOT")
     fi
-    if ! CCACHE_DISABLE=1 cmake "${cmake_args[@]}" > ${GATE_TMP}/host_cfg.out 2>&1; then
+    if ! cmake "${cmake_args[@]}" > ${GATE_TMP}/host_cfg.out 2>&1; then
         record "host build          FAIL    cmake configure (see ${GATE_TMP}/host_cfg.out)"
         echo "  FAIL: configure"; tail -n 15 ${GATE_TMP}/host_cfg.out | sed 's/^/    /'
         fail_fatal=1

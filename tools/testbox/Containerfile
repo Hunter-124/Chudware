@@ -14,14 +14,13 @@ ENV PATH="/opt/chudware-venv/bin:${PATH}" \
     CHUDWARE_GATE_PYTHON=/opt/chudware-venv/bin/python \
     CHECK_PYTHON=/opt/chudware-venv/bin/python
 
-# Compiler cache shared by every slot on a machine (testbox mounts it at /ccache):
-# a fresh slot or a reconfigured tree reuses object files instead of recompiling.
+# install-fedora-deps.sh installs ccache; the ENV block at the end points it at the
+# cache testbox mounts at /ccache, shared by every slot on a machine.
 # pytest-xdist (with its only dependency, execnet) lets one pytest invocation spread
 # its files over the CPUs the box was granted; scripts/test_lite.py and gate.sh enable
 # it only when it is importable. Both live in this last layer, so adding or bumping
 # either reuses the cached dependency and venv layers.
-RUN dnf -y install ccache && dnf clean all && \
-    /opt/chudware-venv/bin/python -m pip install --disable-pip-version-check \
+RUN /opt/chudware-venv/bin/python -m pip install --disable-pip-version-check \
         pytest-xdist==3.8.0 execnet==2.1.2
 # The web gateway's own pinned dependencies (fastapi, httpx, uvicorn, ...): the `web` unit of the
 # platform suite imports them, as linux-gate.yml installs for CI. Last layer, so it reuses the rest.

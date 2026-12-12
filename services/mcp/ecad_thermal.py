@@ -388,7 +388,7 @@ def build_i2r_loads(pdn_block: dict, board: dict) -> tuple:
 
 def quasi_steady_transient(board: dict, material: dict, env: dict) -> dict:
     """Transient spec that integrates to ~steady state: t_end = 5 tau of the lumped
-    board (rho cp V / h A), bounded to [60 s, 2 h]; ~120 implicit steps."""
+    board (rho cp V / h A), bounded to [60 s, 2 h]; 120 implicit steps."""
     try:
         bbox = [float(v) for v in board["bbox_mm"]]
         thickness_mm = float(board["thickness_mm"])
@@ -419,10 +419,12 @@ def quasi_steady_transient(board: dict, material: dict, env: dict) -> dict:
     tau = rho * cp * vol_m3 / (h * 2.0 * area_m2)
     if not math.isfinite(tau) or tau <= 0.0:
         raise ValueError("derived board thermal time constant must be finite and > 0")
-    t_end = min(max(5.0 * tau, 60.0), 7200.0)
+    t_end_s = round(min(max(5.0 * tau, 60.0), 7200.0), 1)
     return {
-        "t_end_s": round(t_end, 1),
-        "dt_s": round(t_end / 120.0, 3),
+        "t_end_s": t_end_s,
+        # Exactly t_end / 120, unrounded: a dt that does not divide t_end makes the
+        # solver add a short final step, and with it a second matrix factorization.
+        "dt_s": t_end_s / 120.0,
         "t_init_c": t_amb,
         "capacitance": "lumped",
         "_quasi_steady": True,

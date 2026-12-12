@@ -1309,12 +1309,43 @@ ThermalTransientResult fea_thermal_transient(
             Eigen::SparseMatrix<double> A_step(n_free, n_free);
             A_step.setFromTriplets(step_trips.begin(), step_trips.end());
             A_step.makeCompressed();
-            Eigen::SparseLU<Eigen::SparseMatrix<double>> step_lu;
-            step_lu.analyzePattern(A_step);
-            step_lu.factorize(A_step);
-            if (step_lu.info() == Eigen::Success) {
-                Tf = step_lu.solve(rhs);
-                step_ok = step_lu.info() == Eigen::Success;
+            // A_step is as SPD as A, so it goes down the same factorization ladder.
+            // Straight to single-threaded SparseLU, this one short step dominated a
+            // whole quasi-steady board solve (the sensor-node demo: minutes per run).
+#ifdef CHUDWARE_WITH_CHOLMOD
+            if (use_chol) {
+                Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>> step_chol;
+                step_chol.compute(A_step);
+                if (step_chol.info() == Eigen::Success) {
+                    Tf = step_chol.solve(rhs);
+                    step_ok = step_chol.info() == Eigen::Success;
+                }
+            }
+#endif
+            if (!step_ok && use_supernodal) {
+                SupernodalLLT step_supernodal;
+                if (step_supernodal.analyze(A_step) &&
+                    step_supernodal.factorize(A_step)) {
+                    Tf = rhs;
+                    step_ok = step_supernodal.solve_in_place(Tf.data());
+                }
+            }
+            if (!step_ok) {
+                Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> step_ldlt;
+                step_ldlt.compute(A_step);
+                if (step_ldlt.info() == Eigen::Success) {
+                    Tf = step_ldlt.solve(rhs);
+                    step_ok = step_ldlt.info() == Eigen::Success;
+                }
+            }
+            if (!step_ok) {
+                Eigen::SparseLU<Eigen::SparseMatrix<double>> step_lu;
+                step_lu.analyzePattern(A_step);
+                step_lu.factorize(A_step);
+                if (step_lu.info() == Eigen::Success) {
+                    Tf = step_lu.solve(rhs);
+                    step_ok = step_lu.info() == Eigen::Success;
+                }
             }
         } else {
 #ifdef CHUDWARE_WITH_CHOLMOD

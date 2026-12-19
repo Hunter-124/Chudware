@@ -1193,8 +1193,9 @@ json cam_save(const std::string& doc_id, const std::string& path_in, const std::
         part = s.job.part["path"].get<std::string>();
     json job = s.job.to_json();
     if (!part.empty()) {
-        const auto file = fs::absolute(fs::u8path(part)).lexically_normal();
         const auto folder = fs::absolute(fs::u8path(path)).parent_path().lexically_normal();
+        const auto file = chudware::util::spelledOnDisk(
+            fs::absolute(fs::u8path(part)).lexically_normal(), folder);
         if (!job["part"].is_object()) job["part"] = json::object();
         job["part"]["path"] = chudware::util::portableRef(file, folder);
         job["part"].erase("doc_id");

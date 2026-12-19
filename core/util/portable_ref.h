@@ -16,11 +16,11 @@
 //   4. the file moved together with the project: the stored path's tails (longest first)
 //      against the base folder and its ancestors. A bare file name is only tried in the
 //      base folder itself, so an unrelated file of the same name higher up never wins.
-// A case-insensitive match is taken only when exactly one entry matches. A file found is
-// returned with the names its folders list, so a save writes the file as it is spelled on
-// disk even where the disk ignores letter case (Windows).
+// A case-insensitive match is taken only when exactly one entry matches. A save writes the
+// file with the names it has on disk (spelledOnDisk), also where the disk ignores letter case.
 //
-// Header-only: the kernel (open/load/inspect) and the GUI explorer thumbnails share it.
+// Header-only, but for spelledOnDisk (portable_ref.cpp, in libchudware, used by saves): the
+// kernel (open/load/inspect) and the GUI explorer thumbnails share it.
 #pragma once
 
 #include <algorithm>
@@ -121,27 +121,6 @@ inline bool isFile(const std::filesystem::path& p) {
     std::error_code ec;
     return std::filesystem::is_regular_file(p, ec);
 }
-// The entry of `dir` named `name` as the folder lists it: the entry spelled exactly so, else
-// the only one that differs from it in letter case. Empty when there is neither.
-inline std::filesystem::path listedEntry(const std::filesystem::path& dir, const std::string& name) {
-    namespace fs = std::filesystem;
-    const std::string want = fold(name);
-    fs::path match;
-    int matches = 0;
-    std::error_code ec;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-#if defined(__cpp_char8_t)
-        const auto u8 = it->path().filename().u8string();
-        const std::string listed(reinterpret_cast<const char*>(u8.data()), u8.size());
-#else
-        const std::string listed = it->path().filename().u8string();
-#endif
-        if (listed == name) return it->path();
-        if (fold(listed) == want && ++matches == 1) match = it->path();
-    }
-    return matches == 1 ? match : fs::path{};
-}
-
 // `dir` joined with `parts`, each part matched exactly or else as the only entry of its
 // folder that differs from it in letter case only. Empty when nothing matches.
 inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
@@ -151,21 +130,24 @@ inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
     fs::path at = dir;
     for (std::size_t i = begin; i < parts.size(); ++i) {
         if (parts[i] == "..") { at = at.parent_path(); continue; }
-#if defined(_WIN32)
-        // NTFS finds "Parts" as "parts": take the name the folder lists, so it is the one
-        // written back. A folder that cannot be listed keeps the spelling asked for.
-        if (auto listed = listedEntry(at, parts[i]); !listed.empty()) { at = listed; continue; }
-#endif
         const fs::path exact = at / fs::u8path(parts[i]);
         std::error_code ec;
         if (fs::exists(exact, ec)) { at = exact; continue; }
-#if defined(_WIN32)
-        return {};
+        const std::string want = fold(parts[i]);
+        fs::path match;
+        int matches = 0;
+        for (fs::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
+#if defined(__cpp_char8_t)
+            const auto u8 = it->path().filename().u8string();
+            const std::string name(reinterpret_cast<const char*>(u8.data()), u8.size());
 #else
-        const auto listed = listedEntry(at, parts[i]);
-        if (listed.empty()) return {};
-        at = listed;
+            const std::string name = it->path().filename().u8string();
 #endif
+            if (fold(name) == want && ++matches == 1) match = it->path();
+            if (matches > 1) break;
+        }
+        if (matches != 1) return {};
+        at = match;
     }
     return at;
 }
@@ -217,15 +199,6 @@ inline ResolvedRef resolveStoredRef(const std::string& stored, const std::filesy
     if (!out.path.empty() && portable_ref_detail::isFile(out.path)) {
         out.found = true;
         out.how = "exact";
-#if defined(_WIN32)
-        // The stored spelling opens here whatever its letter case; return the names the
-        // folders below `base` list. The base keeps its spelling, so the reference stays
-        // relative to it.
-        if (ref.kind == StoredRef::Kind::Relative)
-            if (const auto listed = portable_ref_detail::joinIgnoringCase(base, ref.parts);
-                !listed.empty() && portable_ref_detail::isFile(listed))
-                out.path = listed.lexically_normal();
-#endif
         return out;
     }
     if (!out.path.empty()) {
@@ -280,6 +253,13 @@ inline std::string nativeUtf8(const std::filesystem::path& p) {
     return p.u8string();
 #endif
 }
+
+// `target` (absolute) with each name below the folder it shares with `base` spelled as the
+// disk stores it. Only Windows changes anything: there a stored "Parts/BLOCK.step+" opens
+// parts/block.step+ as written. One lookup per such name, no folder listing; a name that is
+// not found keeps its spelling. Call it where a reference is written, not on every read.
+std::filesystem::path spelledOnDisk(const std::filesystem::path& target,
+                                    const std::filesystem::path& base);
 
 // How a document in `base` should store a reference to `target` (both absolute). Relative
 // when they share a folder below the filesystem root (or the drive), else absolute; always

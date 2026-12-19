@@ -11215,7 +11215,8 @@ static void rebase_component_paths(json& doc, const std::filesystem::path& old_b
         // path that names no place here keeps its text.
         const auto target = component_target(source, old_base, old_root);
         if (target.empty()) continue;
-        const auto absolute = std::filesystem::absolute(target).lexically_normal();
+        const auto absolute = chudware::util::spelledOnDisk(
+            std::filesystem::absolute(target).lexically_normal(), dest);
         source["path"] = chudware::util::portableRef(absolute, dest);
         const std::string project_path = chudware::util::projectRef(absolute, new_root);
         if (project_path.empty()) source.erase("project_path");

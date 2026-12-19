@@ -8,14 +8,17 @@
 // Read form: whatever any OS wrote. Both '/' and '\' separate folders, so "..\parts\a.step+"
 // saved on Windows means the same thing on Linux. "C:\...", "\\server\share\..." and
 // "/home/..." are recognised as absolute on every OS, and only used as they are where they
-// mean something. A missing target is then looked for, in this order:
+// mean something. A drive-relative "C:a.step+" names no fixed place on any OS and is never
+// resolved. A missing target is then looked for, in this order:
 //   1. the stored path as written (relative to the base folder);
 //   2. the same path matched without regard to letter case, on a case-sensitive disk;
 //   3. the project-relative path, against the project folder;
 //   4. the file moved together with the project: the stored path's tails (longest first)
 //      against the base folder and its ancestors. A bare file name is only tried in the
 //      base folder itself, so an unrelated file of the same name higher up never wins.
-// A case-insensitive match is taken only when exactly one entry matches.
+// A case-insensitive match is taken only when exactly one entry matches. A file found is
+// returned with the names its folders list, so a save writes the file as it is spelled on
+// disk even where the disk ignores letter case (Windows).
 //
 // Header-only: the kernel (open/load/inspect) and the GUI explorer thumbnails share it.
 #pragma once
@@ -30,9 +33,9 @@
 namespace chudware::util {
 
 struct StoredRef {
-    enum class Kind { Empty, Relative, RootedNoDrive, Drive, Unc };
+    enum class Kind { Empty, Relative, RootedNoDrive, Drive, Unc, DriveRelative };
     Kind kind = Kind::Empty;
-    std::string root;                // "C:" for Drive, "server/share" for Unc
+    std::string root;                // "C:" for Drive and DriveRelative, "server/share" for Unc
     std::vector<std::string> parts;  // folders and file name, "." dropped, ".." kept
 };
 
@@ -53,12 +56,19 @@ inline StoredRef parseStoredRef(const std::string& text) {
     if (!cur.empty()) pieces.push_back(std::move(cur));
     std::size_t first = 0;
     const bool lead_sep = sep(text[0]);
-    if (text.size() >= 2 && sep(text[0]) && sep(text[1]) && pieces.size() >= 2) {
+    const bool drive_letter =
+        !lead_sep && text.size() >= 2 && text[1] == ':' && std::isalpha(static_cast<unsigned char>(text[0]));
+    if (drive_letter && (text.size() == 2 || !sep(text[2]))) {
+        // "C:a.step+": relative to whatever folder drive C: was in when it was written.
+        ref.kind = StoredRef::Kind::DriveRelative;
+        ref.root = std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])))) + ":";
+        pieces[0].erase(0, 2);
+        if (pieces[0].empty()) first = 1;
+    } else if (text.size() >= 2 && sep(text[0]) && sep(text[1]) && pieces.size() >= 2) {
         ref.kind = StoredRef::Kind::Unc;
         ref.root = pieces[0] + "/" + pieces[1];
         first = 2;
-    } else if (!lead_sep && !pieces.empty() && pieces[0].size() == 2 && pieces[0][1] == ':' &&
-               std::isalpha(static_cast<unsigned char>(pieces[0][0]))) {
+    } else if (drive_letter) {
         ref.kind = StoredRef::Kind::Drive;
         ref.root = std::string(1, static_cast<char>(std::toupper(
                                       static_cast<unsigned char>(pieces[0][0])))) + ":";
@@ -76,12 +86,13 @@ inline StoredRef parseStoredRef(const std::string& text) {
 
 // The stored reference as a path on this OS: relative ones joined to `base`. Empty when it
 // is an absolute path that means nothing here (a drive or share path on Linux or macOS, a
-// drive-less root path on Windows), or a relative one with no base.
+// drive-less root path on Windows), a drive-relative one, or a relative one with no base.
 inline std::filesystem::path storedRefHere(const StoredRef& ref, const std::filesystem::path& base) {
     namespace fs = std::filesystem;
     fs::path out;
     switch (ref.kind) {
-    case StoredRef::Kind::Empty: return {};
+    case StoredRef::Kind::Empty:
+    case StoredRef::Kind::DriveRelative: return {};
     case StoredRef::Kind::Relative:
         if (base.empty()) return {};
         out = base;
@@ -110,6 +121,27 @@ inline bool isFile(const std::filesystem::path& p) {
     std::error_code ec;
     return std::filesystem::is_regular_file(p, ec);
 }
+// The entry of `dir` named `name` as the folder lists it: the entry spelled exactly so, else
+// the only one that differs from it in letter case. Empty when there is neither.
+inline std::filesystem::path listedEntry(const std::filesystem::path& dir, const std::string& name) {
+    namespace fs = std::filesystem;
+    const std::string want = fold(name);
+    fs::path match;
+    int matches = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+#if defined(__cpp_char8_t)
+        const auto u8 = it->path().filename().u8string();
+        const std::string listed(reinterpret_cast<const char*>(u8.data()), u8.size());
+#else
+        const std::string listed = it->path().filename().u8string();
+#endif
+        if (listed == name) return it->path();
+        if (fold(listed) == want && ++matches == 1) match = it->path();
+    }
+    return matches == 1 ? match : fs::path{};
+}
+
 // `dir` joined with `parts`, each part matched exactly or else as the only entry of its
 // folder that differs from it in letter case only. Empty when nothing matches.
 inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
@@ -119,24 +151,21 @@ inline std::filesystem::path joinIgnoringCase(const std::filesystem::path& dir,
     fs::path at = dir;
     for (std::size_t i = begin; i < parts.size(); ++i) {
         if (parts[i] == "..") { at = at.parent_path(); continue; }
+#if defined(_WIN32)
+        // NTFS finds "Parts" as "parts": take the name the folder lists, so it is the one
+        // written back. A folder that cannot be listed keeps the spelling asked for.
+        if (auto listed = listedEntry(at, parts[i]); !listed.empty()) { at = listed; continue; }
+#endif
         const fs::path exact = at / fs::u8path(parts[i]);
         std::error_code ec;
         if (fs::exists(exact, ec)) { at = exact; continue; }
-        const std::string want = fold(parts[i]);
-        fs::path match;
-        int matches = 0;
-        for (fs::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
-#if defined(__cpp_char8_t)
-            const auto u8 = it->path().filename().u8string();
-            const std::string name(reinterpret_cast<const char*>(u8.data()), u8.size());
+#if defined(_WIN32)
+        return {};
 #else
-            const std::string name = it->path().filename().u8string();
+        const auto listed = listedEntry(at, parts[i]);
+        if (listed.empty()) return {};
+        at = listed;
 #endif
-            if (fold(name) == want && ++matches == 1) match = it->path();
-            if (matches > 1) break;
-        }
-        if (matches != 1) return {};
-        at = match;
     }
     return at;
 }
@@ -149,6 +178,7 @@ inline std::filesystem::path relocateComponentRef(const std::string& stored,
     namespace fs = std::filesystem;
     if (baseDir.empty()) return {};
     StoredRef ref = parseStoredRef(stored);
+    if (ref.kind == StoredRef::Kind::DriveRelative) return {};
     // "../parts/a.step+": the climbing steps say where the file was, not what it is.
     std::vector<std::string> parts;
     for (const auto& p : ref.parts) if (p != "..") parts.push_back(p);
@@ -182,10 +212,20 @@ inline ResolvedRef resolveStoredRef(const std::string& stored, const std::filesy
     namespace fs = std::filesystem;
     ResolvedRef out;
     const StoredRef ref = parseStoredRef(stored);
+    if (ref.kind == StoredRef::Kind::DriveRelative) return out;
     out.path = storedRefHere(ref, base);
     if (!out.path.empty() && portable_ref_detail::isFile(out.path)) {
         out.found = true;
         out.how = "exact";
+#if defined(_WIN32)
+        // The stored spelling opens here whatever its letter case; return the names the
+        // folders below `base` list. The base keeps its spelling, so the reference stays
+        // relative to it.
+        if (ref.kind == StoredRef::Kind::Relative)
+            if (const auto listed = portable_ref_detail::joinIgnoringCase(base, ref.parts);
+                !listed.empty() && portable_ref_detail::isFile(listed))
+                out.path = listed.lexically_normal();
+#endif
         return out;
     }
     if (!out.path.empty()) {

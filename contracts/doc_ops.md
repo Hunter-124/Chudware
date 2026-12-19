@@ -1354,3 +1354,10 @@ before. `cam_open` reads a stored path in any spelling, drops the `doc_id` store
 and returns `tree.part.path` as the file found (absolute) with
 `found: true|false`. When that file is open, the job is bound to its document without an
 undo step or a change to save.
+
+**Letter case and drive-relative paths (2026-12-19).** A file found is returned, and
+written back on the next save, with the names its folders list, also on a disk that ignores
+letter case (Windows): `..\Parts\BLOCK.step+` opening `parts/block.step+` there is saved as
+`../parts/block.step+`. Only the names the stored reference spells are respelled; the
+document's own folder keeps its spelling, so the reference stays relative to it. A drive-relative path (`C:a.step+`, `C:`) names no fixed
+folder on any OS: it is never resolved, and inspection reports it unsupported.
